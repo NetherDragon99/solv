@@ -691,15 +691,21 @@ test('8. resolveDateRange & applyAdvancedTransactionFilter cover all durations, 
 // ============================================================================
 // 9. Channel Release Notes Isolation & Plain-Language Jargon Guard
 // ============================================================================
-test('9. Official release 2.2.0 is visible on Stable, rolled-up betas stay hidden on Stable, and all pass jargon rules', () => {
+test('9. Official release 2.3.0 (AI Update) & 2.2.0 are visible on Stable, rolled-up betas stay hidden on Stable, and all pass jargon rules', () => {
   const stableNotes = getReleaseNotesForChannel(APP_RELEASE_NOTES, false);
   const betaNotes = getReleaseNotesForChannel(APP_RELEASE_NOTES, true);
+
+  const official230 = stableNotes.find((n) => n.version === '2.3.0');
+  assert.ok(official230, 'Stable includes official 2.3.0 AI Update release note');
+  assert.equal(official230.isBeta, false, '2.3.0 marked isBeta: false');
+  assert.equal(stableNotes[0]?.version, '2.3.0', '2.3.0 is the top What\'s New note on Stable');
+  assert.ok(official230.title.en.includes('AI Update'), '2.3.0 English title includes AI Update');
 
   const official220 = stableNotes.find((n) => n.version === '2.2.0');
   assert.ok(official220, 'Stable includes official 2.2.0 release note');
   assert.equal(official220.isBeta, false, '2.2.0 marked isBeta: false');
 
-  for (const ver of ['2.0.1', '2.0.2', '2.0.3', '2.0.4', '2.0.5']) {
+  for (const ver of ['2.2.10', '2.2.9', '2.2.8', '2.2.7', '2.2.6', '2.2.5', '2.2.4', '2.2.3', '2.2.2', '2.2.1', '2.0.1', '2.0.2', '2.0.3', '2.0.4', '2.0.5']) {
     assert.equal(stableNotes.some((n) => n.version === ver), false, `Stable hides rolled-up ${ver} beta note`);
     const note = betaNotes.find((n) => n.version === ver);
     assert.ok(note, `Beta includes ${ver} note`);
@@ -720,7 +726,7 @@ test('9. Official release 2.2.0 is visible on Stable, rolled-up betas stay hidde
     [/\b[\w-]+\/[\w-]+\//, 'path'],
   ];
 
-  for (const ver of ['2.2.0', '2.0.1', '2.0.3', '2.0.4', '2.0.5']) {
+  for (const ver of ['2.3.0', '2.2.10', '2.2.9', '2.2.8', '2.2.0', '2.0.1', '2.0.3', '2.0.4', '2.0.5']) {
     const note = betaNotes.find((n) => n.version === ver)!;
     const textsToCheck = [
       note.title.en,

@@ -19,8 +19,40 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.0',
+    isBeta: false,
+    releaseDate: 'November 28, 2026',
+    title: {
+      en: 'Version 2.3.0: AI Update',
+      ar: 'إصدار 2.3.0 الرسمي: تحديث الذكاء الاصطناعي — AI Update',
+    },
+    highlights: {
+      en: [
+        'Smart Camera & Barcode Product Memory: Snap any product, bus ticket, or device — or point at a barcode or QR code — so AI fills the name, category, and price automatically and remembers it permanently for instant offline reuse.',
+        'Device Messages Inbox & Floating Approval Bar: Connect or import your last 30 days of messages, pick which bank or wallet senders to watch, and swipe through AI-detected transaction cards at the top of the screen to accept or reject.',
+        'Full Group Bill Splitting & AI Receipt Reader: Split group meals and shared outings with flexible per-item modes, standalone taxes, service, delivery, and discounts, automatic printed-total check, and instant AI receipt photo scanning.',
+        'Live Public Bill Links, 16-Digit Member Cards & Offline Copies: Share a live bill link with anyone even without an account, search friends live by their 16-digit number with photo cards, combine multiple people together, and save a permanent read-only offline copy with your transaction.',
+        'Animated Plus Quick Menu: Tap the + button to pop out quick actions for Add Transaction, Split Bill, and Smart Camera.',
+        'Unified Transfer Fees, Expense InstaPay Tax & Sleek Single-Line Transfers: Keep transfer fees inside the same transfer record (deducted from the sending account only), choose InstaPay directly in Expense taxes, and view compact single-line From → To transfer cards.',
+        'Smooth Auto-Sliding Keypad & Clean Number Inputs: Scroll down across Expense, Income, or Transfer tabs to tuck the number pad away smoothly, and type into any numeric field right away with faint default hints and instant value replacement.',
+        'Performance improvements and bug fixes.',
+      ],
+      ar: [
+        'الكاميرا الذكية وحفظ المنتجات بالباركود والـ QR: صوّر أي منتج أو تذكرة مواصلات أو جهاز — أو امسح الباركود والـ QR — ليملأ الذكاء الاصطناعي الاسم والتصنيف والسعر تلقائياً ويحفظها بشكل دائم للعمل فوراً حتى بدون إنترنت.',
+        'صندوق رسائل الجهاز والشريط العائم للموافقة السريعة: اربط أو استورد رسائل آخر 30 يوم وحدد جهات البنوك والمحافظ المعتمدة ليحللها الذكاء الاصطناعي ويعرض المعاملات المقترحة في شريط عائم أعلى الشاشة للقبول أو الرفض.',
+        'صفحة لمّ الحساب وتقسيم الفواتير ومسح الريسيت بالذكاء الاصطناعي: قسّم فواتير المطاعم والخروجات بمرونة كاملة لكل صنف، مع عناصر مستقلة للخدمة والضريبة والتوصيل والخصم، ومطابقة الإجمالي المطبوع، وقراءة صور الفواتير بالذكاء الاصطناعي.',
+        'روابط الفواتير الحية وكروت الأعضاء ونسخة أوفلاين ثابتة: شارك رابط الفاتورة اللايف لأي شخص حتى بدون حساب، وابحث عن الأعضاء برقم الـ 16 خانة مع اقتراحات حية بالصورة والاسم، وجمّع حساب أكتر من شخص، واحفظ نسخة أوفلاين ثابتة مع معاملتك.',
+        'قائمة الإضافة السريعة المتحركة (+): اضغط على زر + لتفتح قائمة سريعة تضم إضافة معاملة عادية، تقسيم فاتورة، وإضافة معاملة بالكاميرا الذكية.',
+        'دمج رسوم التحويل وضريبة إنستا باي في المصاريف وكروت تحويل بسطر واحد: رسوم التحويل أصبحت مدمجة في نفس المعاملة وتُخصم من الحساب المحوّل منه فقط، مع إضافة خيار ضريبة إنستا باي في المصاريف، وتصميم أنيق بسطر واحد لكروت التحويل.',
+        'حركة انسيابية لكيبورد الأرقام وخانات أرقام نظيفة: لوحة الأرقام تنزل وتطلع بسلاسة مع السحب في الصرف والدخل والتحويلات، وكل خانات الأرقام أصبحت تعرض القيم الافتراضية كعلامة خفيفة وتستبدل الرقم القديم فوراً مع أول ضغطة.',
+        'تحسينات في الأداء وإصلاح الأخطاء (Performance improvements & bug fixes).',
+      ],
+    },
+  },
+  {
     version: '2.2.10',
     isBeta: true,
+    rolledUpInto: '2.3.0',
     releaseDate: 'November 28, 2026',
     title: {
       en: 'Beta v2.2.10: InstaPay Tax on Expenses, Clean Number Inputs, Frozen Camera Preview & Reliable Back Navigation',
@@ -44,6 +76,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.2.9',
     isBeta: true,
+    rolledUpInto: '2.3.0',
     releaseDate: 'November 28, 2026',
     title: {
       en: 'Beta v2.2.9: Rock-Solid Number Pad Scrolling & Guided Device Messages Setup',
@@ -63,6 +96,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.2.8',
     isBeta: true,
+    rolledUpInto: '2.3.0',
     releaseDate: 'November 28, 2026',
     title: {
       en: 'Beta v2.2.8: Smart Camera & Barcode Scanner, Device Messages Inbox, Unified Transfer Fees & Smooth Keypad',
@@ -86,6 +120,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.2.7',
     isBeta: true,
+    rolledUpInto: '2.3.0',
     releaseDate: 'November 28, 2026',
     title: {
       en: 'Beta v2.2.7: Clean First-Time Guest Mode, Live 16-Digit Cards & Interactive Bill Details',
@@ -109,6 +144,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.2.6',
     isBeta: true,
+    rolledUpInto: '2.3.0',
     releaseDate: 'November 28, 2026',
     title: {
       en: 'Beta v2.2.6: Auto-Public Link When Adding Friends by 16-Digit Number',
@@ -128,6 +164,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.2.5',
     isBeta: true,
+    rolledUpInto: '2.3.0',
     releaseDate: 'November 28, 2026',
     title: {
       en: 'Beta v2.2.5: Reliable Receipt Scan, Unified Public Link & Smart Join Requests',
@@ -151,6 +188,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.2.4',
     isBeta: true,
+    rolledUpInto: '2.3.0',
     releaseDate: 'November 27, 2026',
     title: {
       en: 'Beta v2.2.4: Compact Reorderable Items, Live Links & Smart Camera Scan',
@@ -174,6 +212,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.2.3',
     isBeta: true,
+    rolledUpInto: '2.3.0',
     releaseDate: 'November 27, 2026',
     title: {
       en: 'Beta v2.2.3: Clean Per-Tab Headers & Visible Bill Split Icon',
@@ -193,6 +232,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.2.2',
     isBeta: true,
+    rolledUpInto: '2.3.0',
     releaseDate: 'November 26, 2026',
     title: {
       en: 'Beta v2.2.2: Group Bill Splitting & Smart Receipt Sharing',
@@ -218,6 +258,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.2.1',
     isBeta: true,
+    rolledUpInto: '2.3.0',
     releaseDate: 'November 26, 2026',
     title: {
       en: 'Beta v2.2.1: Sleek Single-Line Transfer Cards',
@@ -1168,26 +1209,102 @@ export const APP_CORE_FEATURES: FeatureItem[] = [
       ar: 'نظّم حسابات المطاعم والخروجات والطلبات المشتركة بكل سهولة. أضف الأصناف والكميات أو الصق نص الفاتورة، اضبط الخدمة والضريبة والتوصيل والخصم مع إعفاء أو تثبيت مبلغ لأشخاص محددين، طابق الإجمالي المكتوب، علّم من دفع، شارك صور فاتورة داكنة أو فاتحة لكل شخص، وسجّل ما دفعته كمعاملة مرتبطة يمكنك الرجوع إليها في أي وقت.',
     },
     whereToFind: {
-      en: 'Home Screen → Tap the Receipt Icon in the top-right header bar beside the Reset button.',
-      ar: 'الشاشة الرئيسية ← اضغط على أيقونة الفاتورة في الشريط العلوي بجانب زر إعادة الضبط.',
+      en: 'Home / Insights → Tap the + Button and choose "Split Bill".',
+      ar: 'الرئيسية / التحليلات ← اضغط على زر (+) بالأسفل واختر «تقسيم فاتورة».',
     },
     howToUse: {
       en: [
-        'Add people by name, from your saved friends, or using one-tap friend groups.',
-        'Add items quickly or paste receipt text, then tap people to split equally, share with everyone, or assign exact units.',
+        'Add people by name, by 16-digit solv number with live photo cards, or from saved friend groups.',
+        'Add items quickly, paste receipt text, or snap a receipt photo with AI, then pick how each dish splits.',
         'Add service, tax, delivery, or discounts and enter the written receipt total so solv verifies every cent.',
-        'Mark who paid, share Dark or Light receipt images or individual messages, and tap Done to record your expense.',
+        'Share a live link or Dark/Light receipt images, and tap Done to record your expense.',
       ],
       ar: [
-        'أضف الأشخاص بالاسم أو من الأصدقاء المحفوظين أو المجموعات الجاهزة بضغطة واحدة.',
-        'أضف الأصناف بسرعة أو الصق نص الفاتورة، ثم اضغط على الأسماء للتقسيم العادل أو للكل أو حسب الوحدات.',
+        'أضف الأشخاص بالاسم أو برقم الـ 16 خانة مع اقتراحات حية بالصورة والاسم أو من المجموعات المحفوظة.',
+        'أضف الأصناف بسرعة أو الصق نص الفاتورة أو صوّر الريسيت بالذكاء الاصطناعي، ثم حدد طريقة تقسيم كل صنف.',
         'أضف الخدمة والضريبة والتوصيل والخصم واكتب الإجمالي المطبوع للتأكد من عدم وجود أي فرق.',
-        'علّم على من دفع، وشارك صور داكنة أو فاتحة أو رسائل لكل شخص منفصل، ثم اضغط تم لتسجيل المصروف.',
+        'شارك رابطاً حياً أو صور فاتورة داكنة أو فاتحة، ثم اضغط تم لتسجيل المصروف.',
       ],
     },
     proTip: {
       en: 'You can reopen any saved Bill Split directly from its transaction details or edit screen whenever someone pays later.',
       ar: 'تقدر تفتح صفحة أي حساب مقسّم تاني مباشرة من شاشة تفاصيل أو تعديل المعاملة لو حد دفع لاحقاً أو حبيت تعدل حاجة.',
+    },
+  },
+  {
+    id: 'smart-camera-scanner',
+    icon: '📷',
+    category: 'finance',
+    title: {
+      en: 'Smart Camera & Barcode Product Memory',
+      ar: 'الكاميرا الذكية وحفظ المنتجات بالباركود',
+    },
+    subtitle: {
+      en: 'Snap products, tickets, or barcodes for instant transactions',
+      ar: 'صوّر أي منتج أو تذكرة أو امسح الباركود لتسجيل المعاملة فوراً',
+    },
+    description: {
+      en: 'Open Smart Camera from the + menu to photograph any item, bus ticket, or device — or point at a barcode or QR code. AI recognizes the item and suggested price, saves it permanently to your device and catalog, and fills it instantly next time even offline.',
+      ar: 'افتح الكاميرا الذكية من قائمة (+) لتصوير أي منتج أو تذكرة أو جهاز — أو توجيه الكاميرا لأي باركود أو QR. يتعرف الذكاء الاصطناعي على الاسم والسعر المقترح ويحفظه بشكل دائم لملء بياناته فوراً في المرات القادمة حتى بدون إنترنت.',
+    },
+    whereToFind: {
+      en: 'Home / Insights → Tap the + Button → Choose "Add by Camera".',
+      ar: 'الرئيسية / التحليلات ← اضغط على زر (+) ← اختر «إضافة بالكاميرا».',
+    },
+    howToUse: {
+      en: [
+        'Tap the + button on Home and select Add by Camera.',
+        'Point at a QR or barcode and tap Use Code, or tap the shutter button to photograph any item.',
+        'Review the prefilled name, category, and price in the transaction window and tap Save.',
+        'If the price changed from last time, choose whether to update the saved price or keep it one-time.',
+      ],
+      ar: [
+        'اضغط على زر (+) في الشاشة الرئيسية واختر «إضافة بالكاميرا».',
+        'وجّه الكاميرا نحو باركود أو QR واضغط «استخدام الكود»، أو اضغط زر التصوير لالتقاط صورة أي منتج.',
+        'راجع الاسم والتصنيف والسعر الجاهز في شاشة المعاملة ثم اضغط حفظ.',
+        'عند اختلاف السعر عن المحفوظ سابقاً، اختر تحديث السعر المحفوظ أو اعتباره سعراً خاصاً لهذه المرة فقط.',
+      ],
+    },
+    proTip: {
+      en: 'Even if you are offline when snapping a new item, you can queue the photo to be analyzed automatically once internet returns or enter it manually right away.',
+      ar: 'حتى لو كنت بدون إنترنت عند تصوير منتج جديد، يمكنك تعليق الصورة ليحللها الذكاء الاصطناعي تلقائياً فور عودة الاتصال أو إدخالها يدوياً في الحال.',
+    },
+  },
+  {
+    id: 'device-messages-inbox',
+    icon: '💬',
+    category: 'finance',
+    title: {
+      en: 'Device Messages Inbox & AI Approval Strip',
+      ar: 'صندوق رسائل الجهاز وشريط الموافقة الذكي',
+    },
+    subtitle: {
+      en: 'Turn bank & wallet SMS into ready-to-approve transactions',
+      ar: 'حوّل رسائل البنوك والمحافظ إلى معاملات جاهزة للموافقة بضغطة',
+    },
+    description: {
+      en: 'Keep track of bank, card, and wallet messages in a dedicated two-tab inbox. Pick which senders or domains solv should watch so new financial messages are analyzed by AI (automatically ignoring verification codes and ads) and shown in a floating top strip to accept or reject.',
+      ar: 'تابع رسائل البنوك والبطاقات والمحافظ في صندوق مخصص مقسم لتبويبين. حدد المرسلين أو الدومينات المعتمدة ليقوم الذكاء الاصطناعي بتحليل الرسائل المالية تلقائياً (مع تجاهل أكواد التحقق والإعلانات) وعرضها في شريط عائم أعلى الشاشة للقبول أو الرفض.',
+    },
+    whereToFind: {
+      en: 'Home Screen → Tap the Messages Icon in the top header beside Reset.',
+      ar: 'الشاشة الرئيسية ← اضغط على أيقونة الرسائل في الشريط العلوي بجانب زر إعادة الضبط.',
+    },
+    howToUse: {
+      en: [
+        'Open Device Messages from the top header and connect automatic forwarding, import recent SMS, or paste copied messages.',
+        'In the Device Messages tab, tap Watch Sender on your bank or wallet senders.',
+        'When new transactions are detected, swipe through the floating top strip and tap Accept to open the prefilled transaction form.',
+      ],
+      ar: [
+        'افتح صندوق رسائل الجهاز من الهيدر العلوي واربط الاستقبال التلقائي أو استورد رسائل آخر 30 يوم أو الصق الرسائل المنسوخة.',
+        'من تبويب «رسائل الجهاز» اضغط «اعتماد المرسل» أمام رسائل بنوكك أو محافظك.',
+        'عند رصد معاملات جديدة، اسحب بين الكروت في الشريط العائم بالأعلى واضغط قبول لفتح شاشة المعاملة جاهزة بالبيانات.',
+      ],
+    },
+    proTip: {
+      en: 'You can also create a transaction directly from any message in your inbox at any time — even while offline.',
+      ar: 'يمكنك أيضاً الضغط على «عمل معاملة مباشرة» أمام أي رسالة داخل الصندوق في أي وقت حتى بدون اتصال بالإنترنت.',
     },
   },
 ];
