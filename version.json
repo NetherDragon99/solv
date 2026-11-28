@@ -1,1 +1,6 @@
-{"version":"2.3.0","channel":"beta","isBeta":true,"stableVersion":"2.3.0"}
+{
+  "version": "2.3.0",
+  "channel": "stable",
+  "isBeta": false,
+  "stableVersion": "2.3.0"
+}
