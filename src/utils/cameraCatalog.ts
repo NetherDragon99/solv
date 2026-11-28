@@ -779,6 +779,145 @@ export interface AiRecognizedObjectResult {
   transactionType: 'expense' | 'income';
 }
 
+export interface AiRecognizedMultiItem {
+  name: string;
+  brand?: string;
+  quantity: number;
+  unitPrice: number;
+  printedPriceVisible: boolean;
+  itemKind: 'product' | 'ticket' | 'device' | 'bill' | 'other';
+  categoryHint: string;
+  detectedCode?: string;
+}
+
+export interface AiRecognizedMultiResult {
+  items: AiRecognizedMultiItem[];
+  transactionType: 'expense' | 'income';
+  primaryCategoryHint: string;
+}
+
+const VALID_ITEM_KINDS = new Set(['product', 'ticket', 'device', 'bill', 'other']);
+
+function sanitizePositivePrice(raw: unknown): number {
+  const num = Number(String(raw ?? 0).replace(/[^0-9.]/g, ''));
+  return Number.isFinite(num) && num >= 0 ? Math.round(num * 100) / 100 : 0;
+}
+
+export function formatMultiItemsDescription(
+  items: Array<{ name: string; quantity?: number; unitPrice: number }>,
+  currencySymbol: string
+): string {
+  const clean = items
+    .map((it) => {
+      const name = String(it.name || '').trim();
+      const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
+      const lineTotal = Math.round((Number(it.unitPrice) || 0) * qty * 100) / 100;
+      if (!name) return '';
+      const qtyPart = qty > 1 ? ` ×${qty}` : '';
+      return lineTotal > 0 ? `${name}${qtyPart} (${lineTotal} ${currencySymbol})` : `${name}${qtyPart}`;
+    })
+    .filter(Boolean);
+  return clean.join(' + ');
+}
+
+export function sumRecognizedItems(
+  items: Array<{ quantity?: number; unitPrice: number }>
+): number {
+  const sum = items.reduce(
+    (acc, it) => acc + (Number(it.unitPrice) || 0) * Math.max(1, Math.round(Number(it.quantity) || 1)),
+    0
+  );
+  return Math.round(sum * 100) / 100;
+}
+
+export async function analyzePhotoItemsWithAi(params: {
+  base64: string;
+  mimeType: string;
+  knownBarcode?: string;
+  language: 'ar' | 'en';
+  currencySymbol: string;
+}): Promise<AiRecognizedMultiResult> {
+  const fallbackName = params.language === 'ar' ? 'عنصر ممسوح بالكاميرا' : 'Scanned Item';
+  const prompt = `You are a universal smart item, ticket, receipt tag, and device recognizer for a personal finance app (default currency: ${params.currencySymbol}, Egypt/Global market).
+Identify ALL distinct items shown in this photo — whether it is ONE product/ticket/device OR MULTIPLE separate groceries, snacks, beverages, dishes, gadgets, medicines, or tickets placed together!
+${params.knownBarcode ? `A barcode/QR code "${params.knownBarcode}" was also scanned on the main item.` : ''}
+Language for "name": ${params.language === 'ar' ? 'Clear natural Arabic (keep well-known brands clear, e.g. "تذكرة أتوبيس نقل عام" or "حليب جهينة 1 لتر")' : 'Clear concise English'}.
+Rules:
+1. If there is only 1 item in the photo, return an "items" array with 1 object.
+2. If there are 2 or more distinct items/products visible together, list EVERY distinct item separately in "items" with its own name, quantity (integer >= 1 if multiple identical units are visible), and unitPrice.
+3. For each item: if a price or fare is printed/written on it or on a visible tag, extract that EXACT single-unit number into "unitPrice" and set "printedPriceVisible": true; otherwise estimate a realistic market price per unit in ${params.currencySymbol} (or 0 if impossible) and set "printedPriceVisible": false.
+4. If a barcode number or QR text is clearly legible on an item, put it in "detectedCode".
+5. Choose "categoryHint" from: "Food & Dining", "Transportation", "Shopping", "Bills & Utilities", "Health & Medical", "Entertainment", "Education", "Electronics".
+Return ONLY valid JSON:
+{
+  "items": [
+    {
+      "name": "Item name",
+      "brand": "Optional brand",
+      "quantity": 1,
+      "unitPrice": 25,
+      "printedPriceVisible": true,
+      "itemKind": "product",
+      "categoryHint": "Shopping",
+      "detectedCode": ""
+    }
+  ],
+  "transactionType": "expense",
+  "primaryCategoryHint": "Shopping"
+}`;
+
+  const raw = await callGeminiJsonPrompt(prompt, params.base64, params.mimeType);
+  const rawItems: any[] = Array.isArray(raw?.items)
+    ? raw.items
+    : raw && typeof raw === 'object' && raw.name
+    ? [
+        {
+          ...raw,
+          unitPrice: raw.unitPrice ?? raw.estimatedPrice ?? 0,
+          quantity: raw.quantity ?? 1,
+        },
+      ]
+    : [];
+
+  const normalizedItems: AiRecognizedMultiItem[] = rawItems.map((entry, idx) => {
+    const qtyRaw = Number(entry?.quantity ?? 1);
+    const quantity = Number.isFinite(qtyRaw) && qtyRaw >= 1 ? Math.min(99, Math.round(qtyRaw)) : 1;
+    const unitPrice = sanitizePositivePrice(entry?.unitPrice ?? entry?.estimatedPrice ?? 0);
+    const kind = VALID_ITEM_KINDS.has(entry?.itemKind) ? entry.itemKind : 'product';
+    const rawCode = typeof entry?.detectedCode === 'string' && entry.detectedCode.trim() ? entry.detectedCode.trim() : undefined;
+    return {
+      name: String(entry?.name || fallbackName).trim(),
+      brand: typeof entry?.brand === 'string' && entry.brand.trim() ? entry.brand.trim() : undefined,
+      quantity,
+      unitPrice,
+      printedPriceVisible: Boolean(entry?.printedPriceVisible),
+      itemKind: kind,
+      categoryHint: String(entry?.categoryHint || raw?.primaryCategoryHint || 'Shopping').trim(),
+      detectedCode: idx === 0 && params.knownBarcode ? params.knownBarcode : rawCode,
+    };
+  });
+
+  if (normalizedItems.length === 0) {
+    normalizedItems.push({
+      name: fallbackName,
+      quantity: 1,
+      unitPrice: 0,
+      printedPriceVisible: false,
+      itemKind: 'product',
+      categoryHint: String(raw?.primaryCategoryHint || 'Shopping').trim(),
+      detectedCode: params.knownBarcode,
+    });
+  }
+
+  return {
+    items: normalizedItems,
+    transactionType: raw?.transactionType === 'income' ? 'income' : 'expense',
+    primaryCategoryHint: String(
+      raw?.primaryCategoryHint || normalizedItems[0]?.categoryHint || 'Shopping'
+    ).trim(),
+  };
+}
+
 export async function analyzeItemPhotoWithAi(params: {
   base64: string;
   mimeType: string;
@@ -786,46 +925,17 @@ export async function analyzeItemPhotoWithAi(params: {
   language: 'ar' | 'en';
   currencySymbol: string;
 }): Promise<AiRecognizedObjectResult> {
-  const prompt = `You are a universal smart item, ticket, receipt tag, and device recognizer for a personal finance app (default currency: ${params.currencySymbol}, Egypt/Global market).
-Identify ANYTHING shown in this photo — whether it is a grocery/supermarket product, beverage, snack, bus/metro/train/cinema ticket, electronic device, gadget, medicine, clothing tag, or bill.
-${params.knownBarcode ? `A barcode/QR code "${params.knownBarcode}" was also scanned on this item.` : ''}
-Language for "name": ${params.language === 'ar' ? 'Clear natural Arabic (keep well-known brand names clear, e.g. "تذكرة أتوبيس نقل عام" or "جهينة حليب كامل الدسم 1 لتر")' : 'Clear concise English'}.
-Rules:
-1. If a price or fare is printed/written anywhere on the item, ticket, or shelf tag, extract that EXACT number in "estimatedPrice" and set "printedPriceVisible": true.
-2. Otherwise, provide a realistic typical market price in Egypt/local currency in "estimatedPrice" (or 0 if completely impossible to estimate) and set "printedPriceVisible": false.
-3. If a visible barcode number or QR code text is legible in the photo, return it in "detectedCode".
-4. Choose "categoryHint" from: "Food & Dining", "Transportation", "Shopping", "Bills & Utilities", "Health & Medical", "Entertainment", "Education", "Electronics".
-Return ONLY valid JSON:
-{
-  "name": "Item or ticket name",
-  "brand": "Optional brand",
-  "itemKind": "product" | "ticket" | "device" | "bill" | "other",
-  "estimatedPrice": 25,
-  "printedPriceVisible": true,
-  "categoryHint": "Transportation",
-  "detectedCode": "",
-  "transactionType": "expense"
-}`;
-
-  const raw = await callGeminiJsonPrompt(prompt, params.base64, params.mimeType);
-  const priceNum = Number(String(raw?.estimatedPrice ?? 0).replace(/[^0-9.]/g, ''));
+  const multi = await analyzePhotoItemsWithAi(params);
+  const first = multi.items[0];
   return {
-    name: String(raw?.name || (params.language === 'ar' ? 'عنصر ممسوح بالكاميرا' : 'Scanned Item')).trim(),
-    brand: typeof raw?.brand === 'string' && raw.brand.trim() ? raw.brand.trim() : undefined,
-    itemKind:
-      raw?.itemKind === 'ticket' ||
-      raw?.itemKind === 'device' ||
-      raw?.itemKind === 'bill' ||
-      raw?.itemKind === 'other'
-        ? raw.itemKind
-        : 'product',
-    estimatedPrice: Number.isFinite(priceNum) && priceNum >= 0 ? Math.round(priceNum * 100) / 100 : 0,
-    printedPriceVisible: Boolean(raw?.printedPriceVisible),
-    categoryHint: String(raw?.categoryHint || 'Shopping').trim(),
-    detectedCode:
-      params.knownBarcode ||
-      (typeof raw?.detectedCode === 'string' && raw.detectedCode.trim() ? raw.detectedCode.trim() : undefined),
-    transactionType: raw?.transactionType === 'income' ? 'income' : 'expense',
+    name: first.name,
+    brand: first.brand,
+    itemKind: first.itemKind,
+    estimatedPrice: first.unitPrice,
+    printedPriceVisible: first.printedPriceVisible,
+    categoryHint: first.categoryHint,
+    detectedCode: first.detectedCode,
+    transactionType: multi.transactionType,
   };
 }
 

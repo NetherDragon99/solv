@@ -1,13 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
   HelpCircle,
   Image as ImageIcon,
+  Layers,
   Loader2,
+  Minus,
+  Plus,
   QrCode,
   RefreshCw,
   ScanLine,
   Sparkles,
+  Trash2,
   WifiOff,
   X,
   Zap,
@@ -15,17 +20,22 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useBackInterceptor } from '../context/NavigationContext';
-import { PendingTxPrefillDraft } from '../types';
+import { PendingTxPrefillDraft, PendingTxProductMeta } from '../types';
+import { formatCurrency } from '../utils/dateCycle';
+import { selectNumericInputOnFocus } from '../utils/formatters';
 import {
   allocateNextTemporaryCode,
   analyzeItemPhotoWithAi,
+  analyzePhotoItemsWithAi,
   enqueueOfflineCameraScan,
   findLocalProductByCode,
   findLocalProductByVisualOrName,
+  formatMultiItemsDescription,
   hydrateProductCatalogFromIndexedDB,
   lookupProductFromServerAndGlobal,
   persistCatalogProductDecision,
   processCapturedCanvasOrFile,
+  sumRecognizedItems,
   upgradeTemporaryCodeToRealCode,
 } from '../utils/cameraCatalog';
 
@@ -39,6 +49,25 @@ interface CameraTransactionScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenPrefilledTransaction: (draft: PendingTxPrefillDraft) => void;
+}
+
+interface CameraBasketItem {
+  uid: string;
+  catalogId: string;
+  code: string;
+  isTemporaryCode: boolean;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  categoryHint?: string;
+  categoryId?: string;
+  savedPrice?: number;
+  serverPrice?: number;
+  aiSuggestedPrice?: number;
+  aiVerifiedPrintedPrice?: boolean;
+  visualHash?: string;
+  thumbnailDataUrl?: string;
+  isNewItem?: boolean;
 }
 
 type CameraFlashMode = 'off' | 'torch' | 'capture';
@@ -99,8 +128,21 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     thumbnailDataUrl: string;
     visualHash: string;
   } | null>(null);
+  const [isMultiBasketMode, setIsMultiBasketMode] = useState<boolean>(false);
+  const [basketItems, setBasketItems] = useState<CameraBasketItem[]>([]);
+  const [showBasketReview, setShowBasketReview] = useState<boolean>(false);
+  const [basketTxType, setBasketTxType] = useState<'expense' | 'income'>('expense');
 
   useBackInterceptor('cam_guide', isOpen && showGuide, () => setShowGuide(false));
+  useBackInterceptor(
+    'cam_basket_review',
+    isOpen && showBasketReview,
+    () => {
+      setShowBasketReview(false);
+      setFrozenFrameUrl(null);
+      setCameraRestartTick((k) => k + 1);
+    }
+  );
   useBackInterceptor(
     'cam_offline_choice',
     isOpen && Boolean(offlineCapturePendingChoice),
@@ -207,6 +249,10 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       setOfflineCapturePendingChoice(null);
       setFrozenFrameUrl(null);
       setIsProcessing(false);
+      setShowBasketReview(false);
+      setBasketItems([]);
+      setIsMultiBasketMode(false);
+      setBasketTxType('expense');
       setTorchSupported(false);
       const nextInitial = readInitialFlashMode();
       flashModeRef.current = nextInitial;
@@ -380,11 +426,104 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     saveFlashModePreference(nextMode);
   };
 
+  // Multi-Product Basket helpers
+  const appendBasketItems = useCallback(
+    (incoming: CameraBasketItem[], openReviewSheet: boolean) => {
+      if (incoming.length === 0) return;
+      setBasketItems((prev) => {
+        const next = [...prev];
+        for (const item of incoming) {
+          const matchIdx = next.findIndex(
+            (ex) =>
+              (!item.isTemporaryCode &&
+                !ex.isTemporaryCode &&
+                ex.code === item.code) ||
+              (item.name.trim().toLowerCase() === ex.name.trim().toLowerCase() &&
+                Math.abs(ex.unitPrice - item.unitPrice) < 0.01)
+          );
+          if (matchIdx >= 0) {
+            next[matchIdx] = {
+              ...next[matchIdx],
+              quantity: Math.min(99, next[matchIdx].quantity + Math.max(1, item.quantity)),
+            };
+          } else {
+            next.push(item);
+          }
+        }
+        return next;
+      });
+
+      if (openReviewSheet) {
+        setShowBasketReview(true);
+      } else {
+        showToast(
+          t('camBasketAddedToast').replace('{name}', incoming[0].name),
+          'success'
+        );
+        setFrozenFrameUrl(null);
+        setCameraRestartTick((k) => k + 1);
+      }
+    },
+    [showToast, t]
+  );
+
+  const handleConfirmBasketToTransaction = useCallback(() => {
+    if (basketItems.length === 0) return;
+    const totalAmount = sumRecognizedItems(basketItems);
+    const itemizedDescription = formatMultiItemsDescription(basketItems, currencySymbol);
+
+    // Pick category from the highest-spend item
+    const topItem = [...basketItems].sort(
+      (a, b) => b.unitPrice * b.quantity - a.unitPrice * a.quantity
+    )[0];
+    const resolvedCatId = matchCategoryId(topItem?.categoryHint, topItem?.categoryId);
+
+    const productItems: PendingTxProductMeta[] = basketItems.map((it) => ({
+      catalogId: it.catalogId,
+      code: it.code,
+      isTemporaryCode: it.isTemporaryCode,
+      name: it.name.trim() || it.code,
+      quantity: it.quantity,
+      unitPrice: it.unitPrice,
+      categoryHint: it.categoryHint,
+      savedPrice: it.savedPrice,
+      serverPrice: it.serverPrice,
+      aiSuggestedPrice: it.aiSuggestedPrice,
+      aiVerifiedPrintedPrice: it.aiVerifiedPrintedPrice,
+      visualHash: it.visualHash,
+      thumbnailDataUrl: it.thumbnailDataUrl,
+      isNewItem: it.isNewItem,
+    }));
+
+    setShowBasketReview(false);
+    stopCamera();
+    onClose();
+    onOpenPrefilledTransaction({
+      source: 'camera',
+      type: basketTxType,
+      amount: totalAmount > 0 ? totalAmount : undefined,
+      description: itemizedDescription,
+      categoryId: resolvedCatId,
+      categoryHint: topItem?.categoryHint,
+      productItem: productItems.length === 1 ? productItems[0] : undefined,
+      productItems,
+    });
+  }, [
+    basketItems,
+    basketTxType,
+    currencySymbol,
+    matchCategoryId,
+    onClose,
+    onOpenPrefilledTransaction,
+    stopCamera,
+  ]);
+
   // Handler 1: User taps "Use Code" for a detected Barcode / QR (or manual code)
   const handleUseDetectedCode = async (rawCodeToUse: string) => {
     const cleanCode = String(rawCodeToUse || '').trim();
     if (!cleanCode || isProcessing) return;
 
+    const addToBasketMode = isMultiBasketMode || basketItems.length > 0;
     setIsProcessing(true);
     setProcessingLabel(t('camCheckingCodeMsg'));
 
@@ -425,6 +564,31 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             ? resolvedEntry.serverPrice
             : 0;
 
+        if (addToBasketMode) {
+          appendBasketItems(
+            [
+              {
+                uid: `bi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                catalogId: resolvedEntry.id,
+                code: resolvedEntry.code,
+                isTemporaryCode: resolvedEntry.isTemporaryCode,
+                name: resolvedEntry.name,
+                quantity: 1,
+                unitPrice: effectiveSavedPrice,
+                categoryHint: resolvedEntry.categoryHint,
+                categoryId: resolvedEntry.categoryId,
+                savedPrice: effectiveSavedPrice > 0 ? effectiveSavedPrice : undefined,
+                serverPrice: resolvedEntry.serverPrice,
+                visualHash: resolvedEntry.visualHash,
+                thumbnailDataUrl: resolvedEntry.thumbnailDataUrl,
+                isNewItem: false,
+              },
+            ],
+            false
+          );
+          return;
+        }
+
         onClose();
         onOpenPrefilledTransaction({
           source: 'camera',
@@ -450,6 +614,26 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
 
       // 3. Brand-new unknown barcode/QR! Use the already-frozen camera frame
       if (!isOnline) {
+        if (addToBasketMode) {
+          appendBasketItems(
+            [
+              {
+                uid: `bi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                catalogId: `prod_${Date.now()}`,
+                code: cleanCode,
+                isTemporaryCode: false,
+                name: cleanCode,
+                quantity: 1,
+                unitPrice: 0,
+                thumbnailDataUrl: captured?.thumbnailDataUrl,
+                visualHash: captured?.visualHash,
+                isNewItem: true,
+              },
+            ],
+            false
+          );
+          return;
+        }
         if (captured) {
           setOfflineCapturePendingChoice({
             mode: 'barcode',
@@ -511,6 +695,33 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           aiVerifiedPrintedPrice: aiRes.printedPriceVisible,
         });
 
+        if (addToBasketMode) {
+          setBasketTxType(aiRes.transactionType);
+          appendBasketItems(
+            [
+              {
+                uid: `bi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                catalogId: saved.id,
+                code: cleanCode,
+                isTemporaryCode: false,
+                name: aiRes.name,
+                quantity: 1,
+                unitPrice: aiRes.estimatedPrice || 0,
+                categoryHint: aiRes.categoryHint,
+                savedPrice: tempCandidate?.localPrice || undefined,
+                serverPrice: saved.serverPrice,
+                aiSuggestedPrice: aiRes.estimatedPrice,
+                aiVerifiedPrintedPrice: aiRes.printedPriceVisible,
+                visualHash: captured.visualHash,
+                thumbnailDataUrl: captured.thumbnailDataUrl,
+                isNewItem: !tempCandidate,
+              },
+            ],
+            false
+          );
+          return;
+        }
+
         onClose();
         onOpenPrefilledTransaction({
           source: 'camera',
@@ -537,6 +748,24 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       }
 
       // Fallback when no camera frame (e.g. typed code manually)
+      if (addToBasketMode) {
+        appendBasketItems(
+          [
+            {
+              uid: `bi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              catalogId: `prod_${Date.now()}`,
+              code: cleanCode,
+              isTemporaryCode: false,
+              name: cleanCode,
+              quantity: 1,
+              unitPrice: 0,
+              isNewItem: true,
+            },
+          ],
+          false
+        );
+        return;
+      }
       onClose();
       onOpenPrefilledTransaction({
         source: 'camera',
@@ -598,9 +827,34 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       }
 
       // Fast local visual match check (works even offline if photographed before!)
+      const addToBasketMode = isMultiBasketMode || basketItems.length > 0;
       const visualHit = findLocalProductByVisualOrName(processed.visualHash);
       if (!isOnline) {
         if (visualHit) {
+          if (addToBasketMode) {
+            appendBasketItems(
+              [
+                {
+                  uid: `bi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  catalogId: visualHit.id,
+                  code: visualHit.code,
+                  isTemporaryCode: visualHit.isTemporaryCode,
+                  name: visualHit.name,
+                  quantity: 1,
+                  unitPrice: visualHit.localPrice > 0 ? visualHit.localPrice : 0,
+                  categoryHint: visualHit.categoryHint,
+                  categoryId: visualHit.categoryId,
+                  savedPrice: visualHit.localPrice > 0 ? visualHit.localPrice : undefined,
+                  serverPrice: visualHit.serverPrice,
+                  visualHash: processed.visualHash,
+                  thumbnailDataUrl: processed.thumbnailDataUrl,
+                  isNewItem: false,
+                },
+              ],
+              false
+            );
+            return;
+          }
           onClose();
           onOpenPrefilledTransaction({
             source: 'camera',
@@ -632,8 +886,8 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         return;
       }
 
-      // Online: Analyze frozen photo with Gemini AI
-      const aiRes = await analyzeItemPhotoWithAi({
+      // Online: Analyze frozen photo with Gemini AI (supports 1 OR multiple items in one shot!)
+      const aiMulti = await analyzePhotoItemsWithAi({
         base64: processed.base64,
         mimeType: processed.mimeType,
         knownBarcode: embeddedBarcode,
@@ -641,74 +895,159 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         currencySymbol,
       });
 
-      const existingMatch =
-        (aiRes.detectedCode ? findLocalProductByCode(aiRes.detectedCode) : null) ||
-        findLocalProductByVisualOrName(processed.visualHash, aiRes.name);
+      const isSingleStandalone =
+        aiMulti.items.length === 1 && !addToBasketMode && (aiMulti.items[0].quantity || 1) === 1;
 
-      let finalCode =
-        aiRes.detectedCode ||
-        embeddedBarcode ||
-        existingMatch?.code ||
-        allocateNextTemporaryCode();
-      let isTemp = finalCode.startsWith('TMP-');
+      if (isSingleStandalone) {
+        const aiRes = aiMulti.items[0];
+        const existingMatch =
+          (aiRes.detectedCode ? findLocalProductByCode(aiRes.detectedCode) : null) ||
+          findLocalProductByVisualOrName(processed.visualHash, aiRes.name);
 
-      // If AI spotted a real barcode on an item that previously had a TMP-* code, upgrade it!
-      if (!isTemp && existingMatch && existingMatch.isTemporaryCode && existingMatch.code !== finalCode) {
-        await upgradeTemporaryCodeToRealCode(existingMatch.code, finalCode, {
+        const finalCode =
+          aiRes.detectedCode ||
+          embeddedBarcode ||
+          existingMatch?.code ||
+          allocateNextTemporaryCode();
+        const isTemp = finalCode.startsWith('TMP-');
+
+        // If AI spotted a real barcode on an item that previously had a TMP-* code, upgrade it!
+        if (!isTemp && existingMatch && existingMatch.isTemporaryCode && existingMatch.code !== finalCode) {
+          await upgradeTemporaryCodeToRealCode(existingMatch.code, finalCode, {
+            name: aiRes.name,
+            categoryHint: aiRes.categoryHint,
+            localPrice: existingMatch.localPrice || aiRes.unitPrice,
+            visualHash: processed.visualHash,
+            thumbnailDataUrl: processed.thumbnailDataUrl,
+          });
+        }
+
+        const prevSavedPrice =
+          existingMatch && existingMatch.localPrice > 0
+            ? existingMatch.localPrice
+            : existingMatch?.serverPrice && existingMatch.serverPrice > 0
+            ? existingMatch.serverPrice
+            : undefined;
+
+        const saved = await persistCatalogProductDecision({
+          code: finalCode,
+          isTemporaryCode: isTemp,
           name: aiRes.name,
+          price: prevSavedPrice ?? aiRes.unitPrice ?? 0,
           categoryHint: aiRes.categoryHint,
-          localPrice: existingMatch.localPrice || aiRes.estimatedPrice,
           visualHash: processed.visualHash,
           thumbnailDataUrl: processed.thumbnailDataUrl,
+          updateSavedPrice: !prevSavedPrice,
+          aiVerifiedPrintedPrice: aiRes.printedPriceVisible,
         });
+
+        const prefillAmount =
+          aiRes.printedPriceVisible && aiRes.unitPrice > 0
+            ? aiRes.unitPrice
+            : prevSavedPrice ?? (aiRes.unitPrice > 0 ? aiRes.unitPrice : undefined);
+
+        onClose();
+        onOpenPrefilledTransaction({
+          source: 'camera',
+          type: aiMulti.transactionType,
+          amount: prefillAmount,
+          description: aiRes.name,
+          categoryId: matchCategoryId(aiRes.categoryHint, existingMatch?.categoryId),
+          categoryHint: aiRes.categoryHint,
+          productItem: {
+            catalogId: saved.id,
+            code: saved.code,
+            isTemporaryCode: saved.isTemporaryCode,
+            name: aiRes.name,
+            savedPrice: prevSavedPrice,
+            serverPrice: saved.serverPrice,
+            aiSuggestedPrice: aiRes.unitPrice,
+            aiVerifiedPrintedPrice: aiRes.printedPriceVisible,
+            visualHash: processed.visualHash,
+            thumbnailDataUrl: processed.thumbnailDataUrl,
+            isNewItem: !existingMatch,
+          },
+        });
+        return;
       }
 
-      const prevSavedPrice =
-        existingMatch && existingMatch.localPrice > 0
-          ? existingMatch.localPrice
-          : existingMatch?.serverPrice && existingMatch.serverPrice > 0
-          ? existingMatch.serverPrice
-          : undefined;
+      // Multi-product photo OR sequential Basket mode OR quantity > 1 -> resolve each product individually
+      const resolvedList: CameraBasketItem[] = [];
+      const shareSingleVisualHash = aiMulti.items.length === 1;
+      for (let i = 0; i < aiMulti.items.length; i++) {
+        const entry = aiMulti.items[i];
+        const vHashForItem = shareSingleVisualHash ? processed.visualHash : undefined;
+        const existingMatch =
+          (entry.detectedCode ? findLocalProductByCode(entry.detectedCode) : null) ||
+          findLocalProductByVisualOrName(vHashForItem, entry.name);
 
-      const saved = await persistCatalogProductDecision({
-        code: finalCode,
-        isTemporaryCode: isTemp,
-        name: aiRes.name,
-        price: prevSavedPrice ?? aiRes.estimatedPrice ?? 0,
-        categoryHint: aiRes.categoryHint,
-        visualHash: processed.visualHash,
-        thumbnailDataUrl: processed.thumbnailDataUrl,
-        updateSavedPrice: !prevSavedPrice,
-        aiVerifiedPrintedPrice: aiRes.printedPriceVisible,
-      });
+        const finalCode =
+          entry.detectedCode ||
+          (i === 0 ? embeddedBarcode : undefined) ||
+          existingMatch?.code ||
+          allocateNextTemporaryCode();
+        const isTemp = finalCode.startsWith('TMP-');
 
-      const prefillAmount =
-        aiRes.printedPriceVisible && aiRes.estimatedPrice > 0
-          ? aiRes.estimatedPrice
-          : prevSavedPrice ?? (aiRes.estimatedPrice > 0 ? aiRes.estimatedPrice : undefined);
+        if (!isTemp && existingMatch && existingMatch.isTemporaryCode && existingMatch.code !== finalCode) {
+          await upgradeTemporaryCodeToRealCode(existingMatch.code, finalCode, {
+            name: entry.name,
+            categoryHint: entry.categoryHint,
+            localPrice: existingMatch.localPrice || entry.unitPrice,
+            visualHash: vHashForItem,
+            thumbnailDataUrl: shareSingleVisualHash ? processed.thumbnailDataUrl : undefined,
+          });
+        }
 
-      onClose();
-      onOpenPrefilledTransaction({
-        source: 'camera',
-        type: aiRes.transactionType,
-        amount: prefillAmount,
-        description: aiRes.name,
-        categoryId: matchCategoryId(aiRes.categoryHint, existingMatch?.categoryId),
-        categoryHint: aiRes.categoryHint,
-        productItem: {
+        const prevSavedPrice =
+          existingMatch && existingMatch.localPrice > 0
+            ? existingMatch.localPrice
+            : existingMatch?.serverPrice && existingMatch.serverPrice > 0
+            ? existingMatch.serverPrice
+            : undefined;
+
+        const effectivePrice =
+          entry.printedPriceVisible && entry.unitPrice > 0
+            ? entry.unitPrice
+            : prevSavedPrice ?? entry.unitPrice ?? 0;
+
+        const saved = await persistCatalogProductDecision({
+          code: finalCode,
+          isTemporaryCode: isTemp,
+          name: entry.name,
+          price: effectivePrice,
+          categoryHint: entry.categoryHint,
+          visualHash: vHashForItem,
+          thumbnailDataUrl: shareSingleVisualHash ? processed.thumbnailDataUrl : undefined,
+          updateSavedPrice: !prevSavedPrice,
+          aiVerifiedPrintedPrice: entry.printedPriceVisible,
+        });
+
+        resolvedList.push({
+          uid: `bi_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
           catalogId: saved.id,
           code: saved.code,
           isTemporaryCode: saved.isTemporaryCode,
-          name: aiRes.name,
+          name: entry.name,
+          quantity: entry.quantity || 1,
+          unitPrice: effectivePrice,
+          categoryHint: entry.categoryHint,
+          categoryId: existingMatch?.categoryId,
           savedPrice: prevSavedPrice,
           serverPrice: saved.serverPrice,
-          aiSuggestedPrice: aiRes.estimatedPrice,
-          aiVerifiedPrintedPrice: aiRes.printedPriceVisible,
-          visualHash: processed.visualHash,
-          thumbnailDataUrl: processed.thumbnailDataUrl,
+          aiSuggestedPrice: entry.unitPrice,
+          aiVerifiedPrintedPrice: entry.printedPriceVisible,
+          visualHash: vHashForItem,
+          thumbnailDataUrl: shareSingleVisualHash ? processed.thumbnailDataUrl : undefined,
           isNewItem: !existingMatch,
-        },
-      });
+        });
+      }
+
+      setBasketTxType(aiMulti.transactionType);
+      // Automatically open Review Sheet when multiple items or qty > 1 detected in one shot; stay shooting if sequential 1-item basket
+      appendBasketItems(
+        resolvedList,
+        aiMulti.items.length > 1 || (aiMulti.items[0]?.quantity || 1) > 1
+      );
     } catch {
       showToast(t('camScanFailedToast'), 'error');
       setFrozenFrameUrl(null);
@@ -992,6 +1331,38 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         </div>
       )}
 
+      {/* Multi-Item Basket Bar Above Shutter Controls */}
+      <div className="px-4 pt-2 pb-1 bg-[var(--bg-secondary)] border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0 z-20">
+        <button
+          type="button"
+          onClick={() => setIsMultiBasketMode((v) => !v)}
+          className={`min-h-[38px] px-3 rounded-full border text-xs font-extrabold flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition ${
+            isMultiBasketMode
+              ? 'bg-[var(--accent-primary)] border-[var(--accent-primary)] text-[var(--text-on-accent)]'
+              : 'bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5 shrink-0" />
+          <span>{t('camMultiModeBtn')}</span>
+        </button>
+
+        {basketItems.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowBasketReview(true)}
+            className="min-h-[38px] px-3.5 rounded-full bg-[var(--status-success)] text-black text-xs font-extrabold flex items-center gap-2 shadow-md cursor-pointer active:scale-[0.97] transition"
+          >
+            <span>
+              {t('camBasketPillLabel').replace('{count}', String(basketItems.length))}
+            </span>
+            <span className="opacity-60">•</span>
+            <span dir="ltr" className="font-mono tabular-nums">
+              {formatCurrency(sumRecognizedItems(basketItems), currencySymbol, settings.language)}
+            </span>
+          </button>
+        )}
+      </div>
+
       {/* Bottom Camera Shutter & Controls Bar */}
       <div
         style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }}
@@ -1140,6 +1511,243 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
               >
                 {t('camEnterManuallyNowBtn')}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Multi-Product Breakdown & Basket Review Sheet */}
+      {showBasketReview && (
+        <div
+          data-fullscreen="true"
+          className="fixed inset-0 h-[100dvh] z-[325] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => {
+            setShowBasketReview(false);
+            setFrozenFrameUrl(null);
+            setCameraRestartTick((k) => k + 1);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            dir={isArabic ? 'rtl' : 'ltr'}
+            className="w-full sm:max-w-lg max-h-[90dvh] flex flex-col rounded-t-[22px] sm:rounded-[22px] bg-[var(--bg-secondary)] border border-[var(--border-strong)] shadow-2xl overflow-hidden"
+          >
+            {/* Drag Handle on Mobile */}
+            <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0">
+              <span className="w-10 h-1 rounded-full bg-[var(--border-strong)]" />
+            </div>
+
+            {/* Sheet Header */}
+            <div className="px-5 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)] truncate">
+                  {t('camBasketReviewTitle')}
+                </h3>
+                <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                  {t('camBasketPillLabel').replace('{count}', String(basketItems.length))}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {basketItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBasketItems([]);
+                      setShowBasketReview(false);
+                      setFrozenFrameUrl(null);
+                      setCameraRestartTick((k) => k + 1);
+                    }}
+                    className="min-h-[40px] px-2.5 rounded-xl bg-[var(--bg-tertiary)] text-[var(--status-danger)] text-xs font-bold flex items-center gap-1 cursor-pointer active:scale-[0.97]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{t('camBasketClearBtn')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBasketReview(false);
+                    setFrozenFrameUrl(null);
+                    setCameraRestartTick((k) => k + 1);
+                  }}
+                  aria-label={t('cancel')}
+                  className="min-w-[40px] min-h-[40px] rounded-xl bg-[var(--bg-tertiary)] text-[var(--text-primary)] flex items-center justify-center cursor-pointer active:scale-[0.97]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Editable Detected Items List */}
+            <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-2.5">
+              {basketItems.map((item) => {
+                const lineSum = Math.round(item.unitPrice * item.quantity * 100) / 100;
+                return (
+                  <div
+                    key={item.uid}
+                    className="p-3 rounded-2xl bg-[var(--bg-primary)] border border-[var(--border-subtle)] space-y-2"
+                  >
+                    <div className="flex items-center gap-2">
+                      {item.thumbnailDataUrl && (
+                        <img
+                          src={item.thumbnailDataUrl}
+                          alt=""
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).style.display = 'none';
+                          }}
+                          className="w-10 h-10 rounded-xl object-cover border border-[var(--border-subtle)] shrink-0"
+                        />
+                      )}
+                      <input
+                        type="text"
+                        dir="auto"
+                        value={item.name}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setBasketItems((prev) =>
+                            prev.map((x) => (x.uid === item.uid ? { ...x, name: val } : x))
+                          );
+                        }}
+                        placeholder={t('camBasketItemNamePlaceholder')}
+                        className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-base sm:text-sm font-bold text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                      />
+                      <button
+                        type="button"
+                        aria-label={t('camBasketRemoveAria')}
+                        onClick={() =>
+                          setBasketItems((prev) => prev.filter((x) => x.uid !== item.uid))
+                        }
+                        className="min-w-[40px] min-h-[40px] rounded-xl bg-[var(--bg-tertiary)] text-[var(--status-danger)] flex items-center justify-center shrink-0 cursor-pointer active:scale-[0.95]"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {/* Quantity Stepper */}
+                      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBasketItems((prev) =>
+                              prev.map((x) =>
+                                x.uid === item.uid
+                                  ? { ...x, quantity: Math.max(1, x.quantity - 1) }
+                                  : x
+                              )
+                            )
+                          }
+                          className="min-w-[34px] min-h-[34px] rounded-lg bg-[var(--bg-tertiary)] text-[var(--text-primary)] flex items-center justify-center cursor-pointer active:scale-[0.95]"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="min-w-[26px] text-center text-xs font-mono font-extrabold tabular-nums">
+                          {item.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBasketItems((prev) =>
+                              prev.map((x) =>
+                                x.uid === item.uid
+                                  ? { ...x, quantity: Math.min(99, x.quantity + 1) }
+                                  : x
+                              )
+                            )
+                          }
+                          className="min-w-[34px] min-h-[34px] rounded-lg bg-[var(--bg-tertiary)] text-[var(--text-primary)] flex items-center justify-center cursor-pointer active:scale-[0.95]"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {/* Unit Price Input */}
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-mono text-[var(--text-tertiary)]">
+                          {item.code}
+                        </span>
+                        <div className="flex items-center gap-1 px-2.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] focus-within:border-[var(--accent-primary)]">
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min="0"
+                            step="any"
+                            dir="ltr"
+                            value={item.unitPrice === 0 ? '' : item.unitPrice}
+                            placeholder="0"
+                            onFocus={selectNumericInputOnFocus}
+                            onChange={(e) => {
+                              const n = parseFloat(e.target.value);
+                              setBasketItems((prev) =>
+                                prev.map((x) =>
+                                  x.uid === item.uid
+                                    ? {
+                                        ...x,
+                                        unitPrice: Number.isFinite(n) && n >= 0 ? n : 0,
+                                      }
+                                    : x
+                                )
+                              );
+                            }}
+                            className="w-20 min-h-[38px] bg-transparent text-base sm:text-sm font-mono font-extrabold tabular-nums text-[var(--text-primary)] text-end focus:outline-none placeholder:text-[var(--text-tertiary)]"
+                          />
+                          <span className="text-xs font-bold text-[var(--text-secondary)]">
+                            {currencySymbol}
+                          </span>
+                        </div>
+                        {item.quantity > 1 && (
+                          <span dir="ltr" className="text-xs font-mono font-extrabold text-[var(--accent-primary)] tabular-nums">
+                            = {formatCurrency(lineSum, currencySymbol, settings.language)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Footer Summary & Confirm Actions */}
+            <div
+              style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }}
+              className="px-5 pt-3 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] space-y-2.5 shrink-0"
+            >
+              <div className="flex items-center justify-between text-sm font-extrabold">
+                <span className="text-[var(--text-secondary)]">{t('camBasketTotalLabel')}</span>
+                <span dir="ltr" className="text-lg font-mono font-black tabular-nums text-[var(--accent-primary)]">
+                  {formatCurrency(sumRecognizedItems(basketItems), currencySymbol, settings.language)}
+                </span>
+              </div>
+              {basketItems.length > 0 && (
+                <p dir="auto" className="text-[11px] text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
+                  {formatMultiItemsDescription(basketItems, currencySymbol)}
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMultiBasketMode(true);
+                    setShowBasketReview(false);
+                    setFrozenFrameUrl(null);
+                    setCameraRestartTick((k) => k + 1);
+                  }}
+                  className="min-h-[46px] px-3 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.97]"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{t('camBasketAddMoreBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={basketItems.length === 0}
+                  onClick={handleConfirmBasketToTransaction}
+                  className="min-h-[46px] px-3 rounded-xl bg-[var(--accent-primary)] text-[var(--text-on-accent)] text-xs font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer active:scale-[0.97]"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{t('camBasketConfirmBtn')}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

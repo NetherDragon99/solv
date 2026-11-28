@@ -131,6 +131,9 @@ export interface PendingTxProductMeta {
   code: string;
   isTemporaryCode: boolean;
   name: string;
+  quantity?: number;
+  unitPrice?: number;
+  categoryHint?: string;
   savedPrice?: number;
   serverPrice?: number;
   aiSuggestedPrice?: number;
@@ -153,6 +156,7 @@ export interface PendingTxPrefillDraft {
   date?: string;
   time?: string;
   productItem?: PendingTxProductMeta;
+  productItems?: PendingTxProductMeta[];
   smsMessageId?: string;
 }
 

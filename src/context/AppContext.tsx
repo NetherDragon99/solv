@@ -304,7 +304,7 @@ interface AppContextType {
 
   // Recurring Transactions
   recurringTransactions: RecurringTransaction[];
-  addRecurringTransaction: (rec: Omit<RecurringTransaction, 'id' | 'createdAt'>) => void;
+  addRecurringTransaction: (rec: Omit<RecurringTransaction, 'id' | 'createdAt'>) => string;
   updateRecurringTransaction: (rec: RecurringTransaction) => void;
   deleteRecurringTransaction: (id: string) => void;
 
@@ -1827,7 +1827,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   // Recurring transactions CRUD
-  const addRecurringTransaction = (recData: Omit<RecurringTransaction, 'id' | 'createdAt'>) => {
+  const addRecurringTransaction = (recData: Omit<RecurringTransaction, 'id' | 'createdAt'>): string => {
     const nowMs = Date.now();
     const tempRule: RecurringTransaction = {
       ...recData,
@@ -1861,6 +1861,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     showToast(t('savedSuccess'), 'success');
+    return newRec.id;
   };
 
   const updateRecurringTransaction = (updated: RecurringTransaction) => {

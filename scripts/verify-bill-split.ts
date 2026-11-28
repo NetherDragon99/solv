@@ -36,6 +36,8 @@ import {
   allocateNextTemporaryCode,
   computeVisualHashDistance,
   findLocalProductByCode,
+  formatMultiItemsDescription,
+  sumRecognizedItems,
 } from '../src/utils/cameraCatalog';
 import {
   isMessageMatchingWatchedRules,
@@ -851,6 +853,18 @@ test('18. computeTaxFee supports InstaPay fee preset on Expense transactions whi
     computeTaxFee({ txType: 'income', baseAmount: 1000, mode: 'instapay' }),
     0
   );
+});
+
+// 19. Multi-Product Camera Item Summation & Itemized Description Formatting
+test('19. sumRecognizedItems & formatMultiItemsDescription sum multi-item quantities & format clean breakdown', () => {
+  const basket = [
+    { name: 'جهينة حليب', quantity: 2, unitPrice: 45 },
+    { name: 'شيبسي', quantity: 1, unitPrice: 15.5 },
+    { name: 'مياه', quantity: 3, unitPrice: 6 },
+  ];
+  assert.equal(sumRecognizedItems(basket), 123.5);
+  const desc = formatMultiItemsDescription(basket, 'ج.م');
+  assert.equal(desc, 'جهينة حليب ×2 (90 ج.م) + شيبسي (15.5 ج.م) + مياه ×3 (18 ج.م)');
 });
 
 console.log(`\n[solv] ALL ${passed} BILL SPLIT VERIFICATION SUITES PASSED ✓\n`);

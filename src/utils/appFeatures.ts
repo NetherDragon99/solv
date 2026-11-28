@@ -19,6 +19,25 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.2',
+    isBeta: true,
+    releaseDate: 'November 29, 2026',
+    title: {
+      en: 'Beta v2.3.2: Multi-Product Camera Totals & Full Settings in Transaction Edit',
+      ar: 'بيتا v2.3.2: حساب عدة منتجات بالكاميرا + كافة الإعدادات في تعديل المعاملة',
+    },
+    highlights: {
+      en: [
+        'Multi-Product Camera & Basket Totals: Snap a group of products in one photo or scan barcodes and items one by one in Basket mode — AI detects every item price, lets you review quantities and prices, totals them automatically, writes the itemized list in the description, and saves each product individually.',
+        'All Settings Unlocked When Editing Transactions: Editing any transaction now shows every setting available when creating a new one, including Recurring Transaction rules and advanced schedules — turn any existing transaction into a recurring one or choose whether edits affect just this entry or future/past occurrences.',
+      ],
+      ar: [
+        'تصوير أكثر من منتج بالكاميرا وتجميعهم تلقائياً: صوّر مجموعة منتجات في لقطة واحدة أو استخدم وضع السلة لمسح الأصناف تباعاً — يتعرف الذكاء الاصطناعي على سعر كل منتج ويتيح لك مراجعة الكميات والأسعار قبل جمع الإجمالي وكتابة التفصيل في الوصف وحفظ كل منتج بشكل مستقل.',
+        'إتاحة كل الإعدادات عند تعديل أي معاملة: عند تعديل أي معاملة أصبحت كافة الخيارات متاحة تماماً مثل الإنشاء، بما فيها إعدادات المعاملات المتكررة وجداولها المتقدمة — يمكنك تحويل أي معاملة عادية إلى متكررة أو تعديل نطاق التكرار بمرونة كاملة.',
+      ],
+    },
+  },
+  {
     version: '2.3.1',
     isBeta: true,
     releaseDate: 'November 29, 2026',
@@ -1274,14 +1293,16 @@ export const APP_CORE_FEATURES: FeatureItem[] = [
       en: [
         'Tap the + button on Home and select Add by Camera.',
         'Use the floating Flash pill in low light to switch between Flash Off, Continuous Torch, and On Capture.',
-        'Point at a QR or barcode and tap Use Code, or tap the shutter button to photograph any item.',
+        'Point at a QR or barcode and tap Use Code, or tap the shutter button to photograph one or multiple products together.',
+        'Enable Multi-Item Basket mode to scan or snap multiple products one after another, review every price and quantity, then confirm to sum them into the amount and itemized description.',
         'Review the prefilled name, category, and price in the transaction window and tap Save.',
         'If the price changed from last time, choose whether to update the saved price or keep it one-time.',
       ],
       ar: [
         'اضغط على زر (+) في الشاشة الرئيسية واختر «إضافة بالكاميرا».',
         'استخدم زر الفلاش العائم في الإضاءة الضعيفة للتبديل بين مغلق، كشاف مستمر، وعند التصوير.',
-        'وجّه الكاميرا نحو باركود أو QR واضغط «استخدام الكود»، أو اضغط زر التصوير لالتقاط صورة أي منتج.',
+        'وجّه الكاميرا نحو باركود أو QR واضغط «استخدام الكود»، أو اضغط زر التصوير لالتقاط صورة منتج واحد أو عدة منتجات معاً.',
+        'فعّل وضع «سلة متعددة المنتجات» لمسح أو تصوير أكثر من منتج تباعاً، ثم راجع سعر وكمية كل صنف واضغط اعتماد لجمعهم تلقائياً في المبلغ وكتابة التفصيل في الوصف.',
         'راجع الاسم والتصنيف والسعر الجاهز في شاشة المعاملة ثم اضغط حفظ.',
         'عند اختلاف السعر عن المحفوظ سابقاً، اختر تحديث السعر المحفوظ أو اعتباره سعراً خاصاً لهذه المرة فقط.',
       ],

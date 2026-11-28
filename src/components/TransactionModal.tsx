@@ -165,6 +165,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     addTransaction,
     updateTransaction,
     addRecurringTransaction,
+    deleteRecurringTransaction,
+    recurringTransactions,
     openAddAccountModal,
     t,
     settings,
@@ -258,6 +260,16 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [recurringFrequency, setRecurringFrequency] = useState<RecurringFrequency>('monthly');
   const [savedSimpleFrequency, setSavedSimpleFrequency] = useState<RecurringFrequency>('monthly');
   const [pendingRecurringEdit, setPendingRecurringEdit] = useState<RecurringTransaction | null>(null);
+  const [pendingTxRecurringScope, setPendingTxRecurringScope] = useState<{
+    txPayload: Transaction;
+    updatedRule: RecurringTransaction;
+    action: 'update_rule' | 'disable_rule';
+  } | null>(null);
+
+  const linkedRecurringRule = useMemo(() => {
+    if (isSharedMode || !activeEditingTx?.recurringRuleId) return undefined;
+    return recurringTransactions.find((r) => r.id === activeEditingTx.recurringRuleId);
+  }, [isSharedMode, activeEditingTx?.recurringRuleId, recurringTransactions]);
 
   useBackInterceptor(
     'tx_category_directory',
@@ -278,6 +290,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     'tx_recurring_scope',
     effectiveIsOpen && Boolean(pendingRecurringEdit),
     () => setPendingRecurringEdit(null)
+  );
+  useBackInterceptor(
+    'tx_edit_recurring_scope',
+    effectiveIsOpen && Boolean(pendingTxRecurringScope),
+    () => setPendingTxRecurringScope(null)
   );
 
   // Advanced Recurring Schedule State
@@ -507,6 +524,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setAccountDropdownOpen(null);
       setShowDateTimePicker(false);
       setPendingRecurringEdit(null);
+      setPendingTxRecurringScope(null);
       setShowWithdrawalPrompt(false);
       setActiveKeypadTarget('amount');
       return;
@@ -591,9 +609,64 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       );
       setTaxAmountStr(hasTax ? activeEditingTx.taxAmount!.toString() : '');
       setTransferFeeBudgetPool(normalizeExpenseBudgetPool(activeEditingTx.transferFeeBudgetPool, false));
-      setIsRecurring(false);
-      setRecurringFrequency('monthly');
-      setIsAdvancedSchedule(false);
+      const matchedLinkedRule =
+        !isSharedMode && activeEditingTx.recurringRuleId
+          ? recurringTransactions.find((r) => r.id === activeEditingTx.recurringRuleId)
+          : undefined;
+      if (matchedLinkedRule) {
+        const mr = migrateRecurringRule(matchedLinkedRule);
+        setIsRecurring(true);
+        setRecurringFrequency(mr.frequency);
+        setSavedSimpleFrequency(mr.frequency || 'monthly');
+        const adv = mr.advancedSchedule;
+        if (adv && adv.isAdvanced) {
+          setIsAdvancedSchedule(true);
+          setUseWeekdayFilter(Boolean(adv.useWeekdayFilter ?? mr.useWeekdayFilter));
+          setSelectedDaysOfWeek(adv.daysOfWeek && adv.daysOfWeek.length > 0 ? adv.daysOfWeek : [1]);
+          setIntervalWeeks(adv.intervalWeeks && adv.intervalWeeks >= 1 && adv.intervalWeeks <= 12 ? adv.intervalWeeks : 1);
+          setUseMonthDayFilter(Boolean(adv.useMonthDayFilter ?? mr.useMonthDayFilter));
+          setSelectedDaysOfMonth(adv.daysOfMonth && adv.daysOfMonth.length > 0 ? adv.daysOfMonth : [1]);
+          const times = adv.timesOfDay && adv.timesOfDay.length > 0
+            ? adv.timesOfDay
+            : [adv.unifiedTime || adv.timeOfMonth || mr.startTime || '09:00'];
+          setTimesOfDay(times);
+          setHasCustomTimes(Boolean(adv.hasCustomTimes));
+          setWeekdayTimes(adv.weekdayTimes || {});
+          setMonthDayTimes(adv.monthDayTimes || {});
+          setSelectedDayOverrideToAdd('');
+          setAdvancedTab(
+            adv.useWeekdayFilter ? 'weekdays' : adv.useMonthDayFilter ? 'month_days' : 'times_daily'
+          );
+        } else {
+          setIsAdvancedSchedule(false);
+          setUseWeekdayFilter(false);
+          setSelectedDaysOfWeek([1]);
+          setIntervalWeeks(1);
+          setUseMonthDayFilter(false);
+          setSelectedDaysOfMonth([1]);
+          setTimesOfDay([mr.startTime || activeEditingTx.time || '09:00']);
+          setHasCustomTimes(false);
+          setWeekdayTimes({});
+          setMonthDayTimes({});
+          setSelectedDayOverrideToAdd('');
+          setAdvancedTab('weekdays');
+        }
+      } else {
+        setIsRecurring(false);
+        setRecurringFrequency('monthly');
+        setSavedSimpleFrequency('monthly');
+        setIsAdvancedSchedule(false);
+        setUseWeekdayFilter(false);
+        setSelectedDaysOfWeek([1]);
+        setIntervalWeeks(1);
+        setUseMonthDayFilter(false);
+        setSelectedDaysOfMonth([1]);
+        setTimesOfDay([activeEditingTx.time || '09:00']);
+        setHasCustomTimes(false);
+        setWeekdayTimes({});
+        setMonthDayTimes({});
+        setSelectedDayOverrideToAdd('');
+      }
     } else if (!isSharedMode && editingRecurring) {
       const r = migrateRecurringRule(editingRecurring);
       setType(r.type);
@@ -1383,9 +1456,35 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       if (origFeeMode !== transferFeeMode) return true;
       if (calculatedTransferFee > 0 && (activeEditingTx.transferFeeBudgetPool || 'daily') !== transferFeeBudgetPool) return true;
     }
+    if (!isSharedMode) {
+      if (Boolean(linkedRecurringRule) !== isRecurring) return true;
+      if (isRecurring && linkedRecurringRule) {
+        const mr = migrateRecurringRule(linkedRecurringRule);
+        if (mr.frequency !== recurringFrequency) return true;
+        if (Boolean(mr.advancedSchedule?.isAdvanced) !== isAdvancedSchedule) return true;
+        if (isAdvancedSchedule) {
+          const origUseW = Boolean(mr.advancedSchedule?.useWeekdayFilter ?? mr.useWeekdayFilter);
+          const origW = mr.advancedSchedule?.daysOfWeek || [1];
+          const origIntW = mr.advancedSchedule?.intervalWeeks || 1;
+          const origUseM = Boolean(mr.advancedSchedule?.useMonthDayFilter ?? mr.useMonthDayFilter);
+          const origM = mr.advancedSchedule?.daysOfMonth || [1];
+          const origT = mr.advancedSchedule?.timesOfDay || [mr.startTime || '09:00'];
+          const origHT = Boolean(mr.advancedSchedule?.hasCustomTimes);
+          if (origUseW !== useWeekdayFilter) return true;
+          if (JSON.stringify(origW) !== JSON.stringify(selectedDaysOfWeek)) return true;
+          if (origIntW !== intervalWeeks) return true;
+          if (origUseM !== useMonthDayFilter) return true;
+          if (JSON.stringify(origM) !== JSON.stringify(selectedDaysOfMonth)) return true;
+          if (JSON.stringify(origT) !== JSON.stringify(timesOfDay)) return true;
+          if (origHT !== hasCustomTimes) return true;
+          if (JSON.stringify(mr.advancedSchedule?.weekdayTimes || {}) !== JSON.stringify(weekdayTimes)) return true;
+          if (JSON.stringify(mr.advancedSchedule?.monthDayTimes || {}) !== JSON.stringify(monthDayTimes)) return true;
+        }
+      }
+    }
     return false;
   }, [
-    activeEditingTx, editingRecurring, type, amountStr, calculatedTaxFee, date, hasTime, time, accountId, toAccountId, categoryId, description,
+    activeEditingTx, editingRecurring, linkedRecurringRule, isSharedMode, isRecurring, type, amountStr, calculatedTaxFee, date, hasTime, time, accountId, toAccountId, categoryId, description,
     recurringFrequency, isAdvancedSchedule, useWeekdayFilter, selectedDaysOfWeek, intervalWeeks, useMonthDayFilter,
     selectedDaysOfMonth, timesOfDay, hasCustomTimes, weekdayTimes, monthDayTimes, budgetPool, isSalary,
     isSavingsAllocation, savingsWithdrawalChoice, transferFeeMode, calculatedTransferFee, transferFeeBudgetPool, manualFeeInputType, manualFeeRawNumeric, manualFeeStr,
@@ -1603,15 +1702,16 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         type === 'transfer' && transferFeeMode === 'manual' ? manualFeeRawNumeric : undefined,
       transferFeeBudgetPool:
         type === 'transfer' && calculatedTransferFee > 0 ? transferFeeBudgetPool : undefined,
-      scannedProductCode: pendingTxDraft?.productItem?.code || editingTx?.scannedProductCode,
+      scannedProductCode:
+        pendingTxDraft?.productItem?.code ||
+        pendingTxDraft?.productItems?.[0]?.code ||
+        editingTx?.scannedProductCode,
       sourceSmsId: pendingTxDraft?.smsMessageId || editingTx?.sourceSmsId,
     };
 
-    if (editingRecurring) {
+    const buildRecurringFieldsPayload = () => {
       const advConfig = buildAdvConfig();
-      // Ask whether the edit applies to future occurrences only or to past & future ones
-      setPendingRecurringEdit({
-        ...editingRecurring,
+      return {
         type,
         amount: numericAmount,
         taxAmount: (type === 'expense' || type === 'income') && numericTaxAmount > 0 ? numericTaxAmount : undefined,
@@ -1643,77 +1743,111 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           type === 'transfer' && transferFeeMode === 'manual' ? manualFeeRawNumeric : undefined,
         transferFeeBudgetPool:
           type === 'transfer' && calculatedTransferFee > 0 ? transferFeeBudgetPool : undefined,
+      };
+    };
+
+    if (editingRecurring) {
+      // Ask whether the edit applies to future occurrences only or to past & future ones
+      setPendingRecurringEdit({
+        ...editingRecurring,
+        ...buildRecurringFieldsPayload(),
       });
       return;
     }
 
     if (editingTx) {
-      updateTransaction({
+      const updatedTxObj: Transaction = {
         ...editingTx,
         ...payload,
-      });
+      };
+
+      // Editing a transaction linked to an existing recurring rule
+      if (!isSharedMode && linkedRecurringRule) {
+        if (!isRecurring) {
+          setPendingTxRecurringScope({
+            txPayload: updatedTxObj,
+            updatedRule: {
+              ...linkedRecurringRule,
+              ...buildRecurringFieldsPayload(),
+            },
+            action: 'disable_rule',
+          });
+          return;
+        }
+        setPendingTxRecurringScope({
+          txPayload: updatedTxObj,
+          updatedRule: {
+            ...linkedRecurringRule,
+            ...buildRecurringFieldsPayload(),
+          },
+          action: 'update_rule',
+        });
+        return;
+      }
+
+      // Editing an ordinary transaction
+      if (!isSharedMode && isRecurring) {
+        const [sy, sm, sd] = date.split('-').map(Number);
+        const [sh, smin] = (hasTime ? time : '09:00').split(':').map(Number);
+        const anchorMs = new Date(sy, sm - 1, sd, sh || 0, smin || 0, 0, 0).getTime();
+        const ruleFields = buildRecurringFieldsPayload();
+        const newRuleId = addRecurringTransaction({
+          ...ruleFields,
+          nextDueDate: calculateNextDueDate(date, recurringFrequency),
+          autoProcess: true,
+          effectiveFrom: Math.max(Date.now(), anchorMs + 60_000),
+          lastRun: anchorMs,
+          lastProcessed: anchorMs,
+        });
+        updateTransaction({
+          ...updatedTxObj,
+          recurringRuleId: newRuleId,
+        });
+      } else {
+        updateTransaction(updatedTxObj);
+      }
     } else {
       const createdTxId = addTransaction(payload);
-      if (!isSharedMode && pendingTxDraft?.productItem && numericAmount > 0) {
+      const itemsToSave =
+        !isSharedMode && pendingTxDraft?.productItems && pendingTxDraft.productItems.length > 0
+          ? pendingTxDraft.productItems
+          : !isSharedMode && pendingTxDraft?.productItem
+          ? [pendingTxDraft.productItem]
+          : [];
+      for (const pItem of itemsToSave) {
+        const itemPrice =
+          pItem.unitPrice !== undefined && pItem.unitPrice > 0
+            ? pItem.unitPrice
+            : numericAmount;
+        if (itemPrice <= 0 && !pItem.isNewItem) continue;
         persistCatalogProductDecision({
-          code: pendingTxDraft.productItem.code,
-          isTemporaryCode: pendingTxDraft.productItem.isTemporaryCode,
+          code: pItem.code,
+          isTemporaryCode: pItem.isTemporaryCode,
           name:
-            description.trim() ||
-            pendingTxDraft.productItem.name ||
-            pendingTxDraft.productItem.code,
-          price: numericAmount,
+            itemsToSave.length === 1
+              ? description.trim() || pItem.name || pItem.code
+              : pItem.name || pItem.code,
+          price: itemPrice,
           categoryId: selectedCategory?.id,
-          categoryHint: pendingTxDraft.categoryHint || selectedCategory?.name,
-          visualHash: pendingTxDraft.productItem.visualHash,
-          thumbnailDataUrl: pendingTxDraft.productItem.thumbnailDataUrl,
+          categoryHint: pItem.categoryHint || pendingTxDraft?.categoryHint || selectedCategory?.name,
+          visualHash: pItem.visualHash,
+          thumbnailDataUrl: pItem.thumbnailDataUrl,
           updateSavedPrice:
-            pendingTxDraft.productItem.isNewItem ||
-            !pendingTxDraft.productItem.savedPrice ||
+            itemsToSave.length > 1 ||
+            pItem.isNewItem ||
+            !pItem.savedPrice ||
             priceUpdateMode === 'update',
-          aiVerifiedPrintedPrice: pendingTxDraft.productItem.aiVerifiedPrintedPrice,
+          aiVerifiedPrintedPrice: pItem.aiVerifiedPrintedPrice,
         }).catch(() => {});
       }
       if (!isSharedMode && pendingTxDraft?.smsMessageId) {
         markSmsMessageAccepted(pendingTxDraft.smsMessageId, createdTxId);
       }
       if (isRecurring) {
-        const advConfig = buildAdvConfig();
-
         addRecurringTransaction({
-          type,
-          amount: numericAmount,
-          taxAmount: (type === 'expense' || type === 'income') && numericTaxAmount > 0 ? numericTaxAmount : undefined,
-          taxMode: (type === 'expense' || type === 'income') && transferFeeMode !== 'none' ? transferFeeMode : undefined,
-          taxInputType:
-            (type === 'expense' || type === 'income') && transferFeeMode === 'manual' ? manualFeeInputType : undefined,
-          taxRawValue:
-            (type === 'expense' || type === 'income') && transferFeeMode === 'manual' ? manualFeeRawNumeric : undefined,
-          description: description.trim(),
-          accountId: finalAccountId,
-          toAccountId: finalToAccountId,
-          categoryId: type === 'transfer' ? undefined : selectedCategory?.id,
-          categoryName: type === 'transfer' ? undefined : selectedCategory?.name,
-          categoryIcon: type === 'transfer' ? undefined : selectedCategory?.icon,
-          frequency: recurringFrequency,
-          startDate: date,
-          startTime: hasTime ? time : '09:00',
+          ...buildRecurringFieldsPayload(),
           nextDueDate: calculateNextDueDate(date, recurringFrequency),
           autoProcess: true,
-          advancedSchedule: advConfig,
-          useWeekdayFilter: advConfig?.useWeekdayFilter,
-          useMonthDayFilter: advConfig?.useMonthDayFilter,
-          budgetPool: type === 'expense' ? budgetPool : (type === 'transfer' && isSavingsAllocation ? 'savings' : undefined),
-          isSavingsAllocation: type === 'transfer' ? Boolean(isSavingsAllocation) : undefined,
-          savingsWithdrawalChoice: effectiveWithdrawalChoice,
-          transferFee: type === 'transfer' && calculatedTransferFee > 0 ? calculatedTransferFee : undefined,
-          transferFeeMode: type === 'transfer' ? transferFeeMode : undefined,
-          transferFeeInputType:
-            type === 'transfer' && transferFeeMode === 'manual' ? manualFeeInputType : undefined,
-          transferFeeRawValue:
-            type === 'transfer' && transferFeeMode === 'manual' ? manualFeeRawNumeric : undefined,
-          transferFeeBudgetPool:
-            type === 'transfer' && calculatedTransferFee > 0 ? transferFeeBudgetPool : undefined,
         });
       }
     }
@@ -1784,8 +1918,37 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     closeAddTxModal();
   };
 
+  const confirmTxRecurringScope = (choice: 'this_only' | 'future' | 'all' | 'disable') => {
+    if (!pendingTxRecurringScope) return;
+    const { txPayload, updatedRule } = pendingTxRecurringScope;
+    if (choice === 'this_only') {
+      updateTransaction({
+        ...txPayload,
+        isIndividuallyEdited: true,
+      });
+    } else if (choice === 'disable') {
+      updateTransaction({
+        ...txPayload,
+        isFromRecurring: false,
+        recurringRuleId: undefined,
+      });
+      deleteRecurringTransaction(updatedRule.id);
+    } else {
+      updateTransaction({
+        ...txPayload,
+        isIndividuallyEdited: false,
+      });
+      applyRecurringRuleEdit(updatedRule, choice);
+    }
+    setPendingTxRecurringScope(null);
+    setShowWithdrawalPrompt(false);
+    closeAddTxModal();
+  };
+
   const linkedPastCount = pendingRecurringEdit
     ? transactions.filter((tx) => tx.recurringRuleId === pendingRecurringEdit.id).length
+    : pendingTxRecurringScope
+    ? transactions.filter((tx) => tx.recurringRuleId === pendingTxRecurringScope.updatedRule.id).length
     : 0;
 
   return (
@@ -2013,8 +2176,24 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 </span>
               )}
 
-              {/* Scanned Product Code Badge + Inline Price-Difference Prompt Directly Below Price */}
-              {!isSharedMode && pendingTxDraft?.productItem && (
+              {/* Scanned Product Code(s) Badge + Inline Price-Difference Prompt Directly Below Price */}
+              {!isSharedMode && pendingTxDraft?.productItems && pendingTxDraft.productItems.length > 1 ? (
+                <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-primary)]/40 text-[11px] font-bold text-[var(--accent-primary)]">
+                  <span>
+                    {t('txScannedItemsBadge').replace(
+                      '{count}',
+                      String(pendingTxDraft.productItems.length)
+                    )}
+                  </span>
+                </div>
+              ) : !isSharedMode && !pendingTxDraft?.productItem && editingTx?.scannedProductCode ? (
+                <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]">
+                  <span>{t('txScannedCodeBadge')}</span>
+                  <span dir="ltr" className="font-bold text-[var(--accent-primary)]">
+                    {editingTx.scannedProductCode}
+                  </span>
+                </div>
+              ) : !isSharedMode && pendingTxDraft?.productItem && (
                 <div className="mt-2 w-full max-w-md mx-auto space-y-2">
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]">
                     <span>{t('txScannedCodeBadge')}</span>
@@ -2753,8 +2932,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             />
           )}
 
-          {/* Modern Responsive Recurring Transaction Toggle (Directly ABOVE Description) */}
-          {!editingTx && !isSharedMode && (
+          {/* Modern Responsive Recurring Transaction Toggle (Always Available on Both Create & Edit) */}
+          {!isSharedMode && (
             <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800/80 p-2.5 transition-all shadow-sm">
               <div
                 role="button"
@@ -3947,6 +4126,103 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               className="w-full py-2 rounded-xl text-xs font-semibold text-zinc-400 hover:text-white hover:bg-zinc-900 transition cursor-pointer"
             >
               {isArabic ? 'إلغاء' : 'Cancel'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Transaction Edit + Linked Recurring Rule Scope Confirmation */}
+      {pendingTxRecurringScope && (
+        <div
+          role="dialog"
+          className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          onClick={(e) => {
+            e.stopPropagation();
+            setPendingTxRecurringScope(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            dir={isArabic ? 'rtl' : 'ltr'}
+            className="w-full max-w-sm rounded-3xl bg-zinc-950 border border-zinc-800 shadow-2xl p-5 space-y-3 text-white"
+          >
+            <div className="space-y-1">
+              <h3 className="text-base font-bold">
+                {isArabic ? 'تطبيق التعديلات على:' : 'Apply your changes to:'}
+              </h3>
+              <p className="text-xs text-zinc-400">
+                {isArabic
+                  ? 'هذه المعاملة مرتبطة بقاعدة تكرار تلقائية. اختر نطاق التعديل:'
+                  : 'This transaction belongs to a recurring rule. Choose how far to apply your changes:'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => confirmTxRecurringScope('this_only')}
+              className="w-full text-left rtl:text-right p-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-emerald-500/50 transition cursor-pointer"
+            >
+              <div className="text-sm font-bold text-white">
+                {t('txEditScopeThisOnlyTitle')}
+              </div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">
+                {t('txEditScopeThisOnlyDesc')}
+              </div>
+            </button>
+
+            {pendingTxRecurringScope.action === 'disable_rule' ? (
+              <button
+                type="button"
+                onClick={() => confirmTxRecurringScope('disable')}
+                className="w-full text-left rtl:text-right p-3 rounded-2xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 transition cursor-pointer"
+              >
+                <div className="text-sm font-bold text-red-200">
+                  {t('txEditDisableRecurringTitle')}
+                </div>
+                <div className="text-[11px] text-zinc-300 mt-0.5">
+                  {t('txEditDisableRecurringDesc')}
+                </div>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => confirmTxRecurringScope('future')}
+                  className="w-full text-left rtl:text-right p-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-blue-500/50 transition cursor-pointer"
+                >
+                  <div className="text-sm font-bold text-white">
+                    {isArabic ? 'القاعدة للمعاملات القادمة فقط' : 'Rule template (future only)'}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                    {isArabic
+                      ? 'تحديث هذه المعاملة وقالب القاعدة للقادم دون لمس المعاملات المسجلة سابقاً.'
+                      : 'Updates this transaction and the rule template; other past transactions stay untouched.'}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => confirmTxRecurringScope('all')}
+                  className="w-full text-left rtl:text-right p-3 rounded-2xl bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/40 transition cursor-pointer"
+                >
+                  <div className="text-sm font-bold text-blue-200">
+                    {isArabic ? 'القاعدة وجميع المعاملات السابقة والقادمة' : 'Rule + past & future occurrences'}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                    {isArabic
+                      ? `تحديث القاعدة وجميع المعاملات المولّدة منها (${linkedPastCount}) مع إعادة حساب الأرصدة.`
+                      : `Updates the rule and all ${linkedPastCount} generated transaction(s) with recalculated balances.`}
+                  </div>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setPendingTxRecurringScope(null)}
+              className="w-full py-2 rounded-xl text-xs font-semibold text-zinc-400 hover:text-white hover:bg-zinc-900 transition cursor-pointer"
+            >
+              {t('cancel')}
             </button>
           </div>
         </div>
