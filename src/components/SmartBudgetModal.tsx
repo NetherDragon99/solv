@@ -56,7 +56,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { resolveMessageLanguage } from '../utils/constants';
-import { formatNumberWithCommas } from '../utils/formatters';
+import { formatNumberWithCommas, selectNumericInputOnFocus } from '../utils/formatters';
 import {
   evaluateSmartBudget,
   resolveCycleOverride,
@@ -166,19 +166,19 @@ const initPoolsFromSettings = (
       minorUnits: sMinor,
       percent: sFinalPct,
       mode: 'amount',
-      amountText: formatNumberWithCommas(sMinor / 100, 2),
+      amountText: sMinor > 0 ? formatNumberWithCommas(sMinor / 100, 2) : '',
     },
     fixed: {
       minorUnits: fMinor,
       percent: fFinalPct,
       mode: 'amount',
-      amountText: formatNumberWithCommas(fMinor / 100, 2),
+      amountText: fMinor > 0 ? formatNumberWithCommas(fMinor / 100, 2) : '',
     },
     outings: {
       minorUnits: oMinor,
       percent: oFinalPct,
       mode: 'amount',
-      amountText: formatNumberWithCommas(oMinor / 100, 2),
+      amountText: oMinor > 0 ? formatNumberWithCommas(oMinor / 100, 2) : '',
     },
     oneoff: {
       minorUnits: ooMinor,
@@ -606,9 +606,9 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
   const recomputePoolsForNewIncome = (prev: PoolsState, newMinor: number): PoolsState => {
     if (newMinor <= 0) {
       return {
-        savings: { ...prev.savings, minorUnits: 0, percent: 0, amountText: '0' },
-        fixed: { ...prev.fixed, minorUnits: 0, percent: 0, amountText: '0' },
-        outings: { ...prev.outings, minorUnits: 0, percent: 0, amountText: '0' },
+        savings: { ...prev.savings, minorUnits: 0, percent: 0, amountText: '' },
+        fixed: { ...prev.fixed, minorUnits: 0, percent: 0, amountText: '' },
+        outings: { ...prev.outings, minorUnits: 0, percent: 0, amountText: '' },
         oneoff: { ...prev.oneoff, minorUnits: 0, percent: 0, amountText: '' },
       };
     }
@@ -649,19 +649,19 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
         minorUnits: sMinor,
         percent: sPct,
         mode: 'amount',
-        amountText: formatNumberWithCommas(sMinor / 100, 2),
+        amountText: sMinor > 0 ? formatNumberWithCommas(sMinor / 100, 2) : '',
       },
       fixed: {
         minorUnits: fMinor,
         percent: fPct,
         mode: 'amount',
-        amountText: formatNumberWithCommas(fMinor / 100, 2),
+        amountText: fMinor > 0 ? formatNumberWithCommas(fMinor / 100, 2) : '',
       },
       outings: {
         minorUnits: oMinor,
         percent: oPct,
         mode: 'amount',
-        amountText: formatNumberWithCommas(oMinor / 100, 2),
+        amountText: oMinor > 0 ? formatNumberWithCommas(oMinor / 100, 2) : '',
       },
       oneoff: {
         minorUnits: ooMinor,
@@ -786,8 +786,7 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
         [poolKey]: {
           ...prev[poolKey],
           minorUnits: minor,
-          amountText:
-            poolKey === 'oneoff' && minor === 0 ? '' : formatNumberWithCommas(minor / 100, 2),
+          amountText: minor === 0 ? '' : formatNumberWithCommas(minor / 100, 2),
         },
       };
     });
@@ -1358,12 +1357,14 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
           <div className="p-2.5 rounded-2xl bg-zinc-950/95 border border-zinc-800 space-y-2">
             <div className="flex items-center gap-1.5">
               <input
-                type="number"
+                type="text"
                 inputMode="decimal"
+                dir="ltr"
                 value={manualAmountInput}
+                onFocus={selectNumericInputOnFocus}
                 onChange={(e) => setManualAmountInput(e.target.value)}
                 placeholder={isArabic ? 'مبلغ التعديل...' : 'Amount...'}
-                className="flex-1 min-w-0 min-h-[38px] px-2.5 py-1 rounded-xl bg-zinc-900 border border-zinc-700 text-xs font-mono text-white focus:border-emerald-500 focus:outline-none"
+                className="flex-1 min-w-0 min-h-[38px] px-2.5 py-1 rounded-xl bg-zinc-900 border border-zinc-700 text-base sm:text-xs font-mono text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
               />
               <button
                 type="button"
@@ -1683,15 +1684,18 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
                         {isArabic ? 'يوم بداية الدورة (1-31)' : 'Cycle Start Day of Month (1–31)'}
                       </label>
                       <input
-                        type="number"
-                        min={1}
-                        max={31}
-                        value={customStartDay}
+                        type="text"
+                        inputMode="numeric"
+                        dir="ltr"
+                        value={customStartDay === 1 ? '' : String(customStartDay)}
+                        placeholder="1"
+                        onFocus={selectNumericInputOnFocus}
                         onChange={(e) => {
-                          const val = Math.min(31, Math.max(1, parseInt(e.target.value, 10) || 1));
+                          const raw = e.target.value.replace(/[^0-9]/g, '');
+                          const val = raw === '' ? 1 : Math.min(31, Math.max(1, parseInt(raw, 10) || 1));
                           setCustomStartDay(val);
                         }}
-                        className="w-full min-h-[42px] px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-750 text-white text-xs font-mono focus:border-blue-500 focus:outline-none"
+                        className="w-full min-h-[42px] px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-750 text-white text-base sm:text-xs font-mono placeholder:text-zinc-500 focus:border-blue-500 focus:outline-none"
                       />
                     </div>
                     <div>
@@ -1721,9 +1725,10 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
                       type="text"
                       inputMode="decimal"
                       value={plannedIncomeInput}
+                      onFocus={selectNumericInputOnFocus}
                       onChange={(e) => handlePlannedIncomeChange(e.target.value, e.target)}
-                      placeholder="e.g. 20000"
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-white font-mono text-sm focus:border-emerald-500 focus:outline-none"
+                      placeholder="0.00"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-white font-mono text-base sm:text-sm placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
                     />
                   </div>
 
@@ -2238,12 +2243,13 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
                       inputMode="decimal"
                       value={pools.savings.amountText}
                       disabled={effectiveTotalIncomeMinor <= 0}
+                      onFocus={selectNumericInputOnFocus}
                       onChange={(e) =>
                         handleAmountChange('savings', e.target.value, e.target)
                       }
                       onBlur={() => handleAmountBlur('savings')}
                       placeholder="0.00"
-                      className="w-full min-h-[44px] px-3.5 py-2 pe-12 rounded-xl bg-zinc-950 border border-zinc-800 text-white font-mono text-sm focus:border-blue-500 focus:outline-none"
+                      className="w-full min-h-[44px] px-3.5 py-2 pe-12 rounded-xl bg-zinc-950 border border-zinc-800 text-white font-mono text-base sm:text-sm placeholder:text-zinc-500 focus:border-blue-500 focus:outline-none"
                     />
                     <span className="absolute end-3 top-1/2 -translate-y-1/2 text-xs text-zinc-500 font-mono pointer-events-none">
                       {currency}
@@ -2331,12 +2337,13 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
                       inputMode="decimal"
                       value={pools.fixed.amountText}
                       disabled={effectiveTotalIncomeMinor <= 0}
+                      onFocus={selectNumericInputOnFocus}
                       onChange={(e) =>
                         handleAmountChange('fixed', e.target.value, e.target)
                       }
                       onBlur={() => handleAmountBlur('fixed')}
                       placeholder="0.00"
-                      className="w-full min-h-[44px] px-3.5 py-2 pe-12 rounded-xl bg-zinc-950 border border-zinc-800 text-white font-mono text-sm focus:border-purple-500 focus:outline-none"
+                      className="w-full min-h-[44px] px-3.5 py-2 pe-12 rounded-xl bg-zinc-950 border border-zinc-800 text-white font-mono text-base sm:text-sm placeholder:text-zinc-500 focus:border-purple-500 focus:outline-none"
                     />
                     <span className="absolute end-3 top-1/2 -translate-y-1/2 text-xs text-zinc-500 font-mono pointer-events-none">
                       {currency}
@@ -2449,12 +2456,13 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
                       inputMode="decimal"
                       value={pools.outings.amountText}
                       disabled={effectiveTotalIncomeMinor <= 0}
+                      onFocus={selectNumericInputOnFocus}
                       onChange={(e) =>
                         handleAmountChange('outings', e.target.value, e.target)
                       }
                       onBlur={() => handleAmountBlur('outings')}
                       placeholder="0.00"
-                      className="w-full min-h-[44px] px-3.5 py-2 pe-12 rounded-xl bg-zinc-950 border border-zinc-800 text-white font-mono text-sm focus:border-amber-500 focus:outline-none"
+                      className="w-full min-h-[44px] px-3.5 py-2 pe-12 rounded-xl bg-zinc-950 border border-zinc-800 text-white font-mono text-base sm:text-sm placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
                     />
                     <span className="absolute end-3 top-1/2 -translate-y-1/2 text-xs text-zinc-500 font-mono pointer-events-none">
                       {currency}
@@ -2555,10 +2563,11 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
                       inputMode="decimal"
                       value={pools.oneoff.amountText}
                       disabled={effectiveTotalIncomeMinor <= 0}
+                      onFocus={selectNumericInputOnFocus}
                       onChange={(e) => handleAmountChange('oneoff', e.target.value, e.target)}
                       onBlur={() => handleAmountBlur('oneoff')}
                       placeholder="0.00"
-                      className="w-full min-h-[44px] px-3.5 py-2 pe-12 rounded-xl bg-zinc-950 border border-zinc-800 text-white font-mono text-sm focus:border-cyan-500 focus:outline-none"
+                      className="w-full min-h-[44px] px-3.5 py-2 pe-12 rounded-xl bg-zinc-950 border border-zinc-800 text-white font-mono text-base sm:text-sm placeholder:text-zinc-500 focus:border-cyan-500 focus:outline-none"
                     />
                     <span className="absolute end-3 top-1/2 -translate-y-1/2 text-xs text-zinc-500 font-mono pointer-events-none">
                       {currency}

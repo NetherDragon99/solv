@@ -1,4 +1,9 @@
-import { formatDisplayNumber, parseFormattedNumber, handleNumericInputChange } from '../utils/formatters';
+import {
+  formatDisplayNumber,
+  parseFormattedNumber,
+  handleNumericInputChange,
+  selectNumericInputOnFocus,
+} from '../utils/formatters';
 import React, { useState, useEffect, useRef } from 'react';
 import { navigateBack } from '../context/NavigationContext';
 import { useApp } from '../context/AppContext';
@@ -24,7 +29,7 @@ export const CategoryModal: React.FC = () => {
   const [name, setName] = useState('');
   const [icon, setIcon] = useState('🛍️');
   const [type, setType] = useState<TransactionType>('expense');
-  const [budgetLimit, setBudgetLimit] = useState('0');
+  const [budgetLimit, setBudgetLimit] = useState('');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
 
@@ -43,12 +48,12 @@ export const CategoryModal: React.FC = () => {
         setName(editingCategory.name);
         setIcon(editingCategory.icon || '🛍️');
         setType(editingCategory.type);
-        setBudgetLimit(editingCategory.budgetLimit ? String(editingCategory.budgetLimit) : '0');
+        setBudgetLimit(editingCategory.budgetLimit ? String(editingCategory.budgetLimit) : '');
       } else {
         setName('');
         setIcon(defaultCategoryType === 'income' ? '💵' : '🛍️');
         setType(defaultCategoryType || 'expense');
-        setBudgetLimit('0');
+        setBudgetLimit('');
       }
     } else if (isCategoryModalOpen && editingCategory) {
       // Live context update / background sync: NEVER overwrite fields while the user is actively focused or typing!
@@ -56,7 +61,7 @@ export const CategoryModal: React.FC = () => {
         setName(editingCategory.name);
       }
       if (document.activeElement !== budgetInputRef.current && editingCategory.budgetLimit !== undefined) {
-        setBudgetLimit(editingCategory.budgetLimit ? String(editingCategory.budgetLimit) : '0');
+        setBudgetLimit(editingCategory.budgetLimit ? String(editingCategory.budgetLimit) : '');
       }
       if (editingCategory.icon) setIcon(editingCategory.icon);
       if (editingCategory.type) setType(editingCategory.type);
@@ -284,20 +289,18 @@ export const CategoryModal: React.FC = () => {
                 ref={budgetInputRef}
                 type="text"
                 inputMode="decimal"
-                value={formatDisplayNumber(budgetLimit)}
-                onFocus={() => {
-                  if (budgetLimit === '0') setBudgetLimit('');
-                }}
+                value={budgetLimit === '' || budgetLimit === '0' ? '' : formatDisplayNumber(budgetLimit)}
+                onFocus={selectNumericInputOnFocus}
                 onBlur={() => {
-                  if (!budgetLimit.trim()) setBudgetLimit('0');
+                  if (budgetLimit.trim() === '0') setBudgetLimit('');
                 }}
                 onChange={(e) => {
                   handleNumericInputChange(e, (cleaned) => {
                     setBudgetLimit(cleaned);
                   });
                 }}
-                placeholder="0 = No limit"
-                className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-blue-500 text-white text-sm outline-none transition"
+                placeholder={settings.language === 'ar' ? '0 (بدون حد)' : '0 (No limit)'}
+                className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-blue-500 text-white text-base sm:text-sm font-mono outline-none transition placeholder:text-zinc-500"
               />
             </div>
           )}

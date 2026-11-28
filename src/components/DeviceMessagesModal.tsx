@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useBackInterceptor } from '../context/NavigationContext';
 import {
   addWatchedSenderRule,
   analyzeExistingMessagesForRule,
@@ -84,6 +85,21 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
   const [recentlyAddedRule, setRecentlyAddedRule] = useState<WatchedSenderRule | null>(null);
   const [isBatchAnalyzing, setIsBatchAnalyzing] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const dismissWizardLocal = () => {
+    try {
+      localStorage.setItem(SMS_ONBOARDING_SEEN_KEY, '1');
+    } catch {}
+    setShowSetupWizard(false);
+  };
+
+  useBackInterceptor('sms_setup_wizard', isOpen && showSetupWizard, dismissWizardLocal);
+  useBackInterceptor('sms_add_sheet', isOpen && showAddMessagesSheet, () =>
+    setShowAddMessagesSheet(false)
+  );
+  useBackInterceptor('sms_webhook_setup', isOpen && showWebhookSetup, () =>
+    setShowWebhookSetup(false)
+  );
 
   useEffect(() => {
     const refresh = () => setBundleVersion((v) => v + 1);
@@ -269,8 +285,9 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
+      data-fullscreen="true"
       dir={isArabic ? 'rtl' : 'ltr'}
-      className="fixed inset-0 z-[300] bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col overflow-hidden"
+      className="fixed inset-0 h-[100dvh] max-h-[100dvh] w-full z-[300] bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col overflow-hidden"
     >
       {/* Top Header */}
       <header
@@ -883,7 +900,8 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
       {/* First-Time Guided Setup & Permission Modal for Web / PWA SMS Connection */}
       {showSetupWizard && (
         <div
-          className="fixed inset-0 z-[320] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          data-fullscreen="true"
+          className="fixed inset-0 h-[100dvh] z-[320] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={dismissWizardAndRemember}
         >
           <div

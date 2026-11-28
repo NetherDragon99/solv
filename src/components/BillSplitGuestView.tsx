@@ -18,6 +18,8 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useBackInterceptor } from '../context/NavigationContext';
+import { selectNumericInputOnFocus } from '../utils/formatters';
 import { BillItem, BillPerson, BillSession } from '../types';
 import {
   computeBill,
@@ -84,7 +86,7 @@ export const BillSplitGuestView: React.FC<BillSplitGuestViewProps> = ({ billId, 
   // Helper add item inputs
   const [newItemName, setNewItemName] = useState('');
   const [newItemPrice, setNewItemPrice] = useState('');
-  const [newItemQty, setNewItemQty] = useState('1');
+  const [newItemQty, setNewItemQty] = useState('');
   const [addingItem, setAddingItem] = useState(false);
 
   // Person Breakdown / Multi-Person Total / Share / Save Transaction sheets
@@ -92,6 +94,12 @@ export const BillSplitGuestView: React.FC<BillSplitGuestViewProps> = ({ billId, 
   const [isShareOpen, setIsShareOpen] = useState(false);
   const [shareSelectedPersonIds, setShareSelectedPersonIds] = useState<string[] | null>(null);
   const [isSaveTxOpen, setIsSaveTxOpen] = useState(false);
+
+  useBackInterceptor('guest_person_breakdown', Boolean(inspectingPersonId), () =>
+    setInspectingPersonId(null)
+  );
+  useBackInterceptor('guest_share_sheet', isShareOpen, () => setIsShareOpen(false));
+  useBackInterceptor('guest_save_tx_sheet', isSaveTxOpen, () => setIsSaveTxOpen(false));
 
   useEffect(() => {
     ensureFirebaseAuth()
@@ -290,7 +298,7 @@ export const BillSplitGuestView: React.FC<BillSplitGuestViewProps> = ({ billId, 
       await helperUpsertItem(billId, item, session.items.length);
       setNewItemName('');
       setNewItemPrice('');
-      setNewItemQty('1');
+      setNewItemQty('');
     } catch {
       showToast(t('billLiveActionDenied'), 'error');
     } finally {
@@ -599,18 +607,20 @@ export const BillSplitGuestView: React.FC<BillSplitGuestViewProps> = ({ billId, 
                     inputMode="decimal"
                     dir="ltr"
                     value={newItemPrice}
+                    onFocus={selectNumericInputOnFocus}
                     onChange={(e) => setNewItemPrice(e.target.value)}
                     placeholder={t('billItemPricePlaceholder')}
-                    className="col-span-3 min-w-0 min-h-[42px] px-2 rounded-xl bg-[var(--bg-tertiary)] text-[16px] sm:text-xs font-mono"
+                    className="col-span-3 min-w-0 min-h-[42px] px-2 rounded-xl bg-[var(--bg-tertiary)] text-[16px] sm:text-xs font-mono placeholder:text-[var(--text-tertiary)]"
                   />
                   <input
                     type="text"
                     inputMode="decimal"
                     dir="ltr"
                     value={newItemQty}
+                    onFocus={selectNumericInputOnFocus}
                     onChange={(e) => setNewItemQty(e.target.value)}
-                    placeholder={t('billItemQtyPlaceholder')}
-                    className="col-span-2 min-w-0 min-h-[42px] px-1.5 rounded-xl bg-[var(--bg-tertiary)] text-[16px] sm:text-xs font-mono text-center"
+                    placeholder="1"
+                    className="col-span-2 min-w-0 min-h-[42px] px-1.5 rounded-xl bg-[var(--bg-tertiary)] text-[16px] sm:text-xs font-mono text-center placeholder:text-[var(--text-tertiary)]"
                   />
                   <button
                     type="submit"

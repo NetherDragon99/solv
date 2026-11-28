@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
-import { navigateBack } from '../context/NavigationContext';
+import { useBackInterceptor } from '../context/NavigationContext';
 import { X, ArrowDown, ArrowUp, ArrowLeftRight, Calendar, Clock, Plus, ChevronDown, ChevronUp, LayoutGrid, RefreshCw, Trash2, CheckCircle2, AlertTriangle, AlertCircle, Check, PiggyBank, ShieldAlert, Wallet, Zap, Coins, TrendingUp, Sparkles, ReceiptText } from 'lucide-react';
 import { TransactionType, RecurringFrequency, RecurringTransaction, AdvancedScheduleConfig, Transaction, SavingsWithdrawalChoice, TaxFeeMode, TransferFeeMode, ManualFeeInputType, ExpenseBudgetPool } from '../types';
 import { formatDateToYYYYMMDD, formatTimeToHHMM, formatCurrency, formatDisplayNumber } from '../utils/dateCycle';
@@ -222,6 +222,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [manualFeeStr, setManualFeeStr] = useState<string>('0');
   const [transferFeeBudgetPool, setTransferFeeBudgetPool] = useState<ExpenseBudgetPool>('daily');
   const [activeKeypadTarget, setActiveKeypadTarget] = useState<'amount' | 'fee'>('amount');
+  const [isFreshKeypadValue, setIsFreshKeypadValue] = useState<boolean>(true);
   const [isKeypadCollapsedOnScroll, setIsKeypadCollapsedOnScroll] = useState<boolean>(false);
   const keypadCollapsedRef = useRef<boolean>(false);
   const keypadLockUntilRef = useRef<number>(0);
@@ -257,6 +258,27 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [recurringFrequency, setRecurringFrequency] = useState<RecurringFrequency>('monthly');
   const [savedSimpleFrequency, setSavedSimpleFrequency] = useState<RecurringFrequency>('monthly');
   const [pendingRecurringEdit, setPendingRecurringEdit] = useState<RecurringTransaction | null>(null);
+
+  useBackInterceptor(
+    'tx_category_directory',
+    effectiveIsOpen && showCategoryDirectory,
+    () => setShowCategoryDirectory(false)
+  );
+  useBackInterceptor(
+    'tx_datetime_picker',
+    effectiveIsOpen && showDateTimePicker,
+    () => setShowDateTimePicker(false)
+  );
+  useBackInterceptor(
+    'tx_withdrawal_prompt',
+    effectiveIsOpen && showWithdrawalPrompt,
+    () => setShowWithdrawalPrompt(false)
+  );
+  useBackInterceptor(
+    'tx_recurring_scope',
+    effectiveIsOpen && Boolean(pendingRecurringEdit),
+    () => setPendingRecurringEdit(null)
+  );
 
   // Advanced Recurring Schedule State
   const [isAdvancedSchedule, setIsAdvancedSchedule] = useState<boolean>(false);
@@ -502,6 +524,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     prevEditingTxIdRef.current = currentTxId;
     setShowWithdrawalPrompt(false);
     setActiveKeypadTarget('amount');
+    setIsFreshKeypadValue(true);
     keypadCollapsedRef.current = false;
     keypadLockUntilRef.current = 0;
     wheelAccRef.current = 0;
@@ -1856,19 +1879,18 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           <div className="w-9" /> {/* Spacer */}
         </div>
 
-        {/* Scrollable Upper Section — Gesture-driven Keypad Collapse (Zero Oscillation / Zero Scroll Clamping) */}
+        {/* Scrollable Upper Section — Gesture-driven Keypad Collapse Across All 3 Tabs (Income, Expense & Transfer) */}
         <div
           onWheel={(e) => {
             if (Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
-            const el = e.currentTarget;
             if (wheelAccRef.current * e.deltaY < 0) {
               wheelAccRef.current = 0;
             }
             wheelAccRef.current += e.deltaY;
-            if (wheelAccRef.current >= 44 && (el.scrollTop > 4 || el.scrollHeight > el.clientHeight + 16)) {
+            if (wheelAccRef.current >= 40) {
               wheelAccRef.current = 0;
               setKeypadCollapsedSafe(true);
-            } else if (wheelAccRef.current <= -44) {
+            } else if (wheelAccRef.current <= -40) {
               wheelAccRef.current = 0;
               setKeypadCollapsedSafe(false);
             }
@@ -1888,11 +1910,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             const dx = curX - g.startX;
             const dy = g.anchorY - curY; // dy > 0 = finger moving UP (scrolling down)
             if (Math.abs(dx) > Math.abs(dy) * 1.1) return;
-            const el = e.currentTarget;
-            if (dy >= 38 && (el.scrollTop > 2 || el.scrollHeight > el.clientHeight + 12)) {
+            if (dy >= 34) {
               g.anchorY = curY;
               setKeypadCollapsedSafe(true);
-            } else if (dy <= -38) {
+            } else if (dy <= -34) {
               g.anchorY = curY;
               setKeypadCollapsedSafe(false);
             }
@@ -1961,6 +1982,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                   }
                 }}
                 onClick={() => {
+                  if (activeKeypadTarget !== 'amount') {
+                    setIsFreshKeypadValue(true);
+                  }
                   setActiveKeypadTarget('amount');
                   setKeypadCollapsedSafe(false, true);
                 }}
@@ -1975,7 +1999,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 }`}>
                   {currencySymbol}
                 </span>
-                <span className="text-4xl sm:text-5xl font-mono font-black text-white tracking-tight">
+                <span
+                  className={`text-4xl sm:text-5xl font-mono font-black tracking-tight ${
+                    !amountStr || amountStr === '0' ? 'text-zinc-500' : 'text-white'
+                  }`}
+                >
                   {formatDisplayNumber(amountStr)}
                 </span>
               </button>
@@ -2650,8 +2678,18 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     baseAmount={numericAmount}
                     currencySymbol={sourceCurrencySymbol}
                     isKeypadActive={activeKeypadTarget === 'fee'}
-                    onFocusKeypad={() => setActiveKeypadTarget('fee')}
-                    onBlurKeypad={() => setActiveKeypadTarget('amount')}
+                    onFocusKeypad={() => {
+                      if (activeKeypadTarget !== 'fee') {
+                        setIsFreshKeypadValue(true);
+                      }
+                      setActiveKeypadTarget('fee');
+                    }}
+                    onBlurKeypad={() => {
+                      if (activeKeypadTarget !== 'amount') {
+                        setIsFreshKeypadValue(true);
+                      }
+                      setActiveKeypadTarget('amount');
+                    }}
                     feeConfig={feeConfig}
                     availableBalance={availableSourceBalance}
                     exceedsAvailable={exceedsAvailableWithFee}
@@ -3695,7 +3733,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => setActiveKeypadTarget('amount')}
+                onClick={() => {
+                  setIsFreshKeypadValue(true);
+                  setActiveKeypadTarget('amount');
+                }}
                 className="ml-2 rtl:ml-0 rtl:mr-2 px-2 py-0.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-[10px] font-bold text-amber-200 transition cursor-pointer"
               >
                 {t('transactionAmount') || (isArabic ? 'المبلغ الرئيسي' : 'Main Amount')}
@@ -3703,16 +3744,31 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             </div>
           )}
 
-          {/* Keypad (GPU transform/opacity reveal, zero layout oscillation on scroll) */}
-          {!isKeypadCollapsedOnScroll && (
-            <div className="animate-in fade-in slide-in-from-bottom-2 duration-150">
+          {/* Smooth Animated Keypad Dock (Works across Expense, Income & Transfer with zero scroll bounce) */}
+          <div
+            aria-hidden={isKeypadCollapsedOnScroll}
+            style={{
+              gridTemplateRows: isKeypadCollapsedOnScroll ? '0fr' : '1fr',
+              opacity: isKeypadCollapsedOnScroll ? 0 : 1,
+              transform: isKeypadCollapsedOnScroll
+                ? 'translate3d(0, 22px, 0)'
+                : 'translate3d(0, 0, 0)',
+              transition: prefersReducedMotion
+                ? 'none'
+                : 'grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+            className={`grid ${isKeypadCollapsedOnScroll ? 'pointer-events-none' : ''}`}
+          >
+            <div className="overflow-hidden min-h-0">
               <Numpad
                 value={activeKeypadTarget === 'fee' ? manualFeeStr : amountStr}
                 onChange={activeKeypadTarget === 'fee' ? setManualFeeStr : setAmountStr}
                 lang={settings.language}
+                replaceOnFirstInput={isFreshKeypadValue}
+                onFirstInputConsumed={() => setIsFreshKeypadValue(false)}
               />
             </div>
-          )}
+          </div>
 
           {/* Validation warning hint when active recurring filter has 0 days/times selected */}
           {isRecurring && isAdvancedSchedule && isFilterEmpty && (

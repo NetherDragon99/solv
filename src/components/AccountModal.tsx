@@ -1,4 +1,10 @@
-import { formatNumberWithCommas, formatDisplayNumber, parseFormattedNumber, handleNumericInputChange } from '../utils/formatters';
+import {
+  formatNumberWithCommas,
+  formatDisplayNumber,
+  parseFormattedNumber,
+  handleNumericInputChange,
+  selectNumericInputOnFocus,
+} from '../utils/formatters';
 import React, { useState, useEffect, useRef } from 'react';
 import { navigateBack } from '../context/NavigationContext';
 import { useApp } from '../context/AppContext';
@@ -18,7 +24,7 @@ export const AccountModal: React.FC = () => {
 
   const [name, setName] = useState('');
   const [icon, setIcon] = useState('💵');
-  const [balance, setBalance] = useState('0');
+  const [balance, setBalance] = useState('');
   const [isPrivate, setIsPrivate] = useState(false);
   const [accountRole, setAccountRole] = useState<AccountRole>('spending');
   const [monthStartDay, setMonthStartDay] = useState<string>('default');
@@ -39,7 +45,7 @@ export const AccountModal: React.FC = () => {
       if (editingAccount) {
         setName(editingAccount.name);
         setIcon(editingAccount.icon || '💵');
-        setBalance(editingAccount.balance.toString());
+        setBalance(editingAccount.balance === 0 ? '' : editingAccount.balance.toString());
         setIsPrivate(editingAccount.isPrivate);
         setAccountRole(editingAccount.accountRole || 'spending');
         setMonthStartDay(
@@ -51,7 +57,7 @@ export const AccountModal: React.FC = () => {
       } else {
         setName('');
         setIcon('💵');
-        setBalance('0');
+        setBalance('');
         setIsPrivate(false);
         setAccountRole('spending');
         setMonthStartDay('default');
@@ -63,7 +69,7 @@ export const AccountModal: React.FC = () => {
         setName(editingAccount.name);
       }
       if (document.activeElement !== balanceInputRef.current && editingAccount.balance !== undefined) {
-        setBalance(editingAccount.balance.toString());
+        setBalance(editingAccount.balance === 0 ? '' : editingAccount.balance.toString());
       }
       if (editingAccount.icon) setIcon(editingAccount.icon);
       setIsPrivate(editingAccount.isPrivate);
@@ -284,21 +290,22 @@ export const AccountModal: React.FC = () => {
               ref={balanceInputRef}
               type="text"
               inputMode="decimal"
-              value={formatDisplayNumber(balance)}
-              onFocus={() => {
-                if (balance === '0') setBalance('');
-              }}
+              value={balance === '' || balance === '0' ? '' : formatDisplayNumber(balance)}
+              onFocus={selectNumericInputOnFocus}
               onBlur={() => {
-                if (!balance.trim()) setBalance('0');
+                if (balance.trim() === '0') setBalance('');
               }}
               onChange={(e) => {
-                handleNumericInputChange(e, (cleaned) => {
-                  setBalance(cleaned);
-                }, true);
+                handleNumericInputChange(
+                  e,
+                  (cleaned) => {
+                    setBalance(cleaned);
+                  },
+                  true
+                );
               }}
               placeholder="0.00"
-              className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-blue-500 text-white text-sm outline-none transition"
-              required
+              className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-blue-500 text-white text-base sm:text-sm font-mono outline-none transition placeholder:text-zinc-500"
             />
             {willTriggerManualAdjustment && (
               <div className="mt-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-300">

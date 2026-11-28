@@ -1,10 +1,12 @@
-import React from 'react';
-import { X, Coins, ShieldAlert, RotateCcw, Info, Check } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, Coins, RotateCcw, Info, Check } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   DEFAULT_INSTAPAY_PRESET,
+  DEFAULT_TRANSFER_FEE_RULE,
   resolveTransferFeeSettings,
 } from '../utils/transferFee';
+import { selectNumericInputOnFocus } from '../utils/formatters';
 
 interface TransferFeesModalProps {
   isOpen: boolean;
@@ -18,9 +20,56 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
   const { settings, updateSettings, showToast, t } = useApp();
   const isArabic = settings.language === 'ar';
 
-  if (!isOpen) return null;
-
   const feeCfg = resolveTransferFeeSettings(settings.transferFeeSettings);
+
+  // Keep draft strings empty when equal to default/zero so defaults show as clean placeholders!
+  const [ipRateStr, setIpRateStr] = useState<string>('');
+  const [ipMinStr, setIpMinStr] = useState<string>('');
+  const [ipMaxStr, setIpMaxStr] = useState<string>('');
+  const [ruleRateStr, setRuleRateStr] = useState<string>('');
+  const [ruleMinStr, setRuleMinStr] = useState<string>('');
+  const [ruleMaxStr, setRuleMaxStr] = useState<string>('');
+  const [ruleFixedStr, setRuleFixedStr] = useState<string>('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const cfg = resolveTransferFeeSettings(settings.transferFeeSettings);
+    setIpRateStr(
+      cfg.instaPayPreset.ratePercent === DEFAULT_INSTAPAY_PRESET.ratePercent
+        ? ''
+        : String(cfg.instaPayPreset.ratePercent)
+    );
+    setIpMinStr(
+      cfg.instaPayPreset.minFee === DEFAULT_INSTAPAY_PRESET.minFee
+        ? ''
+        : String(cfg.instaPayPreset.minFee)
+    );
+    setIpMaxStr(
+      cfg.instaPayPreset.maxFee === DEFAULT_INSTAPAY_PRESET.maxFee
+        ? ''
+        : String(cfg.instaPayPreset.maxFee)
+    );
+    setRuleRateStr(
+      cfg.defaultRule.ratePercent === DEFAULT_TRANSFER_FEE_RULE.ratePercent
+        ? ''
+        : String(cfg.defaultRule.ratePercent)
+    );
+    setRuleMinStr(
+      cfg.defaultRule.minCap === DEFAULT_TRANSFER_FEE_RULE.minCap
+        ? ''
+        : String(cfg.defaultRule.minCap)
+    );
+    setRuleMaxStr(
+      cfg.defaultRule.maxCap === DEFAULT_TRANSFER_FEE_RULE.maxCap
+        ? ''
+        : String(cfg.defaultRule.maxCap)
+    );
+    setRuleFixedStr(
+      !cfg.defaultRule.fixedAmount ? '' : String(cfg.defaultRule.fixedAmount)
+    );
+  }, [isOpen]);
+
+  if (!isOpen) return null;
 
   const updateFeeSettings = (nextPartial: Partial<typeof feeCfg>) => {
     updateSettings({
@@ -38,6 +87,9 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
   };
 
   const handleResetInstaPay = () => {
+    setIpRateStr('');
+    setIpMinStr('');
+    setIpMaxStr('');
     updateFeeSettings({
       instaPayPreset: { ...DEFAULT_INSTAPAY_PRESET },
     });
@@ -107,20 +159,29 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
                 </label>
                 <div className="relative">
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={feeCfg.instaPayPreset.ratePercent}
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
+                    value={ipRateStr}
+                    placeholder={String(DEFAULT_INSTAPAY_PRESET.ratePercent)}
+                    onFocus={selectNumericInputOnFocus}
                     onChange={(e) => {
-                      const val = parseFloat(e.target.value);
+                      const raw = e.target.value.replace(/[^0-9.]/g, '');
+                      setIpRateStr(raw);
+                      const val = parseFloat(raw);
                       updateFeeSettings({
                         instaPayPreset: {
                           ...feeCfg.instaPayPreset,
-                          ratePercent: Number.isFinite(val) && val >= 0 ? val : 0,
+                          ratePercent:
+                            raw === ''
+                              ? DEFAULT_INSTAPAY_PRESET.ratePercent
+                              : Number.isFinite(val) && val >= 0
+                              ? val
+                              : 0,
                         },
                       });
                     }}
-                    className="w-full min-h-[40px] px-3 py-1.5 pe-8 rounded-lg bg-zinc-900 border border-zinc-750 text-xs font-mono text-white outline-none focus:border-amber-500"
+                    className="w-full min-h-[40px] px-3 py-1.5 pe-8 rounded-lg bg-zinc-900 border border-zinc-750 text-base sm:text-xs font-mono text-white placeholder:text-zinc-500 outline-none focus:border-amber-500"
                   />
                   <span className="absolute end-2.5 top-1/2 -translate-y-1/2 text-[11px] font-mono text-zinc-400 pointer-events-none">
                     %
@@ -133,20 +194,29 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
                   {t('feeMinCapLabel')}
                 </label>
                 <input
-                  type="number"
-                  step="0.05"
-                  min="0"
-                  value={feeCfg.instaPayPreset.minFee}
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  value={ipMinStr}
+                  placeholder={String(DEFAULT_INSTAPAY_PRESET.minFee)}
+                  onFocus={selectNumericInputOnFocus}
                   onChange={(e) => {
-                    const val = parseFloat(e.target.value);
+                    const raw = e.target.value.replace(/[^0-9.]/g, '');
+                    setIpMinStr(raw);
+                    const val = parseFloat(raw);
                     updateFeeSettings({
                       instaPayPreset: {
                         ...feeCfg.instaPayPreset,
-                        minFee: Number.isFinite(val) && val >= 0 ? val : 0,
+                        minFee:
+                          raw === ''
+                            ? DEFAULT_INSTAPAY_PRESET.minFee
+                            : Number.isFinite(val) && val >= 0
+                            ? val
+                            : 0,
                       },
                     });
                   }}
-                  className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-750 text-xs font-mono text-white outline-none focus:border-amber-500"
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-750 text-base sm:text-xs font-mono text-white placeholder:text-zinc-500 outline-none focus:border-amber-500"
                 />
               </div>
 
@@ -155,20 +225,29 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
                   {t('feeMaxCapLabel')}
                 </label>
                 <input
-                  type="number"
-                  step="0.5"
-                  min="0"
-                  value={feeCfg.instaPayPreset.maxFee}
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  value={ipMaxStr}
+                  placeholder={String(DEFAULT_INSTAPAY_PRESET.maxFee)}
+                  onFocus={selectNumericInputOnFocus}
                   onChange={(e) => {
-                    const val = parseFloat(e.target.value);
+                    const raw = e.target.value.replace(/[^0-9.]/g, '');
+                    setIpMaxStr(raw);
+                    const val = parseFloat(raw);
                     updateFeeSettings({
                       instaPayPreset: {
                         ...feeCfg.instaPayPreset,
-                        maxFee: Number.isFinite(val) && val >= 0 ? val : 0,
+                        maxFee:
+                          raw === ''
+                            ? DEFAULT_INSTAPAY_PRESET.maxFee
+                            : Number.isFinite(val) && val >= 0
+                            ? val
+                            : 0,
                       },
                     });
                   }}
-                  className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-750 text-xs font-mono text-white outline-none focus:border-amber-500"
+                  className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-750 text-base sm:text-xs font-mono text-white placeholder:text-zinc-500 outline-none focus:border-amber-500"
                 />
               </div>
             </div>
@@ -194,25 +273,41 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
               </p>
             </div>
 
-            <select
-              value={feeCfg.defaultRule.enabled ? feeCfg.defaultRule.ruleType : 'none'}
-              onChange={(e) => {
-                const mode = e.target.value as 'none' | 'instapay' | 'percent_caps' | 'fixed';
-                updateFeeSettings({
-                  defaultRule: {
-                    ...feeCfg.defaultRule,
-                    enabled: mode !== 'none',
-                    ruleType: mode,
-                  },
-                });
-              }}
-              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-750 text-xs font-semibold text-white outline-none cursor-pointer focus:border-amber-500"
-            >
-              <option value="none">{t('ruleModeNone')}</option>
-              <option value="instapay">{t('ruleModeInstaPay')}</option>
-              <option value="percent_caps">{t('ruleModePercentCaps')}</option>
-              <option value="fixed">{t('ruleModeFixed')}</option>
-            </select>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { id: 'none', label: t('ruleModeNone') },
+                  { id: 'instapay', label: t('ruleModeInstaPay') },
+                  { id: 'percent_caps', label: t('ruleModePercentCaps') },
+                  { id: 'fixed', label: t('ruleModeFixed') },
+                ] as const
+              ).map((opt) => {
+                const activeMode = feeCfg.defaultRule.enabled ? feeCfg.defaultRule.ruleType : 'none';
+                const isSelected = activeMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      updateFeeSettings({
+                        defaultRule: {
+                          ...feeCfg.defaultRule,
+                          enabled: opt.id !== 'none',
+                          ruleType: opt.id,
+                        },
+                      })
+                    }
+                    className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer text-start ${
+                      isSelected
+                        ? 'bg-amber-600/20 border-amber-500 text-amber-200 shadow-sm'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
 
             {feeCfg.defaultRule.enabled && feeCfg.defaultRule.ruleType === 'percent_caps' && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
@@ -222,20 +317,29 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
                   </label>
                   <div className="relative">
                     <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={feeCfg.defaultRule.ratePercent}
+                      type="text"
+                      inputMode="decimal"
+                      dir="ltr"
+                      value={ruleRateStr}
+                      placeholder={String(DEFAULT_TRANSFER_FEE_RULE.ratePercent)}
+                      onFocus={selectNumericInputOnFocus}
                       onChange={(e) => {
-                        const val = parseFloat(e.target.value);
+                        const raw = e.target.value.replace(/[^0-9.]/g, '');
+                        setRuleRateStr(raw);
+                        const val = parseFloat(raw);
                         updateFeeSettings({
                           defaultRule: {
                             ...feeCfg.defaultRule,
-                            ratePercent: Number.isFinite(val) && val >= 0 ? val : 0,
+                            ratePercent:
+                              raw === ''
+                                ? DEFAULT_TRANSFER_FEE_RULE.ratePercent
+                                : Number.isFinite(val) && val >= 0
+                                ? val
+                                : 0,
                           },
                         });
                       }}
-                      className="w-full min-h-[40px] px-3 py-1.5 pe-8 rounded-lg bg-zinc-900 border border-zinc-750 text-xs font-mono text-white outline-none focus:border-amber-500"
+                      className="w-full min-h-[40px] px-3 py-1.5 pe-8 rounded-lg bg-zinc-900 border border-zinc-750 text-base sm:text-xs font-mono text-white placeholder:text-zinc-500 outline-none focus:border-amber-500"
                     />
                     <span className="absolute end-2.5 top-1/2 -translate-y-1/2 text-[11px] font-mono text-zinc-400 pointer-events-none">
                       %
@@ -248,20 +352,29 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
                     {t('feeMinCapLabel')}
                   </label>
                   <input
-                    type="number"
-                    step="0.05"
-                    min="0"
-                    value={feeCfg.defaultRule.minCap}
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
+                    value={ruleMinStr}
+                    placeholder={String(DEFAULT_TRANSFER_FEE_RULE.minCap)}
+                    onFocus={selectNumericInputOnFocus}
                     onChange={(e) => {
-                      const val = parseFloat(e.target.value);
+                      const raw = e.target.value.replace(/[^0-9.]/g, '');
+                      setRuleMinStr(raw);
+                      const val = parseFloat(raw);
                       updateFeeSettings({
                         defaultRule: {
                           ...feeCfg.defaultRule,
-                          minCap: Number.isFinite(val) && val >= 0 ? val : 0,
+                          minCap:
+                            raw === ''
+                              ? DEFAULT_TRANSFER_FEE_RULE.minCap
+                              : Number.isFinite(val) && val >= 0
+                              ? val
+                              : 0,
                         },
                       });
                     }}
-                    className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-750 text-xs font-mono text-white outline-none focus:border-amber-500"
+                    className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-750 text-base sm:text-xs font-mono text-white placeholder:text-zinc-500 outline-none focus:border-amber-500"
                   />
                 </div>
 
@@ -270,20 +383,29 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
                     {t('feeMaxCapLabel')}
                   </label>
                   <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    value={feeCfg.defaultRule.maxCap}
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
+                    value={ruleMaxStr}
+                    placeholder={String(DEFAULT_TRANSFER_FEE_RULE.maxCap)}
+                    onFocus={selectNumericInputOnFocus}
                     onChange={(e) => {
-                      const val = parseFloat(e.target.value);
+                      const raw = e.target.value.replace(/[^0-9.]/g, '');
+                      setRuleMaxStr(raw);
+                      const val = parseFloat(raw);
                       updateFeeSettings({
                         defaultRule: {
                           ...feeCfg.defaultRule,
-                          maxCap: Number.isFinite(val) && val >= 0 ? val : 0,
+                          maxCap:
+                            raw === ''
+                              ? DEFAULT_TRANSFER_FEE_RULE.maxCap
+                              : Number.isFinite(val) && val >= 0
+                              ? val
+                              : 0,
                         },
                       });
                     }}
-                    className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-750 text-xs font-mono text-white outline-none focus:border-amber-500"
+                    className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-750 text-base sm:text-xs font-mono text-white placeholder:text-zinc-500 outline-none focus:border-amber-500"
                   />
                 </div>
               </div>
@@ -295,12 +417,16 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
                   {t('fixedFeeAmountLabel')}
                 </label>
                 <input
-                  type="number"
-                  step="0.5"
-                  min="0"
-                  value={feeCfg.defaultRule.fixedAmount}
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  value={ruleFixedStr}
+                  placeholder="0.00"
+                  onFocus={selectNumericInputOnFocus}
                   onChange={(e) => {
-                    const val = parseFloat(e.target.value);
+                    const raw = e.target.value.replace(/[^0-9.]/g, '');
+                    setRuleFixedStr(raw);
+                    const val = parseFloat(raw);
                     updateFeeSettings({
                       defaultRule: {
                         ...feeCfg.defaultRule,
@@ -308,7 +434,7 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
                       },
                     });
                   }}
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-lg bg-zinc-900 border border-zinc-750 text-xs font-mono text-white outline-none focus:border-amber-500"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-lg bg-zinc-900 border border-zinc-750 text-base sm:text-xs font-mono text-white placeholder:text-zinc-500 outline-none focus:border-amber-500"
                 />
               </div>
             )}
@@ -322,8 +448,8 @@ export const TransferFeesModal: React.FC<TransferFeesModalProps> = ({
             </div>
             <p className="text-[11px] text-zinc-400">
               {isArabic
-                ? 'عند تحويل مبلغ X مع رسوم F من الحساب (أ) إلى الحساب (ب): يُخصم X + F من الحساب (أ)، ويستلم الحساب (ب) المبلغ X بالكامل، ويُسجَّل الرسم F كمعاملة عمولة بنكية مرتبطة. عند تعديل التحويل أو حذفه، يتم تحديث أو حذف سجل الرسوم تلقائياً.'
-                : 'When transferring amount X with fee F from Account A to Account B: Account A is deducted X + F, Account B receives X, and fee F is recorded as a linked bank fee transaction. Any subsequent edit or deletion of the transfer automatically updates or removes the fee record.'}
+                ? 'عند تحويل مبلغ X مع رسوم F من الحساب (أ) إلى الحساب (ب): يُخصم X + F من الحساب (أ) داخل نفس المعاملة، ويستلم الحساب (ب) المبلغ X بالكامل، وتُحسب الرسوم ضمن مصاريفك وميزانيتك الذكية.'
+                : 'When transferring amount X with fee F from Account A to Account B: Account A is deducted X + F inside the same transfer record, Account B receives X, and the fee counts in your expenses and smart budget.'}
             </p>
           </div>
         </div>

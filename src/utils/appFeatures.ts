@@ -19,6 +19,29 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.2.10',
+    isBeta: true,
+    releaseDate: 'November 28, 2026',
+    title: {
+      en: 'Beta v2.2.10: InstaPay Tax on Expenses, Clean Number Inputs, Frozen Camera Preview & Reliable Back Navigation',
+      ar: 'بيتا v2.2.10: ضريبة إنستا باي في المصاريف، خانات أرقام نظيفة، تثبيت صورة الكاميرا، ورجوع مضبوط في كل الصفحات',
+    },
+    highlights: {
+      en: [
+        'InstaPay Fee Option on Expenses & Smooth Keypad on Transfers: Pick InstaPay directly in Expense tax options using your saved settings, and enjoy smooth sliding keypad motion across Expense, Income, and Transfer tabs.',
+        'Clean Number Inputs Ready to Type Immediately: Default values and zeros now appear as faint hints so you can type right away without deleting zero first, and editing any saved number replaces it cleanly on your first digit.',
+        'Instant Frozen Photo on Camera Capture & Full-Screen Fit: Tapping capture stops the live camera right away and shows loading over the photo you took, while Camera and Device Messages fill the full screen cleanly.',
+        'Consistent Step-by-Step Back Navigation Everywhere: Using inside buttons or your phone and browser Back button steps cleanly out of popups, subpages, and visited tabs back to Home, asking before closing the app.',
+      ],
+      ar: [
+        'خيار ضريبة إنستا باي في المصاريف وحركة ناعمة للكيبورد في التحويلات: تقدر تختار ضريبة إنستا باي مباشرة في معاملات الصرف بنفس إعداداتك، مع نزول وطلوع لوحة الأرقام بانسيابية في الصرف والدخل والتحويلات.',
+        'خانات أرقام نظيفة وجاهزة للكتابة فوراً: الأصفار والقيم الافتراضية تظهر كعلامة خفيفة في الخلفية وتُطبق تلقائياً لو سبت الخانة فاضية، وعند تعديل أي رقم قديم يبدأ كتابة الرقم الجديد فوراً من أول ضغطة.',
+        'إيقاف الكاميرا فوراً عند التصوير وطول شاشة كامل: بمجرد الضغط للتصوير تتوقف الكاميرا الحية وتظهر الصورة الملتقطة مع التحميل فوقها، مع ضبط الطول الكامل لشاشات الكاميرا ورسائل الجهاز.',
+        'رجوع مرتب وثابت من التطبيق أو زر الموبايل والمتصفح: كل نافذة وصفحة فرعية وتاب بيرجع للخطوة اللي قبله بالترتيب لحد الصفحة الرئيسية، وفي آخر خطوة يسألك للتأكيد قبل الخروج من التطبيق.',
+      ],
+    },
+  },
+  {
     version: '2.2.9',
     isBeta: true,
     releaseDate: 'November 28, 2026',

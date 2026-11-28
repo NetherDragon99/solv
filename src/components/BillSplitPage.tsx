@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { navigateBack } from '../context/NavigationContext';
+import { navigateBack, useBackInterceptor } from '../context/NavigationContext';
 import { BillExtra, BillItem, BillPerson, BillSession, ExpenseBudgetPool } from '../types';
 import {
   computeBill,
@@ -121,6 +121,18 @@ export const BillSplitPage: React.FC = () => {
   const [isOcrOpen, setIsOcrOpen] = useState(false);
   const [isNewBillConfirmOpen, setIsNewBillConfirmOpen] = useState(false);
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+
+  useBackInterceptor('bill_add_person', isAddPersonOpen, () => setIsAddPersonOpen(false));
+  useBackInterceptor('bill_person_breakdown', Boolean(inspectingPersonId), () =>
+    setInspectingPersonId(null)
+  );
+  useBackInterceptor('bill_share_sheet', isShareOpen, () => setIsShareOpen(false));
+  useBackInterceptor('bill_history_sheet', isHistoryOpen, () => setIsHistoryOpen(false));
+  useBackInterceptor('bill_save_sheet', isSaveSheetOpen, () => setIsSaveSheetOpen(false));
+  useBackInterceptor('bill_ocr_modal', isOcrOpen, () => setIsOcrOpen(false));
+  useBackInterceptor('bill_new_confirm', isNewBillConfirmOpen, () =>
+    setIsNewBillConfirmOpen(false)
+  );
   const [isOffline, setIsOffline] = useState(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );

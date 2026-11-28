@@ -9,6 +9,7 @@ import {
   toMinor,
 } from '../../utils/billSplitEngine';
 import { translations } from '../../utils/translations';
+import { selectNumericInputOnFocus } from '../../utils/formatters';
 
 interface BillExtrasSheetProps {
   extras: BillExtra[];
@@ -36,6 +37,7 @@ export const BillExtrasSheet: React.FC<BillExtrasSheetProps> = ({
   const isAr = language === 'ar';
   const approvedPeople = people.filter((p) => p.approval === 'approved');
   const [expandedExtraId, setExpandedExtraId] = useState<string | null>(null);
+  const [valueDraftMap, setValueDraftMap] = useState<Record<string, string>>({});
   const [customDraftMap, setCustomDraftMap] = useState<Record<string, Record<string, string>>>({});
 
   const addPreset = (kind: ExtraKind) => {
@@ -305,19 +307,38 @@ export const BillExtrasSheet: React.FC<BillExtrasSheetProps> = ({
                         type="text"
                         inputMode="decimal"
                         dir="ltr"
+                        placeholder="0"
                         value={
-                          extra.valueType === 'percent'
+                          valueDraftMap[extra.id] ??
+                          (extra.value === 0
+                            ? ''
+                            : extra.valueType === 'percent'
                             ? String(extra.value)
-                            : String(fromMinor(extra.value))
+                            : String(fromMinor(extra.value)))
                         }
+                        onFocus={selectNumericInputOnFocus}
                         onChange={(e) => {
-                          const n = Number(e.target.value.replace(/,/g, ''));
+                          const raw = e.target.value;
+                          setValueDraftMap((m) => ({ ...m, [extra.id]: raw }));
+                          const trimmed = raw.replace(/,/g, '').trim();
+                          if (trimmed === '') {
+                            onUpdateExtra(extra.id, { value: 0 });
+                            return;
+                          }
+                          const n = Number(trimmed);
                           if (!Number.isFinite(n) || n < 0) return;
                           onUpdateExtra(extra.id, {
                             value: extra.valueType === 'percent' ? n : toMinor(n),
                           });
                         }}
-                        className="col-span-3 min-w-0 min-h-[40px] px-2 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[16px] sm:text-xs font-mono tabular-nums text-center text-[var(--text-primary)]"
+                        onBlur={() =>
+                          setValueDraftMap((m) => {
+                            const copy = { ...m };
+                            delete copy[extra.id];
+                            return copy;
+                          })
+                        }
+                        className="col-span-3 min-w-0 min-h-[40px] px-2 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[16px] sm:text-xs font-mono tabular-nums text-center text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]"
                       />
                     </div>
 
@@ -451,6 +472,7 @@ export const BillExtrasSheet: React.FC<BillExtrasSheetProps> = ({
                                   dir="ltr"
                                   placeholder="auto"
                                   value={draftStr}
+                                  onFocus={selectNumericInputOnFocus}
                                   onChange={(e) => {
                                     const val = e.target.value;
                                     setCustomDraftMap((m) => ({

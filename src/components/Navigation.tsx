@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAppActions, useAppData, useAppUI } from '../context/AppContext';
+import { useBackInterceptor } from '../context/NavigationContext';
 import { Home, Target, PieChart, Landmark, Calculator, Plus, Camera, ReceiptText, Wallet } from 'lucide-react';
 import { getActiveBillDraft } from '../utils/billSplitStore';
 
@@ -51,6 +52,8 @@ export const Navigation: React.FC<{ isBarsVisible?: boolean }> = React.memo(({ i
   const isRtl = settings.language === 'ar';
   const [isFabMenuOpen, setIsFabMenuOpen] = useState<boolean>(false);
   const [hasActiveBillDraft, setHasActiveBillDraft] = useState<boolean>(() => Boolean(getActiveBillDraft()));
+
+  useBackInterceptor('fab_menu', isFabMenuOpen, () => setIsFabMenuOpen(false));
 
   useEffect(() => {
     const syncDraft = () => setHasActiveBillDraft(Boolean(getActiveBillDraft()));

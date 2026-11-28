@@ -302,13 +302,17 @@ export function computeTaxFee(params: {
   if (mode === 'vat14') {
     return roundHalfUpToCents((baseAmount * 14) / 100);
   }
+  if (mode === 'instapay' && txType === 'expense') {
+    const resolved = resolveTransferFeeSettings(feeSettings);
+    return calculateInstaPayFee(baseAmount, resolved.instaPayPreset);
+  }
   if (mode === 'manual') {
     if (manualInputType === 'percent') {
       return roundHalfUpToCents((baseAmount * Math.max(0, manualRawValue)) / 100);
     }
     return roundHalfUpToCents(Math.max(0, manualRawValue));
   }
-  // Default rules are strictly for transfer fees (e.g. InstaPay), not expense/income taxes
+  // Default rules are strictly for transfer fees, not expense/income taxes
   if (mode === 'default_rule') {
     return 0;
   }

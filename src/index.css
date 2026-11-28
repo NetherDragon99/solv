@@ -213,7 +213,7 @@ textarea:focus-visible {
   contain: layout style;
 }
 
-[role="dialog"] {
+[role="dialog"]:not([data-fullscreen="true"]) {
   max-height: 92vh;
   max-height: 92dvh;
   overflow-y: auto;

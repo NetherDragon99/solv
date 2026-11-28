@@ -48,9 +48,11 @@ export const AdvancedTaxFeeInput: React.FC<AdvancedTaxFeeInputProps> = ({
   formatDisplayNumber,
 }) => {
   const isTransfer = type === 'transfer';
+  const isExpense = type === 'expense';
   const hasDefaultRule = isTransfer && Boolean(
     feeConfig?.defaultRule?.enabled && feeConfig.defaultRule.ruleType !== 'none',
   );
+  const pillCount = isExpense ? 4 : hasDefaultRule ? 4 : 3;
 
   return (
     <div className="p-3 rounded-2xl bg-zinc-900/80 border border-zinc-800 space-y-2.5">
@@ -76,7 +78,7 @@ export const AdvancedTaxFeeInput: React.FC<AdvancedTaxFeeInputProps> = ({
       {/* Preset / Mode Selector Pills */}
       <div
         className={`grid gap-1.5 ${
-          hasDefaultRule ? 'grid-cols-4' : 'grid-cols-3'
+          pillCount === 4 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
         }`}
       >
         {/* Pill 1: None / No Tax */}
@@ -95,24 +97,8 @@ export const AdvancedTaxFeeInput: React.FC<AdvancedTaxFeeInputProps> = ({
           {isTransfer ? t('feeModeNone') : (t('feeModeNoTax') || t('feeModeNone'))}
         </button>
 
-        {/* Pill 2: InstaPay (for Transfer) or VAT 14% (for Expense/Income) */}
-        {isTransfer ? (
-          <button
-            type="button"
-            onClick={() => {
-              onModeChange('instapay');
-              if (onBlurKeypad) onBlurKeypad();
-            }}
-            className={`py-1.5 px-2 rounded-xl text-[11px] font-bold border transition cursor-pointer flex items-center justify-center gap-1 truncate ${
-              mode === 'instapay'
-                ? 'bg-purple-600/25 border-purple-500/60 text-purple-200 shadow'
-                : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <Zap className="w-3 h-3 text-purple-400 shrink-0" />
-            <span className="truncate">{t('feeModeInstaPay')}</span>
-          </button>
-        ) : (
+        {/* Pill 2: VAT 14% (for Expense & Income) */}
+        {!isTransfer && (
           <button
             type="button"
             onClick={() => {
@@ -130,7 +116,26 @@ export const AdvancedTaxFeeInput: React.FC<AdvancedTaxFeeInputProps> = ({
           </button>
         )}
 
-        {/* Pill 3: Manual */}
+        {/* Pill 2/3: InstaPay (for Transfer AND Expense) */}
+        {(isTransfer || isExpense) && (
+          <button
+            type="button"
+            onClick={() => {
+              onModeChange('instapay');
+              if (onBlurKeypad) onBlurKeypad();
+            }}
+            className={`py-1.5 px-2 rounded-xl text-[11px] font-bold border transition cursor-pointer flex items-center justify-center gap-1 truncate ${
+              mode === 'instapay'
+                ? 'bg-purple-600/25 border-purple-500/60 text-purple-200 shadow'
+                : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Zap className="w-3 h-3 text-purple-400 shrink-0" />
+            <span className="truncate">{t('feeModeInstaPay')}</span>
+          </button>
+        )}
+
+        {/* Pill 3/4: Manual */}
         <button
           type="button"
           onClick={() => {
@@ -146,7 +151,7 @@ export const AdvancedTaxFeeInput: React.FC<AdvancedTaxFeeInputProps> = ({
           {t('feeModeManual')}
         </button>
 
-        {/* Pill 4: Optional Default Rule */}
+        {/* Pill 4: Optional Default Rule (Transfer) */}
         {hasDefaultRule && (
           <button
             type="button"
@@ -260,7 +265,13 @@ export const AdvancedTaxFeeInput: React.FC<AdvancedTaxFeeInputProps> = ({
               <span className="text-xs text-amber-400">
                 {inputType === 'percent' ? '%' : currencySymbol}
               </span>
-              <span className="truncate">{formatDisplayNumber(inputValue || '0')}</span>
+              <span
+                className={`truncate ${
+                  !inputValue || inputValue === '0' ? 'text-zinc-500' : 'text-white'
+                }`}
+              >
+                {formatDisplayNumber(inputValue || '0')}
+              </span>
             </button>
 
             <div className="px-3 py-2 rounded-xl bg-zinc-950/90 border border-zinc-800/80 flex items-center justify-between text-xs">

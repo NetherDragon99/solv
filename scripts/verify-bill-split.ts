@@ -31,7 +31,7 @@ import {
   getTransferHistoricalBalances,
   syncAllAccountBalances,
 } from '../src/utils/balanceEngine';
-import { migrateLegacySeparateTransferFees } from '../src/utils/transferFee';
+import { computeTaxFee, migrateLegacySeparateTransferFees } from '../src/utils/transferFee';
 import {
   allocateNextTemporaryCode,
   computeVisualHashDistance,
@@ -469,7 +469,7 @@ test('9. translations.en & translations.ar have 100% key parity and all release 
     [/\b[\w-]+\/[\w-]+\//, 'path'],
   ];
 
-  for (const ver of ['2.2.9', '2.2.8', '2.2.7', '2.2.6', '2.2.5', '2.2.4', '2.2.3', '2.2.2', '2.2.1', '2.2.0']) {
+  for (const ver of ['2.2.10', '2.2.9', '2.2.8', '2.2.7', '2.2.6', '2.2.5', '2.2.4', '2.2.3', '2.2.2', '2.2.1', '2.2.0']) {
     const note = APP_RELEASE_NOTES.find((n) => n.version === ver);
     assert.ok(note, `Release note ${ver} exists`);
     const texts = [note.title.en, note.title.ar, ...note.highlights.en, ...note.highlights.ar];
@@ -814,6 +814,42 @@ test('17. SMS Inbox filters OTPs/promos, extracts Arabic/English financial amoun
       [{ id: 'r1', pattern: 'CIB', kind: 'sender', createdAt: 1 }]
     ),
     true
+  );
+});
+
+// 18. InstaPay tax/fee option on Expense transactions (respects min/max/rate preset)
+test('18. computeTaxFee supports InstaPay fee preset on Expense transactions while keeping Income unaffected', () => {
+  // Small expense: 100 EGP * 0.1% = 0.10 -> clamped to minFee 0.50
+  assert.equal(
+    computeTaxFee({ txType: 'expense', baseAmount: 100, mode: 'instapay' }),
+    0.5
+  );
+  // Medium expense: 2000 EGP * 0.1% = 2.00
+  assert.equal(
+    computeTaxFee({ txType: 'expense', baseAmount: 2000, mode: 'instapay' }),
+    2
+  );
+  // Large expense: 50000 EGP * 0.1% = 50.00 -> clamped to maxFee 20.00
+  assert.equal(
+    computeTaxFee({ txType: 'expense', baseAmount: 50000, mode: 'instapay' }),
+    20
+  );
+  // Custom user InstaPay preset
+  assert.equal(
+    computeTaxFee({
+      txType: 'expense',
+      baseAmount: 1000,
+      mode: 'instapay',
+      feeSettings: {
+        instaPayPreset: { ratePercent: 0.25, minFee: 1, maxFee: 15 },
+      },
+    }),
+    2.5
+  );
+  // Income does not apply InstaPay preset
+  assert.equal(
+    computeTaxFee({ txType: 'income', baseAmount: 1000, mode: 'instapay' }),
+    0
   );
 });
 

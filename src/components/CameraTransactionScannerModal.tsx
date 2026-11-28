@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useBackInterceptor } from '../context/NavigationContext';
 import { PendingTxPrefillDraft } from '../types';
 import {
   allocateNextTemporaryCode,
@@ -61,6 +62,8 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
   const [showManualCodeBox, setShowManualCodeBox] = useState<boolean>(false);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [processingLabel, setProcessingLabel] = useState<string>('');
+  const [frozenFrameUrl, setFrozenFrameUrl] = useState<string | null>(null);
+  const [cameraRestartTick, setCameraRestartTick] = useState<number>(0);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -72,6 +75,17 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     thumbnailDataUrl: string;
     visualHash: string;
   } | null>(null);
+
+  useBackInterceptor('cam_guide', isOpen && showGuide, () => setShowGuide(false));
+  useBackInterceptor(
+    'cam_offline_choice',
+    isOpen && Boolean(offlineCapturePendingChoice),
+    () => {
+      setOfflineCapturePendingChoice(null);
+      setFrozenFrameUrl(null);
+      setCameraRestartTick((k) => k + 1);
+    }
+  );
 
   const matchCategoryId = useCallback(
     (hint?: string, existingCatId?: string): string | undefined => {
@@ -137,12 +151,14 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       stopCamera();
       setDetectedCode(null);
       setOfflineCapturePendingChoice(null);
+      setFrozenFrameUrl(null);
       setIsProcessing(false);
       return;
     }
 
     let cancelled = false;
     setCameraError(null);
+    setFrozenFrameUrl(null);
 
     // Initialize native BarcodeDetector when available in browser/WebView
     if (typeof window !== 'undefined' && 'BarcodeDetector' in window && !detectorRef.current) {
@@ -197,7 +213,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
 
         // Start throttled live barcode/QR scan loop (~5 scans/sec)
         const scanTick = async () => {
-          if (cancelled || !isOpen) return;
+          if (cancelled || !isOpen || !streamRef.current) return;
           const vid = videoRef.current;
           if (vid && detectorRef.current && vid.readyState >= 2 && vid.videoWidth > 0) {
             try {
@@ -225,7 +241,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
               }
             } catch {}
           }
-          rafTimerRef.current = window.setTimeout(scanTick, 220);
+          if (!cancelled && streamRef.current) {
+            rafTimerRef.current = window.setTimeout(scanTick, 220);
+          }
         };
         scanTick();
       } catch {
@@ -241,7 +259,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       cancelled = true;
       stopCamera();
     };
-  }, [isOpen, facingMode, stopCamera, t]);
+  }, [isOpen, facingMode, cameraRestartTick, stopCamera, t]);
 
   // Handler 1: User taps "Use Code" for a detected Barcode / QR (or manual code)
   const handleUseDetectedCode = async (rawCodeToUse: string) => {
@@ -250,6 +268,22 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
 
     setIsProcessing(true);
     setProcessingLabel(t('camCheckingCodeMsg'));
+
+    // Immediately grab a still snapshot from the live camera and STOP the live camera stream!
+    let captured: {
+      base64: string;
+      mimeType: string;
+      thumbnailDataUrl: string;
+      visualHash: string;
+    } | null = null;
+    if (videoRef.current && videoRef.current.videoWidth > 0) {
+      try {
+        captured = await processCapturedCanvasOrFile(videoRef.current);
+        setFrozenFrameUrl(`data:${captured.mimeType};base64,${captured.base64}`);
+      } catch {}
+    }
+    setDetectedCode(null);
+    stopCamera();
 
     try {
       // 1. Check permanent local storage first (works 100% offline!)
@@ -272,7 +306,6 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             ? resolvedEntry.serverPrice
             : 0;
 
-        stopCamera();
         onClose();
         onOpenPrefilledTransaction({
           source: 'camera',
@@ -296,17 +329,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         return;
       }
 
-      // 3. Brand-new unknown barcode/QR! Grab live camera frame if available
-      let captured: {
-        base64: string;
-        mimeType: string;
-        thumbnailDataUrl: string;
-        visualHash: string;
-      } | null = null;
-      if (videoRef.current && videoRef.current.videoWidth > 0) {
-        captured = await processCapturedCanvasOrFile(videoRef.current);
-      }
-
+      // 3. Brand-new unknown barcode/QR! Use the already-frozen camera frame
       if (!isOnline) {
         if (captured) {
           setOfflineCapturePendingChoice({
@@ -318,7 +341,6 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           return;
         }
         // Offline without video frame: open TransactionModal directly with code attached
-        stopCamera();
         onClose();
         onOpenPrefilledTransaction({
           source: 'camera',
@@ -335,7 +357,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         return;
       }
 
-      // Online unknown barcode/QR -> analyze live frame + code with AI!
+      // Online unknown barcode/QR -> analyze frozen frame + code with AI!
       if (captured) {
         setProcessingLabel(t('camAnalyzingAiMsg'));
         const aiRes = await analyzeItemPhotoWithAi({
@@ -370,7 +392,6 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           aiVerifiedPrintedPrice: aiRes.printedPriceVisible,
         });
 
-        stopCamera();
         onClose();
         onOpenPrefilledTransaction({
           source: 'camera',
@@ -397,7 +418,6 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       }
 
       // Fallback when no camera frame (e.g. typed code manually)
-      stopCamera();
       onClose();
       onOpenPrefilledTransaction({
         source: 'camera',
@@ -413,6 +433,8 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       });
     } catch {
       showToast(t('camScanFailedToast'), 'error');
+      setFrozenFrameUrl(null);
+      setCameraRestartTick((k) => k + 1);
     } finally {
       setIsProcessing(false);
     }
@@ -421,14 +443,19 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
   // Handler 2: User captures a real photo (Product / Ticket / Device / Anything) or picks from gallery
   const handleCapturePhotoSource = async (source: HTMLVideoElement | File) => {
     if (isProcessing) return;
+    const priorDetectedBarcode = detectedCode?.rawValue;
     setIsProcessing(true);
     setProcessingLabel(t('camAnalyzingAiMsg'));
 
     try {
+      // Immediately freeze the captured image and STOP the live camera stream before AI analysis!
       const processed = await processCapturedCanvasOrFile(source);
+      setFrozenFrameUrl(`data:${processed.mimeType};base64,${processed.base64}`);
+      setDetectedCode(null);
+      stopCamera();
 
       // Also check if BarcodeDetector spots a barcode inside an uploaded/captured image
-      let embeddedBarcode: string | undefined = detectedCode?.rawValue;
+      let embeddedBarcode: string | undefined = priorDetectedBarcode;
       if (!embeddedBarcode && detectorRef.current && source instanceof File) {
         try {
           const bmp = await createImageBitmap(source);
@@ -443,7 +470,6 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       const visualHit = findLocalProductByVisualOrName(processed.visualHash);
       if (!isOnline) {
         if (visualHit) {
-          stopCamera();
           onClose();
           onOpenPrefilledTransaction({
             source: 'camera',
@@ -458,14 +484,14 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
               name: visualHit.name,
               savedPrice: visualHit.localPrice > 0 ? visualHit.localPrice : undefined,
               serverPrice: visualHit.serverPrice,
-              visualHash: visualHit.visualHash,
-              thumbnailDataUrl: visualHit.thumbnailDataUrl,
+              visualHash: processed.visualHash,
+              thumbnailDataUrl: processed.thumbnailDataUrl,
               isNewItem: false,
             },
           });
           return;
         }
-        // Offline & unseen photo -> give user explicit choice: Queue until online OR Enter manually now!
+        // Offline & unseen photo -> give user explicit choice while keeping captured photo visible!
         setOfflineCapturePendingChoice({
           mode: 'photo',
           detectedCode: embeddedBarcode,
@@ -475,7 +501,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         return;
       }
 
-      // Online: Analyze photo with Gemini AI
+      // Online: Analyze frozen photo with Gemini AI
       const aiRes = await analyzeItemPhotoWithAi({
         base64: processed.base64,
         mimeType: processed.mimeType,
@@ -530,7 +556,6 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           ? aiRes.estimatedPrice
           : prevSavedPrice ?? (aiRes.estimatedPrice > 0 ? aiRes.estimatedPrice : undefined);
 
-      stopCamera();
       onClose();
       onOpenPrefilledTransaction({
         source: 'camera',
@@ -555,6 +580,8 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       });
     } catch {
       showToast(t('camScanFailedToast'), 'error');
+      setFrozenFrameUrl(null);
+      setCameraRestartTick((k) => k + 1);
     } finally {
       setIsProcessing(false);
     }
@@ -566,8 +593,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     <div
       role="dialog"
       aria-modal="true"
+      data-fullscreen="true"
       dir={isArabic ? 'rtl' : 'ltr'}
-      className="fixed inset-0 z-[300] bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col overflow-hidden"
+      className="fixed inset-0 h-[100dvh] max-h-[100dvh] w-full z-[300] bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col overflow-hidden"
     >
       {/* Top Camera Header */}
       <header
@@ -639,9 +667,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         </div>
       )}
 
-      {/* Main Live Camera Viewfinder */}
+      {/* Main Live Camera Viewfinder (Freezes Immediately Onto Captured Photo Upon Capture) */}
       <div className="relative flex-1 min-h-0 bg-black flex items-center justify-center overflow-hidden">
-        {cameraError ? (
+        {cameraError && !frozenFrameUrl ? (
           <div className="max-w-sm mx-4 p-5 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-center space-y-3">
             <Camera className="w-10 h-10 mx-auto text-[var(--status-warning)]" />
             <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{cameraError}</p>
@@ -656,26 +684,39 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           </div>
         ) : (
           <>
-            <video
-              ref={videoRef}
-              playsInline
-              muted
-              autoPlay
-              className="w-full h-full object-cover"
-            />
+            {frozenFrameUrl ? (
+              <img
+                src={frozenFrameUrl}
+                alt=""
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                }}
+                className="w-full h-full object-cover select-none"
+              />
+            ) : (
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                autoPlay
+                className="w-full h-full object-cover"
+              />
+            )}
 
-            {/* Framing Guide Reticle */}
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
-              <div className="w-64 h-64 sm:w-72 sm:h-72 rounded-3xl border-2 border-white/35 relative">
-                <span className="absolute -top-0.5 -start-0.5 w-6 h-6 border-t-4 border-s-4 border-[var(--accent-primary)] rounded-ss-2xl" />
-                <span className="absolute -top-0.5 -end-0.5 w-6 h-6 border-t-4 border-e-4 border-[var(--accent-primary)] rounded-se-2xl" />
-                <span className="absolute -bottom-0.5 -start-0.5 w-6 h-6 border-b-4 border-s-4 border-[var(--accent-primary)] rounded-es-2xl" />
-                <span className="absolute -bottom-0.5 -end-0.5 w-6 h-6 border-b-4 border-e-4 border-[var(--accent-primary)] rounded-ee-2xl" />
+            {/* Framing Guide Reticle (shown only while live camera is running) */}
+            {!frozenFrameUrl && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
+                <div className="w-64 h-64 sm:w-72 sm:h-72 rounded-3xl border-2 border-white/35 relative">
+                  <span className="absolute -top-0.5 -start-0.5 w-6 h-6 border-t-4 border-s-4 border-[var(--accent-primary)] rounded-ss-2xl" />
+                  <span className="absolute -top-0.5 -end-0.5 w-6 h-6 border-t-4 border-e-4 border-[var(--accent-primary)] rounded-se-2xl" />
+                  <span className="absolute -bottom-0.5 -start-0.5 w-6 h-6 border-b-4 border-s-4 border-[var(--accent-primary)] rounded-es-2xl" />
+                  <span className="absolute -bottom-0.5 -end-0.5 w-6 h-6 border-b-4 border-e-4 border-[var(--accent-primary)] rounded-ee-2xl" />
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Live Highlight Marker on Detected QR / Barcode */}
-            {detectedCode?.box && (
+            {!frozenFrameUrl && detectedCode?.box && (
               <div
                 style={{
                   transform: `translate3d(0, 0, 0)`,
@@ -694,7 +735,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
 
             {/* Offline Status Pill inside Camera */}
             {!isOnline && (
-              <div className="absolute top-3 inset-x-4 flex justify-center pointer-events-none">
+              <div className="absolute top-3 inset-x-4 flex justify-center pointer-events-none z-10">
                 <div className="px-3 py-1.5 rounded-full bg-[var(--bg-secondary)] border border-[var(--status-warning)] text-[var(--status-warning)] text-[11px] font-bold flex items-center gap-1.5 shadow-lg">
                   <WifiOff className="w-3.5 h-3.5 shrink-0" />
                   <span>{t('camOfflineBadge')}</span>
@@ -703,7 +744,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             )}
 
             {/* Floating "Use Code" Action Card when Barcode or QR is Spotted */}
-            {detectedCode && !isProcessing && (
+            {!frozenFrameUrl && detectedCode && !isProcessing && (
               <div className="absolute bottom-4 inset-x-4 flex justify-center z-10">
                 <div className="w-full max-w-md p-3 rounded-2xl bg-[var(--bg-secondary)] border-2 border-[var(--status-success)] shadow-2xl flex items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -741,11 +782,21 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
               </div>
             )}
 
-            {/* Processing Overlay */}
+            {/* Translucent Loading Overlay Directly Over the Frozen Captured Photo */}
             {isProcessing && (
-              <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center gap-3 p-6 text-center z-20">
-                <Loader2 className="w-10 h-10 text-[var(--accent-primary)] animate-spin" />
-                <div className="text-sm font-bold text-white">{processingLabel}</div>
+              <div className="absolute inset-0 bg-black/45 flex flex-col items-center justify-center gap-3 p-6 text-center z-20">
+                <div className="px-5 py-4 rounded-2xl bg-[var(--bg-secondary)]/90 border border-[var(--border-strong)] shadow-2xl flex flex-col items-center gap-2.5 max-w-xs w-full">
+                  <Loader2 className="w-9 h-9 text-[var(--accent-primary)] animate-spin" />
+                  <div className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)]">
+                    {processingLabel}
+                  </div>
+                  <div className="h-1 w-full rounded-full bg-[var(--bg-tertiary)] overflow-hidden">
+                    <div
+                      className="h-full w-1/2 rounded-full bg-[var(--accent-primary)] animate-pulse"
+                      style={{ transform: 'translate3d(50%, 0, 0)' }}
+                    />
+                  </div>
+                </div>
               </div>
             )}
           </>
@@ -838,8 +889,13 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       {/* Offline Capture Choice Sheet: Queue for Online AI vs Enter Manually Right Now */}
       {offlineCapturePendingChoice && (
         <div
-          className="fixed inset-0 z-[320] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setOfflineCapturePendingChoice(null)}
+          data-fullscreen="true"
+          className="fixed inset-0 h-[100dvh] z-[320] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => {
+            setOfflineCapturePendingChoice(null);
+            setFrozenFrameUrl(null);
+            setCameraRestartTick((k) => k + 1);
+          }}
         >
           <div
             onClick={(e) => e.stopPropagation()}

@@ -11,6 +11,7 @@ import {
   toMinor,
 } from '../../utils/billSplitEngine';
 import { translations } from '../../utils/translations';
+import { selectNumericInputOnFocus } from '../../utils/formatters';
 
 interface BillReconcileBarProps {
   session: BillSession;
@@ -343,9 +344,10 @@ export const BillReconcileBar: React.FC<BillReconcileBarProps> = ({
             dir="ltr"
             autoFocus
             value={totalInput}
+            onFocus={selectNumericInputOnFocus}
             onChange={(e) => setTotalInput(e.target.value)}
             placeholder={t('billStatedTotalPlaceholder')}
-            className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--accent-primary)] text-[16px] sm:text-sm font-mono tabular-nums text-[var(--text-primary)]"
+            className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--accent-primary)] text-[16px] sm:text-sm font-mono tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]"
           />
           <button
             type="submit"

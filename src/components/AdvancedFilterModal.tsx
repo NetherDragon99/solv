@@ -29,7 +29,7 @@ import {
   isTransactionInRange,
   resolveDateRange,
 } from '../utils/dateCycle';
-import { parseFormattedNumber } from '../utils/formatters';
+import { parseFormattedNumber, selectNumericInputOnFocus } from '../utils/formatters';
 
 interface AdvancedFilterModalProps {
   isOpen?: boolean;
@@ -444,35 +444,45 @@ export const AdvancedFilterModal: React.FC<AdvancedFilterModalProps> = ({
               <div>
                 <span className="text-[11px] text-zinc-500 mb-1 block">{t('minAmount')}</span>
                 <input
-                  type="number"
-                  step="any"
-                  value={localFilter.minAmount ?? ''}
-                  onChange={(e) =>
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  value={
+                    localFilter.minAmount !== undefined && localFilter.minAmount > 0
+                      ? String(localFilter.minAmount)
+                      : ''
+                  }
+                  onFocus={selectNumericInputOnFocus}
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(/,/g, '').trim();
+                    const num = parseFormattedNumber(raw);
                     setLocalFilter((prev) => ({
                       ...prev,
-                      minAmount:
-                        e.target.value === '' ? undefined : parseFormattedNumber(e.target.value),
-                    }))
-                  }
+                      minAmount: raw === '' || num <= 0 ? undefined : num,
+                    }));
+                  }}
                   placeholder="0"
-                  className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs sm:text-sm font-mono text-white focus:border-emerald-500 focus:outline-none"
+                  className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-base sm:text-sm font-mono text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
                 />
               </div>
               <div>
                 <span className="text-[11px] text-zinc-500 mb-1 block">{t('maxAmount')}</span>
                 <input
-                  type="number"
-                  step="any"
-                  value={localFilter.maxAmount ?? ''}
-                  onChange={(e) =>
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  value={localFilter.maxAmount !== undefined ? String(localFilter.maxAmount) : ''}
+                  onFocus={selectNumericInputOnFocus}
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(/,/g, '').trim();
+                    const num = parseFormattedNumber(raw);
                     setLocalFilter((prev) => ({
                       ...prev,
-                      maxAmount:
-                        e.target.value === '' ? undefined : parseFormattedNumber(e.target.value),
-                    }))
-                  }
+                      maxAmount: raw === '' ? undefined : num,
+                    }));
+                  }}
                   placeholder={String(maxScopeAmount)}
-                  className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs sm:text-sm font-mono text-white focus:border-emerald-500 focus:outline-none"
+                  className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-base sm:text-sm font-mono text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
                 />
               </div>
             </div>

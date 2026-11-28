@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   ImagePlus,
+  Loader2,
   RotateCcw,
   Sparkles,
   Trash2,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import { BillExtra, BillItem } from '../../types';
 import { formatMinorMoney, toMinor } from '../../utils/billSplitEngine';
+import { selectNumericInputOnFocus } from '../../utils/formatters';
 import {
   buildBillEntriesFromOcr,
   compressReceiptImage,
@@ -58,7 +60,19 @@ export const BillScanOcrModal: React.FC<BillScanOcrModalProps> = ({
   const [includeTotal, setIncludeTotal] = useState(true);
   const [priceMode, setPriceMode] = useState<'unit' | 'line_total'>('unit');
 
+  const objectUrlRef = useRef<string | null>(null);
+
+  const revokeObjectUrl = () => {
+    if (objectUrlRef.current) {
+      try {
+        URL.revokeObjectURL(objectUrlRef.current);
+      } catch {}
+      objectUrlRef.current = null;
+    }
+  };
+
   const resetModal = () => {
+    revokeObjectUrl();
     lastCompressedRef.current = null;
     setPhase('pick');
     setPreviewUrl(null);
@@ -71,13 +85,19 @@ export const BillScanOcrModal: React.FC<BillScanOcrModalProps> = ({
   };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      revokeObjectUrl();
+      return;
+    }
     resetModal();
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onEsc);
-    return () => window.removeEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('keydown', onEsc);
+      revokeObjectUrl();
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
@@ -85,6 +105,7 @@ export const BillScanOcrModal: React.FC<BillScanOcrModalProps> = ({
   const runAiScan = async (compressed: { base64: string; mimeType: string; previewDataUrl: string }) => {
     setPhase('scanning');
     setPreviewUrl(compressed.previewDataUrl);
+    revokeObjectUrl();
     try {
       const res = await scanReceiptWithAi(compressed);
       setTitle(res.title || '');
@@ -108,7 +129,15 @@ export const BillScanOcrModal: React.FC<BillScanOcrModalProps> = ({
     e.target.value = '';
     if (!file) return;
 
+    // Immediately display the captured/picked photo and overlay loading right on top of it!
+    revokeObjectUrl();
+    try {
+      const immediateUrl = URL.createObjectURL(file);
+      objectUrlRef.current = immediateUrl;
+      setPreviewUrl(immediateUrl);
+    } catch {}
     setPhase('scanning');
+
     try {
       const compressed = await compressReceiptImage(file);
       lastCompressedRef.current = compressed;
@@ -217,24 +246,30 @@ export const BillScanOcrModal: React.FC<BillScanOcrModalProps> = ({
         )}
 
         {phase === 'scanning' && (
-          <div className="space-y-4 py-4">
+          <div className="relative rounded-2xl overflow-hidden border border-[var(--border-subtle)] min-h-[260px] max-h-[58dvh] bg-black flex items-center justify-center">
             {previewUrl && (
-              <div className="rounded-2xl overflow-hidden border border-[var(--border-subtle)] max-h-48 bg-[var(--bg-primary)]">
-                <img
-                  src={previewUrl}
-                  alt="Receipt preview"
-                  className="w-full h-44 object-contain mx-auto opacity-85"
-                />
-              </div>
+              <img
+                src={previewUrl}
+                alt="Receipt preview"
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                }}
+                className="w-full max-h-[58dvh] object-contain mx-auto select-none"
+              />
             )}
-            <div className="space-y-2 text-center">
-              <div className="h-1 w-full rounded-full bg-[var(--bg-tertiary)] overflow-hidden relative">
-                <div
-                  className="h-full w-1/2 rounded-full bg-[var(--accent-primary)] animate-pulse"
-                  style={{ transform: 'translate3d(50%, 0, 0)' }}
-                />
+            <div className="absolute inset-0 bg-black/45 flex flex-col items-center justify-center gap-3 p-6 text-center">
+              <div className="px-5 py-4 rounded-2xl bg-[var(--bg-secondary)]/90 border border-[var(--border-strong)] shadow-2xl flex flex-col items-center gap-2.5 max-w-xs w-full">
+                <Loader2 className="w-8 h-8 text-[var(--accent-primary)] animate-spin" />
+                <p className="text-xs font-extrabold text-[var(--text-primary)]">
+                  {t('billOcrScanningMsg')}
+                </p>
+                <div className="h-1 w-full rounded-full bg-[var(--bg-tertiary)] overflow-hidden relative">
+                  <div
+                    className="h-full w-1/2 rounded-full bg-[var(--accent-primary)] animate-pulse"
+                    style={{ transform: 'translate3d(50%, 0, 0)' }}
+                  />
+                </div>
               </div>
-              <p className="text-xs font-bold text-[var(--accent-primary)]">{t('billOcrScanningMsg')}</p>
             </div>
           </div>
         )}
@@ -336,9 +371,12 @@ export const BillScanOcrModal: React.FC<BillScanOcrModalProps> = ({
                     type="text"
                     inputMode="decimal"
                     dir="ltr"
-                    value={priceMode === 'unit' ? it.unitPrice : it.lineTotal}
+                    value={(priceMode === 'unit' ? it.unitPrice : it.lineTotal) || ''}
+                    placeholder="0.00"
+                    onFocus={selectNumericInputOnFocus}
                     onChange={(e) => {
-                      const val = Number(e.target.value.replace(/,/g, ''));
+                      const raw = e.target.value.replace(/,/g, '').trim();
+                      const val = raw === '' ? 0 : Number(raw);
                       if (!Number.isFinite(val)) return;
                       setItems((prev) =>
                         prev.map((x) =>
@@ -350,21 +388,31 @@ export const BillScanOcrModal: React.FC<BillScanOcrModalProps> = ({
                         )
                       );
                     }}
-                    className="col-span-3 min-w-0 min-h-[36px] px-1.5 rounded-lg bg-[var(--bg-secondary)] text-[16px] sm:text-xs font-mono text-end text-[var(--text-primary)]"
+                    className="col-span-3 min-w-0 min-h-[36px] px-1.5 rounded-lg bg-[var(--bg-secondary)] text-[16px] sm:text-xs font-mono text-end text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]"
                   />
                   <input
                     type="text"
                     inputMode="decimal"
                     dir="ltr"
-                    value={it.qty}
+                    value={it.qty || ''}
+                    placeholder="1"
+                    onFocus={selectNumericInputOnFocus}
                     onChange={(e) => {
-                      const q = Number(e.target.value.replace(/,/g, ''));
+                      const raw = e.target.value.replace(/,/g, '').trim();
+                      const q = raw === '' ? 0 : Number(raw);
                       if (!Number.isFinite(q)) return;
                       setItems((prev) =>
                         prev.map((x) => (x.id === it.id ? { ...x, qty: q } : x))
                       );
                     }}
-                    className="col-span-2 min-w-0 min-h-[36px] px-1 rounded-lg bg-[var(--bg-secondary)] text-[16px] sm:text-xs font-mono text-center text-[var(--text-primary)]"
+                    onBlur={() => {
+                      if (!it.qty || it.qty <= 0) {
+                        setItems((prev) =>
+                          prev.map((x) => (x.id === it.id ? { ...x, qty: 1 } : x))
+                        );
+                      }
+                    }}
+                    className="col-span-2 min-w-0 min-h-[36px] px-1 rounded-lg bg-[var(--bg-secondary)] text-[16px] sm:text-xs font-mono text-center text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]"
                   />
                   <button
                     type="button"

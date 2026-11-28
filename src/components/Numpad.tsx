@@ -5,9 +5,17 @@ interface NumpadProps {
   value: string;
   onChange: (newValue: string) => void;
   lang?: 'en' | 'ar';
+  replaceOnFirstInput?: boolean;
+  onFirstInputConsumed?: () => void;
 }
 
-export const Numpad: React.FC<NumpadProps> = ({ value, onChange, lang = 'en' }) => {
+export const Numpad: React.FC<NumpadProps> = ({
+  value,
+  onChange,
+  lang = 'en',
+  replaceOnFirstInput = false,
+  onFirstInputConsumed,
+}) => {
   const preventKeyboardFocus = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     const active = document.activeElement;
@@ -20,8 +28,9 @@ export const Numpad: React.FC<NumpadProps> = ({ value, onChange, lang = 'en' }) 
   };
 
   const handleDigit = (digit: string) => {
-    // If value is currently "0" or empty, replace with digit unless digit is "."
-    if (value === '0' || value === '') {
+    // When freshly focused/opened on a default or prefilled value, replace cleanly on first digit!
+    if (replaceOnFirstInput || value === '0' || value === '') {
+      onFirstInputConsumed?.();
       if (digit === '.') {
         onChange('0.');
       } else {
@@ -45,12 +54,18 @@ export const Numpad: React.FC<NumpadProps> = ({ value, onChange, lang = 'en' }) 
   };
 
   const handleDecimal = () => {
+    if (replaceOnFirstInput) {
+      onFirstInputConsumed?.();
+      onChange('0.');
+      return;
+    }
     if (!value.includes('.')) {
       onChange(value === '' || value === '0' ? '0.' : value + '.');
     }
   };
 
   const handleBackspace = () => {
+    onFirstInputConsumed?.();
     if (value.length <= 1 || value === '0') {
       onChange('0');
     } else {
@@ -60,10 +75,12 @@ export const Numpad: React.FC<NumpadProps> = ({ value, onChange, lang = 'en' }) 
   };
 
   const handleClear = () => {
+    onFirstInputConsumed?.();
     onChange('0');
   };
 
   const handleQuickAdd = (amount: number) => {
+    onFirstInputConsumed?.();
     const cur = parseFloat(String(value).replace(/,/g, '')) || 0;
     const next = Math.max(0, cur + amount);
     onChange(Number.isInteger(next) ? String(next) : next.toFixed(2));

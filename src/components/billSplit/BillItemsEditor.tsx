@@ -23,6 +23,7 @@ import {
   toMinor,
 } from '../../utils/billSplitEngine';
 import { translations } from '../../utils/translations';
+import { selectNumericInputOnFocus } from '../../utils/formatters';
 import { BillPasteModal } from './BillPasteModal';
 
 interface BillItemsEditorProps {
@@ -77,7 +78,7 @@ export const BillItemsEditor: React.FC<BillItemsEditorProps> = ({
 
   const [itemName, setItemName] = useState('');
   const [itemPrice, setItemPrice] = useState('');
-  const [itemQty, setItemQty] = useState('1');
+  const [itemQty, setItemQty] = useState('');
   const [sharedAllDefault, setSharedAllDefault] = useState(false);
   const [isPasteOpen, setIsPasteOpen] = useState(false);
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
@@ -320,7 +321,7 @@ export const BillItemsEditor: React.FC<BillItemsEditorProps> = ({
 
     setItemName('');
     setItemPrice('');
-    setItemQty('1');
+    setItemQty('');
     setSharedAllDefault(false);
     nameInputRef.current?.focus();
   };
@@ -501,6 +502,7 @@ export const BillItemsEditor: React.FC<BillItemsEditorProps> = ({
             inputMode="decimal"
             dir="ltr"
             value={itemPrice}
+            onFocus={selectNumericInputOnFocus}
             onChange={(e) => setItemPrice(e.target.value)}
             placeholder={t('billItemPricePlaceholder')}
             className="col-span-4 min-w-0 min-h-[44px] px-2.5 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[16px] sm:text-sm font-mono tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]"
@@ -510,8 +512,9 @@ export const BillItemsEditor: React.FC<BillItemsEditorProps> = ({
             inputMode="decimal"
             dir="ltr"
             value={itemQty}
+            onFocus={selectNumericInputOnFocus}
             onChange={(e) => setItemQty(e.target.value)}
-            placeholder={t('billItemQtyPlaceholder')}
+            placeholder="1"
             className="col-span-3 min-w-0 min-h-[44px] px-2.5 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[16px] sm:text-sm font-mono tabular-nums text-center text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]"
           />
         </div>
@@ -759,13 +762,21 @@ export const BillItemsEditor: React.FC<BillItemsEditorProps> = ({
                         type="text"
                         inputMode="decimal"
                         dir="ltr"
+                        placeholder="0.00"
                         value={
-                          draftPriceInputs[item.id] ?? String(fromMinor(item.unitPriceMinor))
+                          draftPriceInputs[item.id] ??
+                          (item.unitPriceMinor > 0 ? String(fromMinor(item.unitPriceMinor)) : '')
                         }
+                        onFocus={selectNumericInputOnFocus}
                         onChange={(e) => {
                           const v = e.target.value;
                           setDraftPriceInputs((prev) => ({ ...prev, [item.id]: v }));
-                          const parsed = Number(v.replace(/,/g, '').trim());
+                          const trimmed = v.replace(/,/g, '').trim();
+                          if (trimmed === '') {
+                            onUpdateItem(item.id, { unitPriceMinor: 0 });
+                            return;
+                          }
+                          const parsed = Number(trimmed);
                           if (Number.isFinite(parsed) && parsed >= 0) {
                             onUpdateItem(item.id, { unitPriceMinor: toMinor(parsed) });
                           }
@@ -777,7 +788,7 @@ export const BillItemsEditor: React.FC<BillItemsEditorProps> = ({
                             return copy;
                           })
                         }
-                        className="col-span-3 min-w-0 min-h-[38px] px-2 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[16px] sm:text-xs font-mono tabular-nums text-[var(--text-primary)]"
+                        className="col-span-3 min-w-0 min-h-[38px] px-2 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[16px] sm:text-xs font-mono tabular-nums text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]"
                       />
                       <div className="col-span-3 inline-flex items-center justify-between bg-[var(--bg-tertiary)] rounded-xl px-1 min-h-[38px] border border-[var(--border-subtle)]">
                         <button
@@ -956,6 +967,7 @@ export const BillItemsEditor: React.FC<BillItemsEditorProps> = ({
                                     dir="ltr"
                                     value={displayVal}
                                     placeholder="0.00"
+                                    onFocus={selectNumericInputOnFocus}
                                     onChange={(e) =>
                                       handleSetExactAmountDirect(item, person.id, e.target.value)
                                     }
@@ -1028,6 +1040,7 @@ export const BillItemsEditor: React.FC<BillItemsEditorProps> = ({
                                   dir="ltr"
                                   value={displayVal}
                                   placeholder="0"
+                                  onFocus={selectNumericInputOnFocus}
                                   onChange={(e) =>
                                     handleSetUnitClaimDirect(item, person.id, e.target.value)
                                   }

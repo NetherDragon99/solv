@@ -125,6 +125,25 @@ export function handleNumericInputChange(
 }
 
 /**
+ * Selects the full contents of a numeric input when focused so typing a new digit
+ * immediately replaces any prefilled/saved number cleanly on both desktop and mobile.
+ */
+export function selectNumericInputOnFocus(e: React.FocusEvent<HTMLInputElement>): void {
+  const el = e.currentTarget;
+  if (!el || !el.value) return;
+  try {
+    el.select();
+  } catch {}
+  requestAnimationFrame(() => {
+    try {
+      if (document.activeElement === el && el.value) {
+        el.select();
+      }
+    } catch {}
+  });
+}
+
+/**
  * Checks whether a transaction is a manual balance adjustment.
  * Checks isAdjustment flag, ID prefix, and bilingual category / description strings.
  */
