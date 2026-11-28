@@ -10,6 +10,8 @@ import {
   Sparkles,
   WifiOff,
   X,
+  Zap,
+  ZapOff,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useBackInterceptor } from '../context/NavigationContext';
@@ -39,6 +41,25 @@ interface CameraTransactionScannerModalProps {
   onOpenPrefilledTransaction: (draft: PendingTxPrefillDraft) => void;
 }
 
+type CameraFlashMode = 'off' | 'torch' | 'capture';
+const CAMERA_FLASH_STORAGE_KEY = 'mm_camera_flash_mode';
+
+const readInitialFlashMode = (): CameraFlashMode => {
+  try {
+    const saved = localStorage.getItem(CAMERA_FLASH_STORAGE_KEY);
+    // Preserve capture-only preference; safely revert continuous torch back to off
+    return saved === 'capture' ? 'capture' : 'off';
+  } catch {
+    return 'off';
+  }
+};
+
+const saveFlashModePreference = (mode: CameraFlashMode) => {
+  try {
+    localStorage.setItem(CAMERA_FLASH_STORAGE_KEY, mode);
+  } catch {}
+};
+
 export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerModalProps> = ({
   isOpen,
   onClose,
@@ -55,6 +76,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
   const detectorRef = useRef<any>(null);
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [flashMode, setFlashMode] = useState<CameraFlashMode>(readInitialFlashMode);
+  const flashModeRef = useRef<CameraFlashMode>(flashMode);
+  const [torchSupported, setTorchSupported] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState<boolean>(false);
   const [detectedCode, setDetectedCode] = useState<DetectedCodeBox | null>(null);
@@ -135,13 +159,43 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, showGuide, offlineCapturePendingChoice, onClose]);
 
+  const applyTrackTorch = useCallback(async (enabled: boolean): Promise<boolean> => {
+    const track = streamRef.current?.getVideoTracks?.()[0];
+    if (!track) return false;
+    try {
+      const caps =
+        typeof track.getCapabilities === 'function'
+          ? (track.getCapabilities() as MediaTrackCapabilities & { torch?: boolean })
+          : undefined;
+      if (!caps?.torch) return false;
+      await track.applyConstraints({
+        advanced: [{ torch: enabled } as MediaTrackConstraintSet & { torch?: boolean }],
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const stopCamera = useCallback(() => {
     if (rafTimerRef.current) {
       window.clearTimeout(rafTimerRef.current);
       rafTimerRef.current = null;
     }
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((tr) => tr.stop());
+      streamRef.current.getTracks().forEach((tr) => {
+        try {
+          if (tr.kind === 'video' && typeof (tr as any).getCapabilities === 'function') {
+            const caps = tr.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
+            if (caps?.torch) {
+              tr.applyConstraints({
+                advanced: [{ torch: false } as MediaTrackConstraintSet & { torch?: boolean }],
+              }).catch(() => {});
+            }
+          }
+        } catch {}
+        tr.stop();
+      });
       streamRef.current = null;
     }
   }, []);
@@ -153,6 +207,10 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       setOfflineCapturePendingChoice(null);
       setFrozenFrameUrl(null);
       setIsProcessing(false);
+      setTorchSupported(false);
+      const nextInitial = readInitialFlashMode();
+      flashModeRef.current = nextInitial;
+      setFlashMode(nextInitial);
       return;
     }
 
@@ -206,9 +264,27 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           return;
         }
         streamRef.current = media;
+        const videoTrack = media.getVideoTracks()[0];
+        let supportsTorch = false;
+        if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
+          try {
+            const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
+            supportsTorch = Boolean(caps && caps.torch);
+          } catch {
+            supportsTorch = false;
+          }
+        }
+        setTorchSupported(supportsTorch);
+        if (!supportsTorch && flashModeRef.current === 'torch') {
+          flashModeRef.current = 'off';
+          setFlashMode('off');
+        }
         if (videoRef.current) {
           videoRef.current.srcObject = media;
           await videoRef.current.play().catch(() => {});
+        }
+        if (supportsTorch && flashModeRef.current === 'torch') {
+          applyTrackTorch(true);
         }
 
         // Start throttled live barcode/QR scan loop (~5 scans/sec)
@@ -259,7 +335,50 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       cancelled = true;
       stopCamera();
     };
-  }, [isOpen, facingMode, cameraRestartTick, stopCamera, t]);
+  }, [isOpen, facingMode, cameraRestartTick, stopCamera, applyTrackTorch, t]);
+
+  // Keep continuous torch hardware state synchronized with active flash mode without restarting stream
+  useEffect(() => {
+    flashModeRef.current = flashMode;
+    if (!isOpen || !streamRef.current || !torchSupported) return;
+    if (frozenFrameUrl) {
+      applyTrackTorch(false);
+      return;
+    }
+    applyTrackTorch(flashMode === 'torch');
+  }, [isOpen, flashMode, torchSupported, frozenFrameUrl, applyTrackTorch]);
+
+  const handleCycleFlashMode = async () => {
+    if (isProcessing || Boolean(cameraError) || Boolean(frozenFrameUrl)) return;
+    if (!torchSupported) {
+      if (flashMode === 'torch') {
+        flashModeRef.current = 'off';
+        setFlashMode('off');
+      }
+      showToast(t('camFlashUnsupportedToast'), 'info');
+      return;
+    }
+
+    const nextMode: CameraFlashMode =
+      flashMode === 'off' ? 'torch' : flashMode === 'torch' ? 'capture' : 'off';
+
+    if (nextMode === 'torch') {
+      const ok = await applyTrackTorch(true);
+      if (!ok) {
+        setTorchSupported(false);
+        flashModeRef.current = 'off';
+        setFlashMode('off');
+        showToast(t('camFlashUnsupportedToast'), 'info');
+        return;
+      }
+    } else {
+      await applyTrackTorch(false);
+    }
+
+    flashModeRef.current = nextMode;
+    setFlashMode(nextMode);
+    saveFlashModePreference(nextMode);
+  };
 
   // Handler 1: User taps "Use Code" for a detected Barcode / QR (or manual code)
   const handleUseDetectedCode = async (rawCodeToUse: string) => {
@@ -448,6 +567,18 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     setProcessingLabel(t('camAnalyzingAiMsg'));
 
     try {
+      // If live camera and On-Capture flash mode is active, pulse the hardware flash briefly before grabbing frame
+      if (source instanceof HTMLVideoElement && flashMode === 'capture' && torchSupported) {
+        const lit = await applyTrackTorch(true);
+        if (lit) {
+          await new Promise((resolve) => window.setTimeout(resolve, 280));
+        }
+        if (!streamRef.current) {
+          setIsProcessing(false);
+          return;
+        }
+      }
+
       // Immediately freeze the captured image and STOP the live camera stream before AI analysis!
       const processed = await processCapturedCanvasOrFile(source);
       setFrozenFrameUrl(`data:${processed.mimeType};base64,${processed.base64}`);
@@ -733,13 +864,49 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
               </div>
             )}
 
-            {/* Offline Status Pill inside Camera */}
-            {!isOnline && (
-              <div className="absolute top-3 inset-x-4 flex justify-center pointer-events-none z-10">
-                <div className="px-3 py-1.5 rounded-full bg-[var(--bg-secondary)] border border-[var(--status-warning)] text-[var(--status-warning)] text-[11px] font-bold flex items-center gap-1.5 shadow-lg">
-                  <WifiOff className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('camOfflineBadge')}</span>
-                </div>
+            {/* Top Viewfinder Overlay: Offline Badge + Floating 3-Mode Flash Toggle */}
+            {!frozenFrameUrl && (
+              <div className="absolute top-3 inset-x-3 flex items-start justify-between gap-2 pointer-events-none z-10">
+                {!isOnline ? (
+                  <div className="px-3 py-1.5 rounded-full bg-[var(--bg-secondary)] border border-[var(--status-warning)] text-[var(--status-warning)] text-[11px] font-bold flex items-center gap-1.5 shadow-lg min-w-0">
+                    <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{t('camOfflineBadge')}</span>
+                  </div>
+                ) : (
+                  <span />
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleCycleFlashMode}
+                  disabled={isProcessing}
+                  aria-label={t('camFlashBtnAria')}
+                  aria-pressed={torchSupported && flashMode !== 'off'}
+                  className={`pointer-events-auto min-h-[44px] px-3.5 rounded-full border text-xs font-extrabold flex items-center gap-1.5 shadow-lg shrink-0 select-none cursor-pointer active:scale-[0.97] transition-transform disabled:opacity-45 ${
+                    !torchSupported || flashMode === 'off'
+                      ? `bg-[var(--bg-secondary)] border-[var(--border-strong)] text-[var(--text-primary)] ${
+                          !torchSupported ? 'opacity-75' : ''
+                        }`
+                      : flashMode === 'torch'
+                      ? 'bg-[var(--bg-secondary)] border-2 border-[var(--status-warning)] text-[var(--status-warning)]'
+                      : 'bg-[var(--accent-primary)] border-2 border-[var(--accent-primary)] text-[var(--text-on-accent)]'
+                  }`}
+                >
+                  {!torchSupported || flashMode === 'off' ? (
+                    <ZapOff className="w-4 h-4 shrink-0" />
+                  ) : flashMode === 'torch' ? (
+                    <Zap className="w-4 h-4 shrink-0 fill-current" />
+                  ) : (
+                    <Zap className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {!torchSupported || flashMode === 'off'
+                      ? t('camFlashOff')
+                      : flashMode === 'torch'
+                      ? t('camFlashTorch')
+                      : t('camFlashOnShot')}
+                  </span>
+                </button>
               </div>
             )}
 

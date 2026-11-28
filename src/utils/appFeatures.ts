@@ -19,6 +19,25 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.1',
+    isBeta: true,
+    releaseDate: 'November 29, 2026',
+    title: {
+      en: 'Beta v2.3.1: 3-Mode Smart Camera Flash',
+      ar: 'بيتا v2.3.1: فلاش الكاميرا الذكية بـ 3 أوضاع',
+    },
+    highlights: {
+      en: [
+        '3-Mode Camera Flash Control: Added a sleek floating flash button inside the live camera to switch between Flash Off, Continuous Torch while scanning items or barcodes in low light, and Flash on Capture when taking photos.',
+        'Smart Preference & Automatic Shutoff: Remembers your preferred capture flash setting (while safely resetting Continuous Torch back to Off when reopening), turns off automatically right after snapping or closing, and shows a clear notice if the browser or front camera does not support flash control.',
+      ],
+      ar: [
+        'التحكم في فلاش الكاميرا بـ 3 أوضاع: تمت إضافة زر عائم أنيق داخل شاشة الكاميرا للتبديل بين إيقاف الفلاش، وتشغيل الكشاف باستمرار لقراءة الباركود والمنتجات في الإضاءة الضعيفة، وتشغيل الفلاش لحظياً عند التصوير فقط.',
+        'حفظ التفضيل وإطفاء تلقائي: يحفظ آخر وضع فلاش اخترته (مع البدء بوضع مغلق تلقائياً لو كان على الكشاف المستمر)، ويُطفئ الفلاش فوراً بعد التقاط الصورة أو إغلاق الكاميرا، مع تنبيه واضح لو المتصفح أو الكاميرا الأمامية لا تدعم الفلاش.',
+      ],
+    },
+  },
+  {
     version: '2.3.0',
     isBeta: false,
     releaseDate: 'November 28, 2026',
@@ -1254,12 +1273,14 @@ export const APP_CORE_FEATURES: FeatureItem[] = [
     howToUse: {
       en: [
         'Tap the + button on Home and select Add by Camera.',
+        'Use the floating Flash pill in low light to switch between Flash Off, Continuous Torch, and On Capture.',
         'Point at a QR or barcode and tap Use Code, or tap the shutter button to photograph any item.',
         'Review the prefilled name, category, and price in the transaction window and tap Save.',
         'If the price changed from last time, choose whether to update the saved price or keep it one-time.',
       ],
       ar: [
         'اضغط على زر (+) في الشاشة الرئيسية واختر «إضافة بالكاميرا».',
+        'استخدم زر الفلاش العائم في الإضاءة الضعيفة للتبديل بين مغلق، كشاف مستمر، وعند التصوير.',
         'وجّه الكاميرا نحو باركود أو QR واضغط «استخدام الكود»، أو اضغط زر التصوير لالتقاط صورة أي منتج.',
         'راجع الاسم والتصنيف والسعر الجاهز في شاشة المعاملة ثم اضغط حفظ.',
         'عند اختلاف السعر عن المحفوظ سابقاً، اختر تحديث السعر المحفوظ أو اعتباره سعراً خاصاً لهذه المرة فقط.',
