@@ -2062,6 +2062,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             itemsToSave.length === 1
               ? description.trim() || pItem.name || pItem.code
               : pItem.name || pItem.code,
+          sizeLabel: pItem.sizeLabel,
           price: itemPrice,
           categoryId: selectedCategory?.id,
           categoryHint: pItem.categoryHint || pendingTxDraft?.categoryHint || selectedCategory?.name,
@@ -2072,7 +2073,22 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             pItem.isNewItem ||
             !pItem.savedPrice ||
             priceUpdateMode === 'update',
+          userConfirmed:
+            priceUpdateMode === 'update' ||
+            itemsToSave.length > 1 ||
+            pItem.isNewItem ||
+            !pItem.savedPrice,
           aiVerifiedPrintedPrice: pItem.aiVerifiedPrintedPrice,
+          priceSource:
+            pItem.aiVerifiedPrintedPrice &&
+            pItem.aiSuggestedPrice &&
+            Math.abs(itemPrice - pItem.aiSuggestedPrice) < 0.01
+              ? 'printed_label'
+              : 'user_confirmed',
+          priceSourceLabel: pItem.priceSourceLabel,
+          liveReferencePrice:
+            pItem.liveMarketPrice ??
+            (pItem.priceSource === 'live_search' ? pItem.aiSuggestedPrice : undefined),
         }).catch(() => {});
       }
       if (!isSharedMode && pendingTxDraft?.smsMessageId) {
@@ -2453,6 +2469,61 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                         {pendingTxDraft.productItem.code}
                       </span>
                     </div>
+                    {pendingTxDraft.productItem.sizeLabel && (
+                      <div dir="ltr" className="inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--text-secondary)]">
+                        {pendingTxDraft.productItem.sizeLabel}
+                      </div>
+                    )}
+                    {pendingTxDraft.productItem.priceSource === 'live_search' ? (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-bold text-emerald-300">
+                        <span>🟢</span>
+                        <span>{pendingTxDraft.productItem.priceSourceLabel || t('camSourceLive')}</span>
+                      </div>
+                    ) : pendingTxDraft.productItem.priceSource === 'printed_label' ? (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/15 border border-sky-500/35 text-[11px] font-bold text-sky-300">
+                        <span>🏷️</span>
+                        <span>{t('camSourcePrinted')}</span>
+                      </div>
+                    ) : pendingTxDraft.productItem.priceSource === 'user_confirmed' ? (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-500/15 border border-blue-500/35 text-[11px] font-bold text-blue-300">
+                        <span>🔵</span>
+                        <span>{t('camSourceSaved')}</span>
+                      </div>
+                    ) : pendingTxDraft.productItem.priceSource === 'server_verified' ? (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-teal-500/15 border border-teal-500/35 text-[11px] font-bold text-teal-300">
+                        <span>✓</span>
+                        <span>{pendingTxDraft.productItem.priceSourceLabel || t('camSourceServer')}</span>
+                      </div>
+                    ) : (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-bold text-amber-300">
+                        <span>🟡</span>
+                        <span>{t('camSourceEstimate')}</span>
+                      </div>
+                    )}
+                    {pendingTxDraft.productItem.liveMarketPrice &&
+                      pendingTxDraft.productItem.liveMarketPrice > 0 &&
+                      Math.abs(pendingTxDraft.productItem.liveMarketPrice - numericAmount) >= 0.5 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAmountStr(String(pendingTxDraft.productItem!.liveMarketPrice));
+                            setIsFreshKeypadValue(true);
+                            setPriceUpdateMode('update');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-[11px] font-extrabold text-emerald-200 cursor-pointer active:scale-[0.97]"
+                        >
+                          <span>
+                            {t('camUseLivePriceBtn').replace(
+                              '{price}',
+                              formatCurrency(
+                                pendingTxDraft.productItem.liveMarketPrice,
+                                currencySymbol,
+                                settings.language
+                              )
+                            )}
+                          </span>
+                        </button>
+                      )}
                     {pendingTxDraft.productItem.packagingType === 'pack' && (
                       <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-bold text-amber-300">
                         <span>📦</span>

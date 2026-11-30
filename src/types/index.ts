@@ -152,11 +152,19 @@ export interface Transaction {
   settlementAllocations?: DebtSettlementAllocation[];
 }
 
+export type CatalogPriceSource =
+  | 'user_confirmed'
+  | 'printed_label'
+  | 'live_search'
+  | 'server_verified'
+  | 'ai_estimate';
+
 export interface PendingTxProductMeta {
   catalogId: string;
   code: string;
   isTemporaryCode: boolean;
   name: string;
+  sizeLabel?: string;
   quantity?: number;
   unitPrice?: number;
   packagingType?: 'unit' | 'pack';
@@ -165,8 +173,11 @@ export interface PendingTxProductMeta {
   categoryHint?: string;
   savedPrice?: number;
   serverPrice?: number;
+  liveMarketPrice?: number;
   aiSuggestedPrice?: number;
   aiVerifiedPrintedPrice?: boolean;
+  priceSource?: CatalogPriceSource;
+  priceSourceLabel?: string;
   visualHash?: string;
   thumbnailDataUrl?: string;
   isNewItem?: boolean;

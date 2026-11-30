@@ -19,6 +19,27 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.4',
+    isBeta: true,
+    releaseDate: 'November 30, 2026',
+    title: {
+      en: 'Beta v2.3.4: Live Official Store Prices & Smart Price Protection',
+      ar: 'بيتا v2.3.4: جلب الأسعار الرسمية الحية وحماية أسعار السيرفر',
+    },
+    highlights: {
+      en: [
+        'Live Official Consumer Pricing: Camera scans now check live Egyptian retail store prices (supermarkets, official pharmacies, and authorized dealers) without delivery markups or inflated third-party sellers.',
+        'Clear Price Source & Size Badges: Every scanned item shows where its price came from (Live Official Market, Printed Label, Your Saved Price, or Smart Estimate) along with package size and a one-tap update button when market prices change.',
+        'Personal vs. Community Price Protection: If you buy an item for a higher or lower price at a special venue, your own saved price updates privately while the shared catalog stays accurate for everyone else, plus a quick button in Settings to refresh old unconfirmed estimates.',
+      ],
+      ar: [
+        'الأسعار الرسمية الحية من السوق المصري: عند تصوير أي منتج، يبحث التطبيق عن السعر الرسمي المتداول للمستهلك في السوبرماركت الكبيرة والصيدليات والمتاجر المعتمدة بدون عمولات التوصيل أو مغالاة البائعين.',
+        'توضيح مصدر السعر وحجم العبوة: كل منتج ممسوح بيظهر لك جنبه مصدر السعر (بحث حي رسمي، مطبوع، سعرك المحفوظ، أو تقدير ذكي) مع الحجم وزر سريع لتحديث السعر لو اتغير في السوق.',
+        'حماية أسعارك الشخصية وأسعار الجميع: لو اشتريت حاجة بسعر أغلى أو مختلف من مكان معين، السعر بيتحفظ عندك أنت فقط بدون ما يغيّر السعر الرسمي عند باقي المستخدمين، مع زر في الإعدادات لتحديث التخمينات القديمة بضغطة واحدة.',
+      ],
+    },
+  },
+  {
     version: '2.3.3',
     isBeta: true,
     releaseDate: 'November 30, 2026',

@@ -25,6 +25,7 @@ import {
 } from '../utils/autoUpdateService';
 import { saveItemToIndexedDB } from '../utils/indexedDB';
 import { exportAllDataAsJSON } from '../utils/storage';
+import { clearUnconfirmedCameraPrices } from '../utils/cameraCatalog';
 import { useNavigation } from '../context/NavigationContext';
 import { JoinBetaWarningModal } from './JoinBetaWarningModal';
 import { ExportCustomizeModal } from './ExportCustomizeModal';
@@ -1126,6 +1127,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 </div>
               </div>
               {!isRepairing && <ChevronRight className={`w-3.5 h-3.5 text-zinc-500 shrink-0 ${isArabic ? 'rotate-180' : ''}`} />}
+            </button>
+
+            {/* Clear Unconfirmed Camera Price Guesses */}
+            <button
+              type="button"
+              onClick={() => {
+                const count = clearUnconfirmedCameraPrices();
+                showToast(
+                  count > 0
+                    ? t('clearCameraEstimatesDone').replace('{count}', String(count))
+                    : t('clearCameraEstimatesNone'),
+                  'info',
+                  undefined,
+                  4500
+                );
+              }}
+              className="w-full min-h-[44px] flex items-center justify-between p-3 rounded-xl bg-zinc-950/60 hover:bg-zinc-850 active:scale-98 border border-zinc-800/60 text-sky-300 hover:text-sky-200 text-xs font-semibold transition cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0 text-start">
+                <div className="w-7 h-7 rounded-lg bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-3.5 h-3.5" />
+                </div>
+                <div className="min-w-0">
+                  <span className="block truncate">
+                    {t('clearCameraEstimatesTitle')}
+                  </span>
+                  <span className="block text-[10px] text-zinc-500 mt-0.5 truncate">
+                    {t('clearCameraEstimatesDesc')}
+                  </span>
+                </div>
+              </div>
+              <ChevronRight className={`w-3.5 h-3.5 text-zinc-500 shrink-0 ${isArabic ? 'rotate-180' : ''}`} />
             </button>
           </div>
 

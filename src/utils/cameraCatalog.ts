@@ -2,6 +2,7 @@ import { get, ref, set } from 'firebase/database';
 import { getItemFromIndexedDB, saveItemToIndexedDB } from './indexedDB';
 import { app, auth, ensureFirebaseAuth, rtdb } from './firebase';
 import { extractJsonFromModelText } from './billSplitOcr';
+import type { CatalogPriceSource } from '../types';
 
 export interface ProductPriceVote {
   price: number;
@@ -15,12 +16,19 @@ export interface CatalogProductEntry {
   isTemporaryCode: boolean;
   name: string;
   brand?: string;
+  sizeLabel?: string;
   itemKind?: 'product' | 'ticket' | 'device' | 'bill' | 'other';
   categoryHint?: string;
   categoryId?: string;
-  /** User's effective local price (updated immediately when user picks "Update Data") */
+  /** User's effective local price (updated immediately when user saves or picks "Update Data") */
   localPrice: number;
-  /** Latest globally verified / 3-vote consensus server price */
+  /** True only when confirmed by the user saving the tx, editing price, or verified printed price tag */
+  priceConfirmed?: boolean;
+  priceSource?: CatalogPriceSource;
+  priceSourceLabel?: string;
+  /** Timestamp of latest live store verification */
+  liveVerifiedAt?: number;
+  /** Latest globally verified / AI-guarded official server price */
   serverPrice?: number;
   currency?: string;
   visualHash?: string; // 16-hex 64-bit dHash for fast repeat photo recognition
@@ -463,10 +471,19 @@ export async function lookupProductFromServerAndGlobal(
         isTemporaryCode: Boolean(sv.isTemporaryCode),
         name: sv.name || prev?.name || effectiveCode,
         brand: sv.brand || prev?.brand,
+        sizeLabel: sv.sizeLabel || prev?.sizeLabel,
         itemKind: sv.itemKind || prev?.itemKind || 'product',
         categoryHint: sv.categoryHint || prev?.categoryHint,
         categoryId: prev?.categoryId,
         localPrice: prev?.localPrice && prev.localPrice > 0 ? prev.localPrice : serverPrice || 0,
+        priceConfirmed: prev?.priceConfirmed,
+        priceSource: prev?.priceConfirmed
+          ? prev.priceSource || 'user_confirmed'
+          : serverPrice
+          ? 'server_verified'
+          : prev?.priceSource,
+        priceSourceLabel: prev?.priceConfirmed ? prev.priceSourceLabel : sv.priceSourceLabel || prev?.priceSourceLabel,
+        liveVerifiedAt: prev?.liveVerifiedAt,
         serverPrice: serverPrice ?? prev?.serverPrice,
         visualHash: sv.visualHash || prev?.visualHash,
         thumbnailDataUrl: sv.thumbnailDataUrl || prev?.thumbnailDataUrl,
@@ -542,24 +559,120 @@ export async function lookupProductFromServerAndGlobal(
 }
 
 /**
- * Saves or updates a product locally AND submits to Firebase RTDB.
- * Price consensus rule:
- * - Updates user's local permanent storage immediately when `updateSavedPrice` is true.
- * - On the server: updates global `price` immediately if `isFirstCreation` OR `aiVerifiedPrintedPrice` is true;
- *   otherwise increments `priceRequests[priceKey]` and promotes to global `price` once `count >= 3`
- *   (counting repeated confirmations even from the same user across separate transactions!).
+ * Clears unconfirmed legacy AI/estimate prices from the local catalog so
+ * old inflated or outdated guesses refresh cleanly from live market search,
+ * while preserving user-confirmed purchases and printed prices intact.
+ */
+export function clearUnconfirmedCameraPrices(): number {
+  const bundle = loadProductCatalogSync();
+  let cleared = 0;
+  for (const [code, entry] of Object.entries(bundle.itemsByCode)) {
+    if (!entry) continue;
+    if (!entry.priceConfirmed && (entry.localPrice > 0 || entry.priceSource)) {
+      bundle.itemsByCode[code] = {
+        ...entry,
+        localPrice: 0,
+        priceSource: undefined,
+        priceSourceLabel: undefined,
+        liveVerifiedAt: undefined,
+      };
+      cleared++;
+    }
+  }
+  if (cleared > 0) {
+    saveProductCatalog(bundle);
+  }
+  return cleared;
+}
+
+/**
+ * Pure policy check guarding the shared global server catalog against outliers.
+ * If a user buys an item much higher/lower than the verified official Egyptian
+ * retail price (e.g. airport cafe / parallel seller), their personal localPrice
+ * updates cleanly, while global serverPrice remains protected at official retail.
+ */
+export function evaluateServerPricePromotion(params: {
+  candidatePrice: number;
+  existingServerPrice: number;
+  liveReferencePrice?: number;
+  aiWithinOfficialRange?: boolean;
+  aiVerifiedPrintedPrice?: boolean;
+  priceSource?: CatalogPriceSource;
+  voteCount: number;
+}): { promote: boolean; nextServerPrice: number; reason: string } {
+  const cand = Math.round((Number(params.candidatePrice) || 0) * 100) / 100;
+  const existing = Math.round((Number(params.existingServerPrice) || 0) * 100) / 100;
+  const liveRef =
+    typeof params.liveReferencePrice === 'number' && params.liveReferencePrice > 0
+      ? Math.round(params.liveReferencePrice * 100) / 100
+      : undefined;
+
+  if (cand <= 0) {
+    return { promote: false, nextServerPrice: existing, reason: 'invalid_price' };
+  }
+
+  // Live official retail check takes precedence over unverified user edits
+  if (liveRef) {
+    const absDiff = Math.abs(cand - liveRef);
+    const ratio = cand / liveRef;
+    const withinLiveBand =
+      (liveRef <= 20 && absDiff <= 5) || (ratio >= 0.72 && ratio <= 1.32);
+
+    if (!withinLiveBand) {
+      // Outlier compared to live official price -> keep local only!
+      // If server had no official price yet, initialize server with liveRef itself.
+      if (existing <= 0) {
+        return { promote: true, nextServerPrice: liveRef, reason: 'seeded_from_live_ref' };
+      }
+      return { promote: false, nextServerPrice: existing, reason: 'outlier_kept_local_only' };
+    }
+  }
+
+  // AI official-market guard rejected outlier
+  if (params.aiWithinOfficialRange === false) {
+    return { promote: false, nextServerPrice: existing, reason: 'ai_rejected_outlier_local_only' };
+  }
+
+  // Bare unconfirmed AI estimates should only initialize an empty server record when live-verified or printed
+  if (params.priceSource === 'ai_estimate' && !params.aiVerifiedPrintedPrice && existing > 0) {
+    return { promote: false, nextServerPrice: existing, reason: 'skip_bare_ai_overwrite' };
+  }
+
+  const shouldPromote =
+    existing <= 0 ||
+    Math.abs(existing - cand) < 0.01 ||
+    params.priceSource === 'live_search' ||
+    Boolean(params.aiVerifiedPrintedPrice) ||
+    params.voteCount >= 3;
+
+  return {
+    promote: shouldPromote,
+    nextServerPrice: shouldPromote ? cand : existing,
+    reason: shouldPromote ? 'promoted' : 'queued_vote',
+  };
+}
+
+/**
+ * Saves or updates a product locally AND safely reconciles with the shared Firebase RTDB catalog.
+ * - `localPrice` updates for this user whenever `updateSavedPrice` is true (so personal inflated/discounted purchases save privately).
+ * - Global `serverPrice` only promotes verified official retail prices (checked against live retail search / AI range / votes).
  */
 export async function persistCatalogProductDecision(params: {
   code: string;
   isTemporaryCode: boolean;
   name: string;
   price: number;
+  sizeLabel?: string;
   categoryId?: string;
   categoryHint?: string;
   visualHash?: string;
   thumbnailDataUrl?: string;
   updateSavedPrice: boolean;
+  userConfirmed?: boolean;
   aiVerifiedPrintedPrice?: boolean;
+  priceSource?: CatalogPriceSource;
+  priceSourceLabel?: string;
+  liveReferencePrice?: number;
 }): Promise<CatalogProductEntry> {
   const bundle = loadProductCatalogSync();
   const cleanCode = String(params.code || '').trim() || allocateNextTemporaryCode();
@@ -571,9 +684,14 @@ export async function persistCatalogProductDecision(params: {
     if (tempCandidate && tempCandidate.isTemporaryCode && tempCandidate.code !== cleanCode) {
       const upgraded = await upgradeTemporaryCodeToRealCode(tempCandidate.code, cleanCode, {
         name: params.name,
+        sizeLabel: params.sizeLabel || tempCandidate.sizeLabel,
         categoryId: params.categoryId,
         categoryHint: params.categoryHint,
         localPrice: params.updateSavedPrice ? params.price : tempCandidate.localPrice || params.price,
+        priceConfirmed:
+          Boolean(params.userConfirmed || params.aiVerifiedPrintedPrice) || tempCandidate.priceConfirmed,
+        priceSource: params.priceSource || tempCandidate.priceSource,
+        priceSourceLabel: params.priceSourceLabel || tempCandidate.priceSourceLabel,
         visualHash: params.visualHash || tempCandidate.visualHash,
         thumbnailDataUrl: params.thumbnailDataUrl || tempCandidate.thumbnailDataUrl,
       });
@@ -587,16 +705,28 @@ export async function persistCatalogProductDecision(params: {
       ? params.price
       : existing.localPrice;
 
+  const isConfirmedNow = Boolean(
+    params.userConfirmed ||
+      params.aiVerifiedPrintedPrice ||
+      (params.updateSavedPrice && existing?.priceConfirmed)
+  );
+
   const entry: CatalogProductEntry = {
     id: existing?.id || `prod_${now}`,
     code: cleanCode,
     isTemporaryCode: params.isTemporaryCode,
     name: params.name.trim() || existing?.name || cleanCode,
     brand: existing?.brand,
+    sizeLabel: params.sizeLabel || existing?.sizeLabel,
     itemKind: existing?.itemKind || 'product',
     categoryId: params.categoryId || existing?.categoryId,
     categoryHint: params.categoryHint || existing?.categoryHint,
     localPrice: Math.round(nextLocalPrice * 100) / 100,
+    priceConfirmed: isConfirmedNow || existing?.priceConfirmed,
+    priceSource: params.priceSource || (isConfirmedNow ? 'user_confirmed' : existing?.priceSource),
+    priceSourceLabel: params.priceSourceLabel || existing?.priceSourceLabel,
+    liveVerifiedAt:
+      params.priceSource === 'live_search' ? now : existing?.liveVerifiedAt,
     serverPrice: existing?.serverPrice,
     visualHash: params.visualHash || existing?.visualHash,
     thumbnailDataUrl: params.thumbnailDataUrl || existing?.thumbnailDataUrl,
@@ -613,7 +743,16 @@ export async function persistCatalogProductDecision(params: {
     return entry;
   }
 
-  if (params.updateSavedPrice || !existing) {
+  // Only propose syncing candidate price to global server catalog if price is meaningful
+  // AND either user confirmed it OR it came from verified live_search / printed_label
+  const canProposeToServer =
+    params.price > 0 &&
+    (Boolean(params.userConfirmed) ||
+      Boolean(params.aiVerifiedPrintedPrice) ||
+      params.priceSource === 'live_search' ||
+      !existing);
+
+  if (canProposeToServer) {
     try {
       await ensureFirebaseAuth();
       const codeKey = sanitizeCatalogKey(cleanCode);
@@ -621,29 +760,71 @@ export async function persistCatalogProductDecision(params: {
       const snap = await get(nodeRef);
       const sv = snap.exists() ? snap.val() : null;
       const roundedPrice = Math.round(params.price * 100) / 100;
-      const priceKey = `p_${Math.round(roundedPrice * 100)}`;
+      const existingServerPrice = sv && typeof sv.price === 'number' ? sv.price : 0;
 
-      // Also check server-side if a TMP-* item matches by visualHash/name when saving a real code
-      if (!sv && roundedPrice > 0) {
-        await set(nodeRef, {
-          code: cleanCode,
-          isTemporaryCode: params.isTemporaryCode,
+      // Run AI/live sanity guard whenever a user submits/edits a price differing >15% from existing serverPrice
+      // or when initializing a user-confirmed custom price without liveReferencePrice
+      let liveRef = params.liveReferencePrice;
+      let aiWithinOfficialRange: boolean | undefined = undefined;
+      const differsFromServer =
+        existingServerPrice > 0 &&
+        Math.abs(roundedPrice - existingServerPrice) / existingServerPrice > 0.15;
+
+      if (
+        !liveRef &&
+        params.priceSource !== 'live_search' &&
+        !params.aiVerifiedPrintedPrice &&
+        (differsFromServer || (params.userConfirmed && existingServerPrice <= 0))
+      ) {
+        const guard = await verifyOfficialRangeBeforeServerSync({
           name: entry.name,
-          categoryHint: entry.categoryHint || null,
-          price: roundedPrice,
-          visualHash: entry.visualHash || null,
-          thumbnailDataUrl: entry.thumbnailDataUrl || null,
-          priceRequests: {
-            [priceKey]: { price: roundedPrice, count: 1, lastRequestedAt: now },
-          },
-          updatedAt: now,
+          barcode: params.isTemporaryCode ? undefined : cleanCode,
+          sizeLabel: entry.sizeLabel,
+          categoryHint: entry.categoryHint,
+          candidatePrice: roundedPrice,
+          existingServerPrice,
         });
-        entry.serverPrice = roundedPrice;
+        liveRef = guard.liveOfficialPrice ?? liveRef;
+        aiWithinOfficialRange = guard.isOfficialRetail;
+      }
+
+      if (!sv && roundedPrice > 0) {
+        const decision = evaluateServerPricePromotion({
+          candidatePrice: roundedPrice,
+          existingServerPrice: 0,
+          liveReferencePrice: liveRef,
+          aiWithinOfficialRange,
+          aiVerifiedPrintedPrice: params.aiVerifiedPrintedPrice,
+          priceSource: params.priceSource,
+          voteCount: 1,
+        });
+        if (decision.nextServerPrice > 0) {
+          const officialKey = `p_${Math.round(decision.nextServerPrice * 100)}`;
+          await set(nodeRef, {
+            code: cleanCode,
+            isTemporaryCode: params.isTemporaryCode,
+            name: entry.name,
+            sizeLabel: entry.sizeLabel || null,
+            categoryHint: entry.categoryHint || null,
+            price: decision.nextServerPrice,
+            priceSourceLabel:
+              decision.reason === 'seeded_from_live_ref'
+                ? params.priceSourceLabel || 'Live Retail'
+                : params.priceSourceLabel || null,
+            visualHash: entry.visualHash || null,
+            thumbnailDataUrl: entry.thumbnailDataUrl || null,
+            priceRequests: {
+              [officialKey]: { price: decision.nextServerPrice, count: 1, lastRequestedAt: now },
+            },
+            updatedAt: now,
+          });
+          entry.serverPrice = decision.nextServerPrice;
+        }
         entry.pendingServerSync = false;
         bundle.itemsByCode[cleanCode] = entry;
         saveProductCatalog(bundle);
       } else if (sv && roundedPrice > 0) {
-        const existingServerPrice = typeof sv.price === 'number' ? sv.price : 0;
+        const priceKey = `p_${Math.round(roundedPrice * 100)}`;
         const priceRequests: Record<string, ProductPriceVote> = { ...(sv.priceRequests || {}) };
         const prevVote = priceRequests[priceKey] || { price: roundedPrice, count: 0, lastRequestedAt: 0 };
         const nextCount = (prevVote.count || 0) + 1;
@@ -653,30 +834,36 @@ export async function persistCatalogProductDecision(params: {
           lastRequestedAt: now,
         };
 
-        // Promote server price immediately if AI verified printed price, no prior server price, or >= 3 matching requests!
-        const shouldPromoteGlobalPrice =
-          existingServerPrice <= 0 ||
-          Math.abs(existingServerPrice - roundedPrice) < 0.01 ||
-          Boolean(params.aiVerifiedPrintedPrice) ||
-          nextCount >= 3;
+        const decision = evaluateServerPricePromotion({
+          candidatePrice: roundedPrice,
+          existingServerPrice,
+          liveReferencePrice: liveRef,
+          aiWithinOfficialRange,
+          aiVerifiedPrintedPrice: params.aiVerifiedPrintedPrice,
+          priceSource: params.priceSource,
+          voteCount: nextCount,
+        });
 
-        const nextServerPrice = shouldPromoteGlobalPrice ? roundedPrice : existingServerPrice;
         await set(nodeRef, {
           ...sv,
           code: cleanCode,
           isTemporaryCode: params.isTemporaryCode,
           name: entry.name || sv.name,
+          sizeLabel: entry.sizeLabel || sv.sizeLabel || null,
           categoryHint: entry.categoryHint || sv.categoryHint || null,
           visualHash: entry.visualHash || sv.visualHash || null,
           thumbnailDataUrl: entry.thumbnailDataUrl || sv.thumbnailDataUrl || null,
-          price: nextServerPrice,
-          priceRequests: shouldPromoteGlobalPrice
-            ? { [priceKey]: { price: roundedPrice, count: nextCount, lastRequestedAt: now } }
+          price: decision.nextServerPrice,
+          priceSourceLabel: decision.promote
+            ? params.priceSourceLabel || sv.priceSourceLabel || null
+            : sv.priceSourceLabel || null,
+          priceRequests: decision.promote
+            ? { [priceKey]: { price: decision.nextServerPrice, count: nextCount, lastRequestedAt: now } }
             : priceRequests,
           updatedAt: now,
         });
 
-        entry.serverPrice = nextServerPrice;
+        entry.serverPrice = decision.nextServerPrice;
         entry.pendingServerSync = false;
         bundle.itemsByCode[cleanCode] = entry;
         saveProductCatalog(bundle);
@@ -687,7 +874,23 @@ export async function persistCatalogProductDecision(params: {
   return entry;
 }
 
-async function fetchGeminiKeyInMemory(): Promise<{ apiKey?: string; model?: string }> {
+interface CameraAiRuntimeConfig {
+  apiKey?: string;
+  model?: string;
+  priceSearchUrl?: string;
+}
+
+let cachedCameraConfig: { value: CameraAiRuntimeConfig; fetchedAt: number } | null = null;
+
+async function fetchCameraAiConfigInMemory(): Promise<CameraAiRuntimeConfig> {
+  if (cachedCameraConfig && Date.now() - cachedCameraConfig.fetchedAt < 60_000) {
+    return cachedCameraConfig.value;
+  }
+  const envUrl = ((import.meta as any).env?.VITE_PRICE_SEARCH_URL as string | undefined)?.trim();
+  let localOverrideUrl: string | undefined;
+  try {
+    localOverrideUrl = localStorage.getItem('mm_price_search_url')?.trim() || undefined;
+  } catch {}
   try {
     if (typeof auth.authStateReady === 'function') {
       await auth.authStateReady();
@@ -704,10 +907,20 @@ async function fetchGeminiKeyInMemory(): Promise<{ apiKey?: string; model?: stri
         (typeof val?.ocr_model === 'string' && val.ocr_model.trim()) ||
         (typeof val?.gemini?.ocrModel === 'string' && val.gemini.ocrModel.trim()) ||
         undefined;
-      return { apiKey, model };
+      const priceSearchUrl =
+        localOverrideUrl ||
+        (typeof val?.price_search_url === 'string' && val.price_search_url.trim()) ||
+        (typeof val?.gemini?.priceSearchUrl === 'string' && val.gemini.priceSearchUrl.trim()) ||
+        envUrl ||
+        undefined;
+      const out = { apiKey, model, priceSearchUrl };
+      cachedCameraConfig = { value: out, fetchedAt: Date.now() };
+      return out;
     }
   } catch {}
-  return {};
+  const fallback = { priceSearchUrl: localOverrideUrl || envUrl };
+  cachedCameraConfig = { value: fallback, fetchedAt: Date.now() };
+  return fallback;
 }
 
 let groundingRejectedForKey = false;
@@ -718,7 +931,7 @@ export async function callGeminiJsonPrompt(
   mimeType: string = 'image/jpeg',
   options?: { useGrounding?: boolean }
 ): Promise<any> {
-  const cfg = await fetchGeminiKeyInMemory();
+  const cfg = await fetchCameraAiConfigInMemory();
   const envKey = ((import.meta as any).env?.VITE_GEMINI_API_KEY as string | undefined)?.trim();
   const apiKey = cfg.apiKey || envKey;
   const models = Array.from(
@@ -825,12 +1038,30 @@ export async function callGeminiJsonPrompt(
   throw lastErr || new Error('AI request failed');
 }
 
+export interface LivePriceSnippet {
+  domain: string;
+  tier: string;
+  title: string;
+  snippet: string;
+  prices: number[];
+}
+
+export interface LiveSearchQueryItem {
+  query: string;
+  barcode?: string;
+  categoryHint?: string;
+  itemKind?: string;
+}
+
 export interface AiRecognizedObjectResult {
   name: string;
   brand?: string;
+  sizeLabel?: string;
   itemKind: 'product' | 'ticket' | 'device' | 'bill' | 'other';
   estimatedPrice: number;
   printedPriceVisible: boolean;
+  priceSource: CatalogPriceSource;
+  priceSourceLabel?: string;
   packagingType?: 'unit' | 'pack';
   packCount?: number;
   authenticityStatus?: 'original' | 'suspected_fake' | 'has_counterfeits' | null;
@@ -843,9 +1074,13 @@ export interface AiRecognizedObjectResult {
 export interface AiRecognizedMultiItem {
   name: string;
   brand?: string;
+  sizeLabel?: string;
+  searchQuery?: string;
   quantity: number;
   unitPrice: number;
   printedPriceVisible: boolean;
+  priceSource: CatalogPriceSource;
+  priceSourceLabel?: string;
   packagingType?: 'unit' | 'pack';
   packCount?: number;
   authenticityStatus?: 'original' | 'suspected_fake' | 'has_counterfeits' | null;
@@ -867,6 +1102,192 @@ const VALID_AUTH_STATUSES = new Set(['original', 'suspected_fake', 'has_counterf
 function sanitizePositivePrice(raw: unknown): number {
   const num = Number(String(raw ?? 0).replace(/[^0-9.]/g, ''));
   return Number.isFinite(num) && num >= 0 ? Math.round(num * 100) / 100 : 0;
+}
+
+export function resolvePromptCurrencyLabel(currencySymbol: string): string {
+  const clean = String(currencySymbol || '').trim();
+  if (!clean || clean === '£' || clean === 'ج.م' || clean.toUpperCase() === 'EGP') {
+    return 'EGP (Egyptian Pound / جنيه مصري — Egypt official retail shelf prices ONLY, NOT GBP or USD)';
+  }
+  return clean;
+}
+
+async function fetchDirectOpenPrices(barcode: string): Promise<LivePriceSnippet[]> {
+  if (!/^\d{8,14}$/.test(barcode)) return [];
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3200);
+    const res = await fetch(
+      `https://prices.openfoodfacts.org/api/v1/prices?product_code=${encodeURIComponent(barcode)}&currency=EGP&page_size=4`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const items = Array.isArray(data?.items) ? data.items : [];
+    return items
+      .filter((it: any) => typeof it?.price === 'number' && it.price > 0)
+      .map((it: any) => ({
+        domain: 'prices.openfoodfacts.org',
+        tier: 'open_prices',
+        title: `OpenPrices (${barcode})`,
+        snippet: `${it.price} ${it.currency || 'EGP'} (${it.date || ''})`,
+        prices: [Number(it.price)],
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchLiveRetailSnippetsBatch(
+  queries: LiveSearchQueryItem[]
+): Promise<LivePriceSnippet[][]> {
+  if (queries.length === 0) return [];
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return queries.map(() => []);
+
+  const cfg = await fetchCameraAiConfigInMemory();
+  const relayUrl = cfg.priceSearchUrl;
+
+  const openPricesPromise = Promise.all(
+    queries.map((q) => (q.barcode ? fetchDirectOpenPrices(q.barcode) : Promise.resolve([])))
+  );
+
+  const relayPromise: Promise<LivePriceSnippet[][]> = relayUrl
+    ? (async () => {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8500);
+          // text/plain avoids CORS OPTIONS preflight failures on Google Apps Script Web Apps
+          const res = await fetch(relayUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ items: queries.slice(0, 6) }),
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+          if (!res.ok) return queries.map(() => []);
+          const data = await res.json();
+          const rows = Array.isArray(data?.results) ? data.results : [];
+          return queries.map((_, i) =>
+            Array.isArray(rows[i]?.snippets) ? (rows[i].snippets as LivePriceSnippet[]) : []
+          );
+        } catch {
+          return queries.map(() => []);
+        }
+      })()
+    : Promise.resolve(queries.map(() => []));
+
+  const [openLists, relayLists] = await Promise.all([openPricesPromise, relayPromise]);
+  return queries.map((_, idx) => [...(openLists[idx] || []), ...(relayLists[idx] || [])]);
+}
+
+async function verifyOfficialRangeBeforeServerSync(params: {
+  name: string;
+  barcode?: string;
+  sizeLabel?: string;
+  categoryHint?: string;
+  candidatePrice: number;
+  existingServerPrice?: number;
+}): Promise<{ isOfficialRetail: boolean; liveOfficialPrice?: number }> {
+  try {
+    const queryStr = [params.name, params.sizeLabel].filter(Boolean).join(' ').trim();
+    const snippetLists = await fetchLiveRetailSnippetsBatch([
+      {
+        query: queryStr,
+        barcode: params.barcode,
+        categoryHint: params.categoryHint,
+      },
+    ]);
+    const snippets = snippetLists[0] || [];
+    const snippetText = snippets
+      .slice(0, 6)
+      .map((s) => `[${s.tier}] ${s.domain}: ${s.title} | ${s.snippet} (prices: ${s.prices.join(', ')})`)
+      .join('\n');
+
+    const prompt = `You validate whether a user's submitted purchase price matches the OFFICIAL public consumer retail price in Egypt (Carrefour/Kazyon/Bim/HyperOne/official pharmacy/authorized dealer — NOT inflated airport/cafe/hotel/reseller markups and NOT wholesale).
+Product: "${params.name}"${params.sizeLabel ? ` (${params.sizeLabel})` : ''}${params.barcode ? ` [Barcode: ${params.barcode}]` : ''}
+Submitted candidate price: ${params.candidatePrice} EGP
+Previous global server price: ${params.existingServerPrice || 'none'} EGP
+${snippetText ? `Live store snippets:\n${snippetText}` : 'No live snippets available; use standard Egyptian market knowledge.'}
+Return ONLY valid JSON:
+{
+  "liveOfficialPrice": 0,
+  "isCandidateOfficialRetail": true
+}
+Rules:
+- Set "liveOfficialPrice" to the true official retail price in EGP (if known or clearly visible in snippets, else 0).
+- Set "isCandidateOfficialRetail": false if ${params.candidatePrice} is noticeably above/below normal official retail (e.g. >32% higher like a tourist/cafe markup, or <70% like a dump/wrong size), else true.`;
+
+    const res = await callGeminiJsonPrompt(prompt);
+    const liveOfficial = sanitizePositivePrice(res?.liveOfficialPrice);
+    const isOk = res?.isCandidateOfficialRetail !== false;
+    return {
+      isOfficialRetail: isOk,
+      liveOfficialPrice: liveOfficial > 0 ? liveOfficial : undefined,
+    };
+  } catch {
+    return { isOfficialRetail: true };
+  }
+}
+
+export async function lookupLiveRetailPriceForKnownItem(params: {
+  name: string;
+  barcode?: string;
+  sizeLabel?: string;
+  categoryHint?: string;
+  language: 'ar' | 'en';
+  currencySymbol: string;
+}): Promise<{
+  price: number;
+  priceSource: CatalogPriceSource;
+  priceSourceLabel?: string;
+} | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  const cleanName = String(params.name || '').trim();
+  if (!cleanName && !params.barcode) return null;
+
+  const snippetLists = await fetchLiveRetailSnippetsBatch([
+    {
+      query: [cleanName, params.sizeLabel].filter(Boolean).join(' '),
+      barcode: params.barcode,
+      categoryHint: params.categoryHint,
+    },
+  ]);
+  const snippets = snippetLists[0] || [];
+  if (snippets.length === 0) return null;
+
+  const currencyLabel = resolvePromptCurrencyLabel(params.currencySymbol);
+  const snippetText = snippets
+    .slice(0, 8)
+    .map((s) => `[${s.tier}] ${s.domain}: ${s.title} | ${s.snippet} | extracted: [${s.prices.join(', ')}]`)
+    .join('\n');
+
+  try {
+    const prompt = `Pick today's OFFICIAL & COMMON direct consumer retail price in ${currencyLabel} for this exact item using the live Egyptian store search results below.
+Product: "${cleanName}"${params.sizeLabel ? ` | Size: "${params.sizeLabel}"` : ''}${params.barcode ? ` | Barcode: ${params.barcode}` : ''}
+Live search results:
+${snippetText}
+Rules:
+- Prefer official supermarkets (Carrefour, Kazyon, Bim, HyperOne, Spinneys), official pharmacy prices (dwaprices, Chefaa, El Ezaby), or authorized stores.
+- Ignore inflated third-party marketplace/delivery markups and ignore wholesale cartons unless the product name explicitly specifies a box/pack.
+- Ensure the price matches the exact size/weight shown in Product.
+Return ONLY valid JSON:
+{
+  "verifiedPrice": 0,
+  "sourceLabel": "${params.language === 'ar' ? 'مثال: كارفور مصر' : 'e.g. Carrefour Egypt'}"
+}`;
+    const res = await callGeminiJsonPrompt(prompt);
+    const verified = sanitizePositivePrice(res?.verifiedPrice);
+    if (verified <= 0) return null;
+    const label = typeof res?.sourceLabel === 'string' && res.sourceLabel.trim() ? res.sourceLabel.trim() : undefined;
+    return {
+      price: verified,
+      priceSource: 'live_search',
+      priceSourceLabel: label,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function formatMultiItemsDescription(
@@ -904,35 +1325,36 @@ export async function analyzePhotoItemsWithAi(params: {
   currencySymbol: string;
 }): Promise<AiRecognizedMultiResult> {
   const fallbackName = params.language === 'ar' ? 'عنصر ممسوح بالكاميرا' : 'Scanned Item';
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const currencyLabel = resolvePromptCurrencyLabel(params.currencySymbol);
   const authLangNote =
     params.language === 'ar'
       ? 'Short natural Arabic (e.g. "أصلي — قد توجد نسخ مقلدة ~X ج" or "أصلي")'
       : 'Short English (e.g. "Original — counterfeits exist ~X")';
 
-  const prompt = `You are a universal smart item, ticket, receipt tag, and retail pricer for a personal finance app (Egypt & Global market, currency: ${params.currencySymbol}, Today's date: ${todayIso}).
-Identify ALL distinct items shown in this photo — whether it is ONE product/ticket/device OR MULTIPLE separate groceries, snacks, beverages, dishes, boxes, perfumes, gadgets, medicines, or tickets placed together!
-${params.knownBarcode ? `A barcode/QR code "${params.knownBarcode}" was also scanned on the main item.` : ''}
-Language for "name": ${params.language === 'ar' ? 'Clear natural Arabic (keep well-known brands clear, e.g. "تذكرة أتوبيس نقل عام" or "حليب جهينة 1 لتر")' : 'Clear concise English'}.
-CRITICAL PRICING, GROUPING & AUTHENTICITY RULES:
-1. REPEATED IDENTICAL ITEMS MUST BE COMBINED: If 2 or more IDENTICAL units appear together in the photo (e.g., 3 identical Pepsi cans or 2 identical chocolate bars), DO NOT emit duplicate array entries — return ONE entry with "quantity": <count> and "unitPrice" for a SINGLE item!
-2. CURRENT EGYPTIAN RETAIL PRICE (قطاعي): For "unitPrice", ALWAYS return today's (${todayIso}) realistic EGYPTIAN CONSUMER RETAIL price (سعر البيع للمستهلك في السوبرماركت/الصيدلية/المتجر الآن)، NOT wholesale/jumla prices and NEVER outdated prices from years ago!
-3. FULL PACK vs SINGLE UNIT:
-   - If the photo shows a FULL CLOSED BOX / CARTON / MULTI-PACK sold together as one box (e.g. علبة حلويات، باكتة عصير، كرتونة مياه), set "packagingType": "pack", set "packCount": <units inside if known>, and set "unitPrice" to the REAL retail price of that FULL BOX as sold (do NOT return the price of 1 single piece inside it, and do NOT naively multiply piece price × count if sealed boxes have box pricing).
-   - Otherwise set "packagingType": "unit".
-4. PRINTED PRICE: If a price or fare is printed/written directly on an item/ticket/tag, extract that EXACT price into "unitPrice" and set "printedPriceVisible": true; otherwise estimate accurately as above and set "printedPriceVisible": false.
-5. AUTHENTICITY NOTE (STRICTLY CONDITIONAL): ONLY for categories commonly counterfeited (designer perfumes, branded electronics/earbuds/chargers, luxury watches/shoes, branded cosmetics): check visual cues & market status and set "authenticityStatus" ("original" | "has_counterfeits" | "suspected_fake") and "authenticityNote" in ${authLangNote}. For everyday food, snacks, drinks, medicines, groceries, tickets, or local household items, ALWAYS set "authenticityStatus": null and "authenticityNote": null (no extra note!).
-6. If a barcode number or QR text is clearly legible on an item, put it in "detectedCode".
-7. Choose "categoryHint" from: "Food & Dining", "Transportation", "Shopping", "Bills & Utilities", "Health & Medical", "Entertainment", "Education", "Electronics".
+  const stage1Prompt = `You are a visual product identifier & Egyptian retail pricer for a personal finance app.
+Target Currency: ${currencyLabel}.
+Identify ALL distinct items shown in this photo — whether ONE item or MULTIPLE groceries, snacks, drinks, dishes, boxes, perfumes, medicines, electronics, or tickets!
+${params.knownBarcode ? `Barcode/QR scanned: "${params.knownBarcode}".` : ''}
+Language for "name": ${params.language === 'ar' ? 'Clear concise Arabic including weight/volume if visible (e.g. "حليب جهينة 1 لتر" or "شيبسي طماطم 70 جم")' : 'Clear concise English with size if visible'}.
+STRICT IDENTIFICATION & PRICING RULES:
+1. COMBINE IDENTICAL REPEATED ITEMS: If 2+ identical units appear together, emit ONE entry with "quantity": <count> and "unitPrice" for ONE single unit.
+2. SIZE & SEARCH QUERY: Put visible weight/volume/ml in "sizeLabel" (e.g. "330ml", "1L", "100ml", "70g"). Put a clean product search string (brand + product + size, NO generic words) in "searchQuery" for live store lookup.
+3. STANDARD OFFICIAL CONSUMER RETAIL PRICE: For "unitPrice", return the normal, official public shelf price in Egypt (سعر البيع الرسمي المعتاد للمواطن في السوبرماركت الكبيرة مثل كارفور/كازيون/بيم، أو تسعيرة الدواء الرسمية بالصيدلية، أو التوكيل الرسمي للبراند). Do NOT inflate prices for delivery apps or third-party resellers, and do NOT give wholesale carton prices for single items.
+4. FULL PACK vs SINGLE UNIT: ONLY set "packagingType": "pack" if it is a bulk multi-item box/carton/bundle containing multiple retail pieces sold together as one carton (e.g. باكتة 6 علب، كرتونة مياه، علبة حلويات مشكلة). Single normal consumer items packaged in a single small box (like toothpaste tube box, medicine box, perfume box, single juice pack) are "unit".
+5. PRINTED PRICE TAG ONLY: Set "printedPriceVisible": true ONLY when an actual retail currency price (e.g. "15 ج.م", "EGP 45", "سعر 20 جنيه") or ticket fare is clearly printed in the image; NEVER treat weights, barcodes, dates, or ml volumes as printedPriceVisible.
+6. AUTHENTICITY NOTE (CONDITIONAL): ONLY for commonly counterfeited categories (designer perfumes, branded electronics/earbuds/chargers, luxury watches/shoes, luxury cosmetics), set "authenticityStatus" ("original" | "has_counterfeits" | "suspected_fake") and "authenticityNote" in ${authLangNote}. For food, snacks, drinks, medicines, groceries, tickets, ALWAYS set null.
+7. "categoryHint" from: "Food & Dining", "Transportation", "Shopping", "Bills & Utilities", "Health & Medical", "Entertainment", "Education", "Electronics".
 Return ONLY valid JSON:
 {
   "items": [
     {
       "name": "Item name",
       "brand": "Optional brand",
+      "sizeLabel": "e.g. 330ml",
+      "searchQuery": "Brand Product Size",
       "quantity": 1,
-      "unitPrice": 25,
-      "printedPriceVisible": true,
+      "unitPrice": 15,
+      "printedPriceVisible": false,
       "packagingType": "unit",
       "packCount": null,
       "authenticityStatus": null,
@@ -946,7 +1368,7 @@ Return ONLY valid JSON:
   "primaryCategoryHint": "Shopping"
 }`;
 
-  const raw = await callGeminiJsonPrompt(prompt, params.base64, params.mimeType, {
+  const raw = await callGeminiJsonPrompt(stage1Prompt, params.base64, params.mimeType, {
     useGrounding: true,
   });
   const rawItems: any[] = Array.isArray(raw?.items)
@@ -965,6 +1387,7 @@ Return ONLY valid JSON:
     const qtyRaw = Number(entry?.quantity ?? 1);
     const quantity = Number.isFinite(qtyRaw) && qtyRaw >= 1 ? Math.min(99, Math.round(qtyRaw)) : 1;
     const unitPrice = sanitizePositivePrice(entry?.unitPrice ?? entry?.estimatedPrice ?? 0);
+    const printedPriceVisible = Boolean(entry?.printedPriceVisible);
     const kind = VALID_ITEM_KINDS.has(entry?.itemKind) ? entry.itemKind : 'product';
     const rawCode = typeof entry?.detectedCode === 'string' && entry.detectedCode.trim() ? entry.detectedCode.trim() : undefined;
     const rawPackCount = Number(entry?.packCount);
@@ -980,12 +1403,29 @@ Return ONLY valid JSON:
       typeof entry?.authenticityNote === 'string' && entry.authenticityNote.trim()
         ? entry.authenticityNote.trim()
         : undefined;
+    const sizeLabel =
+      typeof entry?.sizeLabel === 'string' && entry.sizeLabel.trim()
+        ? entry.sizeLabel.trim()
+        : undefined;
+    const searchQuery =
+      typeof entry?.searchQuery === 'string' && entry.searchQuery.trim()
+        ? entry.searchQuery.trim()
+        : undefined;
     return {
       name: String(entry?.name || fallbackName).trim(),
       brand: typeof entry?.brand === 'string' && entry.brand.trim() ? entry.brand.trim() : undefined,
+      sizeLabel,
+      searchQuery,
       quantity,
       unitPrice,
-      printedPriceVisible: Boolean(entry?.printedPriceVisible),
+      printedPriceVisible,
+      priceSource: printedPriceVisible && unitPrice > 0 ? 'printed_label' : 'ai_estimate',
+      priceSourceLabel:
+        printedPriceVisible && unitPrice > 0
+          ? params.language === 'ar'
+            ? 'مطبوع على المنتج'
+            : 'Printed Label'
+          : undefined,
       packagingType,
       packCount,
       authenticityStatus: rawAuthStatus,
@@ -1015,6 +1455,8 @@ Return ONLY valid JSON:
       existing.quantity = Math.min(99, existing.quantity + item.quantity);
       if (existing.unitPrice <= 0 && item.unitPrice > 0) {
         existing.unitPrice = item.unitPrice;
+        existing.priceSource = item.priceSource;
+        existing.priceSourceLabel = item.priceSourceLabel;
       }
       if (!existing.authenticityNote && item.authenticityNote) {
         existing.authenticityNote = item.authenticityNote;
@@ -1025,12 +1467,91 @@ Return ONLY valid JSON:
     }
   }
 
+  // Stage 2: Free Live Store Search + Consensus Pricing (for items without printed price labels)
+  const needsLiveIndices = normalizedItems
+    .map((it, idx) => (!it.printedPriceVisible || it.unitPrice <= 0 ? idx : -1))
+    .filter((idx) => idx >= 0);
+
+  if (needsLiveIndices.length > 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
+    try {
+      const queries: LiveSearchQueryItem[] = needsLiveIndices.map((idx) => {
+        const it = normalizedItems[idx];
+        return {
+          query: it.searchQuery || [it.brand, it.name, it.sizeLabel].filter(Boolean).join(' '),
+          barcode: it.detectedCode,
+          categoryHint: it.categoryHint,
+          itemKind: it.itemKind,
+        };
+      });
+      const snippetLists = await fetchLiveRetailSnippetsBatch(queries);
+      const itemsWithSnippets = needsLiveIndices
+        .map((origIdx, qIdx) => ({ origIdx, item: normalizedItems[origIdx], snippets: snippetLists[qIdx] || [] }))
+        .filter((x) => x.snippets.length > 0);
+
+      if (itemsWithSnippets.length > 0) {
+        const dossier = itemsWithSnippets
+          .map(({ origIdx, item, snippets }) => {
+            const lines = snippets
+              .slice(0, 7)
+              .map((s) => `  - [${s.tier}] ${s.domain}: ${s.title} | ${s.snippet} | nums: [${s.prices.join(', ')}]`)
+              .join('\n');
+            return `ITEM #${origIdx}: name="${item.name}" | brand="${item.brand || ''}" | size="${item.sizeLabel || ''}" | packaging=${item.packagingType}${item.packCount ? ` (x${item.packCount})` : ''} | initialEstimate=${item.unitPrice}\n${lines}`;
+          })
+          .join('\n\n');
+
+        const stage2Prompt = `You are reconciling Egyptian retail prices using LIVE store search snippets (${currencyLabel}).
+For each ITEM below, determine the OFFICIAL & COMMON direct consumer retail price in Egypt (كارفور، كازيون، بيم، هايبروان، سبينيز، تسعيرة الدواء الرسمية بالصيدلية، التوكيل الرسمي للبراندات).
+CRITICAL SELECTION RULES:
+- Ignore inflated marketplace reseller markups or delivery app surcharges when official store/hypermarket/pharmacy prices exist in snippets.
+- Match the EXACT product size/volume and single unit vs pack! Never take a carton price for a single unit, nor a 1-piece price for a full sealed pack.
+- For designer perfumes / electronics with counterfeits: NEVER pick cheap clone/tester prices when identifying an original item.
+- If snippets for an item are ambiguous or don't clearly price that exact item, set "verifiedPrice": 0 (keep fallback estimate).
+
+${dossier}
+
+Return ONLY valid JSON:
+{
+  "refined": [
+    {
+      "index": 0,
+      "verifiedPrice": 45,
+      "sourceLabel": "${params.language === 'ar' ? 'كارفور مصر' : 'Carrefour Egypt'}",
+      "sizeLabel": "1L"
+    }
+  ]
+}`;
+        const stage2Raw = await callGeminiJsonPrompt(stage2Prompt);
+        const refinedList = Array.isArray(stage2Raw?.refined) ? stage2Raw.refined : [];
+        for (const r of refinedList) {
+          const idx = Number(r?.index);
+          const vPrice = sanitizePositivePrice(r?.verifiedPrice);
+          if (Number.isInteger(idx) && idx >= 0 && idx < normalizedItems.length && vPrice > 0) {
+            normalizedItems[idx].unitPrice = vPrice;
+            normalizedItems[idx].priceSource = 'live_search';
+            normalizedItems[idx].priceSourceLabel =
+              typeof r?.sourceLabel === 'string' && r.sourceLabel.trim()
+                ? r.sourceLabel.trim()
+                : params.language === 'ar'
+                ? 'بحث السوق الحي'
+                : 'Live Market';
+            if (typeof r?.sizeLabel === 'string' && r.sizeLabel.trim() && !normalizedItems[idx].sizeLabel) {
+              normalizedItems[idx].sizeLabel = r.sizeLabel.trim();
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: gracefully keep Stage 1 estimates
+    }
+  }
+
   if (normalizedItems.length === 0) {
     normalizedItems.push({
       name: fallbackName,
       quantity: 1,
       unitPrice: 0,
       printedPriceVisible: false,
+      priceSource: 'ai_estimate',
       packagingType: 'unit',
       itemKind: 'product',
       categoryHint: String(raw?.primaryCategoryHint || 'Shopping').trim(),
@@ -1059,9 +1580,12 @@ export async function analyzeItemPhotoWithAi(params: {
   return {
     name: first.name,
     brand: first.brand,
+    sizeLabel: first.sizeLabel,
     itemKind: first.itemKind,
     estimatedPrice: first.unitPrice,
     printedPriceVisible: first.printedPriceVisible,
+    priceSource: first.priceSource,
+    priceSourceLabel: first.priceSourceLabel,
     packagingType: first.packagingType,
     packCount: first.packCount,
     authenticityStatus: first.authenticityStatus,

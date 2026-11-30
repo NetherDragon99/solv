@@ -34,9 +34,14 @@ import {
 import { computeTaxFee, migrateLegacySeparateTransferFees } from '../src/utils/transferFee';
 import {
   allocateNextTemporaryCode,
+  clearUnconfirmedCameraPrices,
   computeVisualHashDistance,
+  evaluateServerPricePromotion,
   findLocalProductByCode,
   formatMultiItemsDescription,
+  loadProductCatalogSync,
+  resolvePromptCurrencyLabel,
+  saveProductCatalog,
   sumRecognizedItems,
 } from '../src/utils/cameraCatalog';
 import {
@@ -959,6 +964,75 @@ test('21. Debts engine tracks multi-person debts, applies settlements strictly b
   assert.equal(summary.owedToMe, 250);
   assert.equal(summary.owedByMe, 100);
   assert.equal(summary.netBalance, 150);
+});
+
+// 22. Official Store Price Protection, Currency Normalization & Unconfirmed Cache Clear
+test('22. Camera pricing fixes EGP symbol ambiguity, keeps outlier user prices local-only, and preserves confirmed prices on cache clear', () => {
+  // '£' must explicitly resolve to EGP rather than British Pound GBP
+  assert.ok(resolvePromptCurrencyLabel('£').includes('EGP'));
+  assert.ok(resolvePromptCurrencyLabel('ج.م').includes('EGP'));
+  assert.equal(resolvePromptCurrencyLabel('SAR'), 'SAR');
+
+  // Outlier protection: user paid 60 EGP at an airport when live official price is 10 EGP -> reject server promotion
+  const outlierDecision = evaluateServerPricePromotion({
+    candidatePrice: 60,
+    existingServerPrice: 10,
+    liveReferencePrice: 10,
+    voteCount: 5,
+  });
+  assert.equal(outlierDecision.promote, false);
+  assert.equal(outlierDecision.nextServerPrice, 10);
+
+  // Within official retail band -> allowed to promote with consensus or live verification
+  const normalDecision = evaluateServerPricePromotion({
+    candidatePrice: 12,
+    existingServerPrice: 10,
+    liveReferencePrice: 12,
+    priceSource: 'live_search',
+    voteCount: 1,
+  });
+  assert.equal(normalDecision.promote, true);
+  assert.equal(normalDecision.nextServerPrice, 12);
+
+  // If server had no official price yet and candidate is an outlier compared to liveRef -> seed server with liveRef
+  const seedFromLive = evaluateServerPricePromotion({
+    candidatePrice: 80,
+    existingServerPrice: 0,
+    liveReferencePrice: 15,
+    voteCount: 1,
+  });
+  assert.equal(seedFromLive.nextServerPrice, 15);
+
+  // clearUnconfirmedCameraPrices wipes only unconfirmed guesses while keeping confirmed user purchases
+  const bundle = loadProductCatalogSync();
+  bundle.itemsByCode['TEST-UNCONFIRMED'] = {
+    id: 'u1',
+    code: 'TEST-UNCONFIRMED',
+    isTemporaryCode: false,
+    name: 'Old Wrong Guess',
+    localPrice: 99,
+    priceConfirmed: false,
+    usageCount: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  bundle.itemsByCode['TEST-CONFIRMED'] = {
+    id: 'c1',
+    code: 'TEST-CONFIRMED',
+    isTemporaryCode: false,
+    name: 'User Verified Item',
+    localPrice: 45,
+    priceConfirmed: true,
+    usageCount: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  saveProductCatalog(bundle);
+  const clearedCount = clearUnconfirmedCameraPrices();
+  assert.ok(clearedCount >= 1);
+  const after = loadProductCatalogSync();
+  assert.equal(after.itemsByCode['TEST-UNCONFIRMED'].localPrice, 0);
+  assert.equal(after.itemsByCode['TEST-CONFIRMED'].localPrice, 45);
 });
 
 console.log(`\n[solv] ALL ${passed} BILL SPLIT VERIFICATION SUITES PASSED ✓\n`);
