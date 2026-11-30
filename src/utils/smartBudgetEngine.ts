@@ -130,7 +130,8 @@ export function isSavingsTransaction(
 export function getTransactionBudgetPool(
   tx: Transaction,
   fixedCategoryIds?: string[],
-  categories?: any[]
+  categories?: any[],
+  categoryPoolMap?: Record<string, ExpenseBudgetPool>
 ): 'savings' | 'fixed' | 'outings' | 'daily' | 'oneoff' | null {
   if (!tx) return null;
   if (tx.isAdjustment || tx.isUneditable) return null;
@@ -160,7 +161,15 @@ export function getTransactionBudgetPool(
     return 'savings';
   }
 
-  // 3. Recurring generated or in fixedCategoryIds
+  // 3. Linked Category -> Pool mapping (from Category Expected Spend Smart Budget toggle)
+  if (tx.categoryId && categoryPoolMap && categoryPoolMap[tx.categoryId]) {
+    const mapped = categoryPoolMap[tx.categoryId];
+    if (mapped === 'fixed' || mapped === 'outings' || mapped === 'oneoff' || mapped === 'daily' || mapped === 'savings') {
+      return mapped;
+    }
+  }
+
+  // 4. Recurring generated or in fixedCategoryIds
   const fixedSet = new Set(fixedCategoryIds || []);
   if (
     tx.isFromRecurring ||
@@ -170,7 +179,7 @@ export function getTransactionBudgetPool(
     return 'fixed';
   }
 
-  // 4. Default for expense transactions
+  // 5. Default for expense transactions
   if (tx.type === 'expense') {
     return 'daily';
   }
@@ -243,6 +252,7 @@ export interface SmartBudgetConfig {
   savings?: SavingsConfig;
   plannedFixedObligations?: number;
   fixedCategoryIds?: string[];
+  categoryPoolMap?: Record<string, ExpenseBudgetPool>;
   outingsBudget?: number;
   oneOffBudget?: number;
   oneOffFundingSource?: OneOffFundingSource;
@@ -1260,7 +1270,12 @@ export function evaluateSmartBudget(
     const effectiveTotal = (tx.amount || 0) + tax;
     const amtMinor = toMinorUnits(effectiveTotal, minorFactor);
     const txDate = tx.date;
-    const resolvedPool = getTransactionBudgetPool(tx, effectiveConfig.fixedCategoryIds);
+    const resolvedPool = getTransactionBudgetPool(
+      tx,
+      effectiveConfig.fixedCategoryIds,
+      undefined,
+      effectiveConfig.categoryPoolMap
+    );
 
     if (resolvedPool === 'outings') {
       outingsTransactions.push(tx);
@@ -1533,7 +1548,12 @@ export function evaluateSmartBudget(
     const tax = typeof tx.taxAmount === 'number' && !isNaN(tx.taxAmount) ? Math.max(0, tx.taxAmount) : 0;
     const effectiveTotal = (tx.amount || 0) + tax;
     const amtMinor = toMinorUnits(effectiveTotal, minorFactor);
-    const targetPool = getTransactionBudgetPool(tx, effectiveConfig.fixedCategoryIds);
+    const targetPool = getTransactionBudgetPool(
+      tx,
+      effectiveConfig.fixedCategoryIds,
+      undefined,
+      effectiveConfig.categoryPoolMap
+    );
 
     if (targetPool === 'daily' && dailyMinor > 0 && amtMinor > ANOMALY_POOL_DRAIN_RATIO * dailyMinor) {
       anomalies.push({

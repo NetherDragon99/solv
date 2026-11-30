@@ -16,6 +16,8 @@ import {
   Users,
   Loader2,
   Trash2,
+  Sliders,
+  Sparkles,
 } from 'lucide-react';
 import {
   parseBackupFile,
@@ -46,6 +48,8 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
     importTransactions: true,
     importBudgets: true,
     importSharedSpaces: true,
+    importSettings: true,
+    importAddons: true,
     mode: 'merge',
   });
 
@@ -109,6 +113,8 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
           importTransactions: res.transactionsCount > 0,
           importBudgets: res.budgetsCount > 0,
           importSharedSpaces: res.sharedSpacesCount > 0,
+          importSettings: Boolean(res.hasSettings),
+          importAddons: (res.addonsCount || 0) > 0,
         }));
       } catch (err: any) {
         setErrorMsg(
@@ -168,7 +174,9 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
     config.importCategories &&
     config.importTransactions &&
     config.importBudgets &&
-    config.importSharedSpaces;
+    config.importSharedSpaces &&
+    config.importSettings !== false &&
+    config.importAddons !== false;
 
   const handleToggleAll = () => {
     const nextVal = !isAllSelected;
@@ -179,6 +187,8 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
       importTransactions: nextVal,
       importBudgets: nextVal,
       importSharedSpaces: nextVal,
+      importSettings: nextVal,
+      importAddons: nextVal,
     }));
   };
 
@@ -187,7 +197,9 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
     config.importCategories ||
     config.importTransactions ||
     config.importBudgets ||
-    config.importSharedSpaces;
+    config.importSharedSpaces ||
+    Boolean(config.importSettings) ||
+    Boolean(config.importAddons);
 
   const handleExecuteImport = async () => {
     if (!preview || !preview.rawPayload) return;
@@ -221,7 +233,7 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
     descAr: string;
     count: number;
   }> = preview
-    ? [
+      ? [
         {
           key: 'importAccounts',
           icon: <Wallet className="w-4 h-4 text-blue-400" />,
@@ -267,21 +279,37 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
           descAr: 'مساحات الحسابات المشتركة الصادرة والواردة',
           count: preview.sharedSpacesCount,
         },
+        {
+          key: 'importSettings',
+          icon: <Sliders className="w-4 h-4 text-cyan-400" />,
+          titleEn: t('importSettingsTitle'),
+          titleAr: t('importSettingsTitle'),
+          descEn: t('importSettingsDesc'),
+          descAr: t('importSettingsDesc'),
+          count: preview.hasSettings ? 1 : 0,
+        },
+        {
+          key: 'importAddons',
+          icon: <Sparkles className="w-4 h-4 text-rose-400" />,
+          titleEn: t('importAddonsTitle'),
+          titleAr: t('importAddonsTitle'),
+          descEn: t('importAddonsDesc'),
+          descAr: t('importAddonsDesc'),
+          count: preview.addonsCount || 0,
+        },
       ]
-    : [];
+      : [];
 
   return (
     <div
       onClick={handleAnimatedClose}
-      className={`fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-black/60 backdrop-blur-md transition-all duration-200 ${
-        isClosing ? 'modal-backdrop-closing' : 'modal-backdrop-anim'
-      }`}
+      className={`fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-black/60 backdrop-blur-md transition-all duration-200 ${isClosing ? 'modal-backdrop-closing' : 'modal-backdrop-anim'
+        }`}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-lg max-h-[92dvh] my-auto flex flex-col rounded-3xl bg-zinc-950/95 backdrop-blur-2xl border border-zinc-800/80 shadow-2xl text-white overflow-hidden transition-all duration-200 ${
-          isClosing ? 'modal-container-closing' : 'modal-container-anim'
-        }`}
+        className={`w-full max-w-lg max-h-[92dvh] my-auto flex flex-col rounded-3xl bg-zinc-950/95 backdrop-blur-2xl border border-zinc-800/80 shadow-2xl text-white overflow-hidden transition-all duration-200 ${isClosing ? 'modal-container-closing' : 'modal-container-anim'
+          }`}
       >
         {/* Hidden File Input */}
         <input
@@ -328,11 +356,10 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
                 onClick={() => fileInputRef.current?.click()}
-                className={`p-8 rounded-3xl border-2 border-dashed transition-all cursor-pointer flex flex-col items-center justify-center text-center gap-3 ${
-                  isDragging
+                className={`p-8 rounded-3xl border-2 border-dashed transition-all cursor-pointer flex flex-col items-center justify-center text-center gap-3 ${isDragging
                     ? 'border-emerald-500 bg-emerald-950/20 scale-[1.01]'
                     : 'border-zinc-800 hover:border-emerald-500/50 bg-zinc-900/50 hover:bg-zinc-900/80'
-                }`}
+                  }`}
               >
                 <div className="w-14 h-14 rounded-2xl bg-emerald-600/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-inner">
                   <FileText className="w-7 h-7" />
@@ -508,11 +535,10 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
                   {/* Option A: Merge */}
                   <div
                     onClick={() => setConfig((prev) => ({ ...prev, mode: 'merge' }))}
-                    className={`p-3.5 rounded-2xl border transition cursor-pointer flex flex-col justify-between gap-2 ${
-                      config.mode === 'merge'
+                    className={`p-3.5 rounded-2xl border transition cursor-pointer flex flex-col justify-between gap-2 ${config.mode === 'merge'
                         ? 'bg-blue-950/30 border-blue-500/50 shadow-md ring-1 ring-blue-500/30'
                         : 'bg-zinc-900/70 border-zinc-800/80 hover:bg-zinc-900 text-zinc-400'
-                    }`}
+                      }`}
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
@@ -535,11 +561,10 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
                   {/* Option B: Replace */}
                   <div
                     onClick={() => setConfig((prev) => ({ ...prev, mode: 'replace' }))}
-                    className={`p-3.5 rounded-2xl border transition cursor-pointer flex flex-col justify-between gap-2 ${
-                      config.mode === 'replace'
+                    className={`p-3.5 rounded-2xl border transition cursor-pointer flex flex-col justify-between gap-2 ${config.mode === 'replace'
                         ? 'bg-red-950/30 border-red-500/50 shadow-md ring-1 ring-red-500/30'
                         : 'bg-zinc-900/70 border-zinc-800/80 hover:bg-zinc-900 text-zinc-400'
-                    }`}
+                      }`}
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
@@ -588,8 +613,8 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
                         ? 'إلغاء تحديد الكل'
                         : 'Deselect All'
                       : isArabic
-                      ? 'تحديد الكل'
-                      : 'Select All'}
+                        ? 'تحديد الكل'
+                        : 'Select All'}
                   </button>
                 </div>
 
@@ -606,11 +631,10 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
                             [sec.key]: !prev[sec.key],
                           }))
                         }
-                        className={`p-3 rounded-2xl border transition cursor-pointer flex items-center justify-between gap-3 ${
-                          isChecked
+                        className={`p-3 rounded-2xl border transition cursor-pointer flex items-center justify-between gap-3 ${isChecked
                             ? 'bg-zinc-900/90 border-emerald-500/40 text-white'
                             : 'bg-zinc-950 border-zinc-800/80 text-zinc-400 hover:bg-zinc-900/50'
-                        }`}
+                          }`}
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-8 h-8 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center shrink-0">
@@ -622,11 +646,10 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
                                 {isArabic ? sec.titleAr : sec.titleEn}
                               </span>
                               <span
-                                className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold border shrink-0 ${
-                                  count > 0
+                                className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold border shrink-0 ${count > 0
                                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                                     : 'bg-zinc-800 text-zinc-500 border-zinc-700'
-                                }`}
+                                  }`}
                               >
                                 {count} {isArabic ? 'عنصر' : 'items'}
                               </span>
@@ -638,11 +661,10 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
                         </div>
 
                         <div
-                          className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition ${
-                            isChecked
+                          className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition ${isChecked
                               ? 'bg-emerald-600 text-white'
                               : 'border border-zinc-600'
-                          }`}
+                            }`}
                         >
                           {isChecked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
                         </div>
@@ -671,11 +693,10 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
               type="button"
               disabled={!hasAtLeastOne || isImporting}
               onClick={handleExecuteImport}
-              className={`flex-1 py-3 rounded-xl font-bold text-xs transition shadow-lg flex items-center justify-center gap-2 cursor-pointer active:scale-98 disabled:opacity-40 disabled:cursor-not-allowed ${
-                config.mode === 'replace'
+              className={`flex-1 py-3 rounded-xl font-bold text-xs transition shadow-lg flex items-center justify-center gap-2 cursor-pointer active:scale-98 disabled:opacity-40 disabled:cursor-not-allowed ${config.mode === 'replace'
                   ? 'bg-amber-600 hover:bg-amber-500 text-white shadow-amber-950/40'
                   : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-950/40'
-              }`}
+                }`}
             >
               {isImporting ? (
                 <>
@@ -693,8 +714,8 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
                         ? 'دمج البيانات المحددة'
                         : 'استبدال البيانات المحددة'
                       : config.mode === 'merge'
-                      ? 'Merge Selected Data'
-                      : 'Replace Selected Data'}
+                        ? 'Merge Selected Data'
+                        : 'Replace Selected Data'}
                   </span>
                 </>
               )}

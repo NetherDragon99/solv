@@ -19,6 +19,7 @@ import {
   ChevronRight,
   WifiOff,
   CheckCircle2,
+  HandCoins,
 } from 'lucide-react';
 import { format16DigitId } from '../utils/userId';
 import { isRealPhotoUrl } from '../utils/shareFolders';
@@ -27,9 +28,10 @@ import { auth, loginWithGoogle } from '../utils/firebase';
 import { signOut } from 'firebase/auth';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { getSmartBudgetBadgeStatus } from '../utils/smartBudgetEngine';
+import { summarizeDebts } from '../utils/debts';
 
 export const Sidebar: React.FC = () => {
-  const { settings, recurringTransactions, smartBudgetEvaluation, t } = useAppData();
+  const { settings, recurringTransactions, smartBudgetEvaluation, transactions, t } = useAppData();
   const { isSidebarOpen } = useAppUI();
   const {
     setIsSidebarOpen,
@@ -44,6 +46,7 @@ export const Sidebar: React.FC = () => {
     signOutUser,
     showToast,
     showConfirm,
+    setIsDebtsViewOpen,
   } = useAppActions();
   const { authUser, syncStatus, lastSyncedAt } = useAppAuth();
   const { isInstalled: isPwaInstalled, install: triggerPwaInstall, offlineStatus, refreshCache } = usePWAInstall();
@@ -58,6 +61,8 @@ export const Sidebar: React.FC = () => {
     () => getSmartBudgetBadgeStatus(smartBudgetEvaluation),
     [smartBudgetEvaluation]
   );
+
+  const debtSummary = useMemo(() => summarizeDebts(transactions), [transactions]);
 
   const handleOuterSignIn = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -478,6 +483,46 @@ export const Sidebar: React.FC = () => {
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/30 text-emerald-300">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                     <span>{isArabic ? 'نشط' : 'Active'}</span>
+                  </span>
+                )}
+                <ChevronRight className={`w-4 h-4 text-zinc-400 group-hover:text-zinc-200 group-hover:translate-x-0.5 rtl:group-hover:-translate-x-0.5 transition-transform ${isArabic ? 'rotate-180' : ''}`} />
+              </div>
+            </button>
+
+            {/* Debts & Credits Hub Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsSidebarOpen(false);
+                setIsDebtsViewOpen(true);
+              }}
+              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-all cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-amber-500/25 transition-all">
+                  <HandCoins className="w-4.5 h-4.5 stroke-[2]" />
+                </div>
+                <div className="text-start min-w-0">
+                  <span className="block truncate text-zinc-100 group-hover:text-amber-300 transition-colors">
+                    {isArabic ? 'الديون والقروض' : 'Debts & Credits'}
+                  </span>
+                  <span className="block text-[10px] text-zinc-400 font-normal truncate mt-0.5">
+                    {isArabic ? 'تتبع ما أُعطي وما أُخذ' : 'Track lent & borrowed amounts'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {debtSummary.openToMeCount > 0 && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/30 text-emerald-300">
+                    <span>{isArabic ? 'ليا' : 'Owed'}</span>
+                    <span className="font-mono">{debtSummary.openToMeCount}</span>
+                  </span>
+                )}
+                {debtSummary.openByMeCount > 0 && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-500/20 border border-red-500/30 text-red-300">
+                    <span>{isArabic ? 'علي' : 'I owe'}</span>
+                    <span className="font-mono">{debtSummary.openByMeCount}</span>
                   </span>
                 )}
                 <ChevronRight className={`w-4 h-4 text-zinc-400 group-hover:text-zinc-200 group-hover:translate-x-0.5 rtl:group-hover:-translate-x-0.5 transition-transform ${isArabic ? 'rotate-180' : ''}`} />

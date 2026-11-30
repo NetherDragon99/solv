@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { X, Search, Sparkles, Check, Smile } from 'lucide-react';
 import { EMOJI_PICKER_GROUPS } from '../utils/constants';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 
 interface EmojiPickerModalProps {
   isOpen: boolean;
@@ -349,7 +350,7 @@ export const EmojiPickerModal: React.FC<EmojiPickerModalProps> = ({
           </div>
 
           {/* Quick-Filter Category Tabs */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+          <HorizontalScrollStrip className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
             <button
               type="button"
               onClick={() => setActiveTab('all')}
@@ -378,7 +379,7 @@ export const EmojiPickerModal: React.FC<EmojiPickerModalProps> = ({
                 </button>
               );
             })}
-          </div>
+          </HorizontalScrollStrip>
         </div>
 
         {/* Scrollable Icons Grid */}

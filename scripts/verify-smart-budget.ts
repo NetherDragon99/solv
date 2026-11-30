@@ -1075,4 +1075,55 @@ test('13. Healthy daily spend never shows fake deficit from Outings, forecasts r
   assert.equal(evalDec6.cycle.extraCycleDays, 0, 'Next month has zero leftover extension');
 });
 
+// ============================================================================
+// 14. categoryPoolMap fallback routing & explicit budgetPool precedence
+// ============================================================================
+test('14. categoryPoolMap routes linked categories to mapped pool while respecting explicit tx.budgetPool', () => {
+  const map: Record<string, 'daily' | 'fixed' | 'outings' | 'oneoff'> = {
+    cat_coffee: 'outings',
+    cat_rent: 'fixed',
+  };
+
+  // Unpooled tx with mapped category routes via categoryPoolMap
+  const coffeeTx = mkTx({
+    id: 'tx_c1',
+    type: 'expense',
+    amount: 80,
+    date: '2026-11-10',
+    accountId: 'acc_1',
+    categoryId: 'cat_coffee',
+  });
+  assert.equal(getTransactionBudgetPool(coffeeTx, undefined, undefined, map), 'outings');
+
+  // Explicit tx.budgetPool always takes precedence over categoryPoolMap
+  const overrideTx = { ...coffeeTx, budgetPool: 'daily' as const };
+  assert.equal(getTransactionBudgetPool(overrideTx, undefined, undefined, map), 'daily');
+
+  // Full evaluateSmartBudget honors categoryPoolMap seamlessly
+  const accs = [pubAcc('acc_1', 5000)];
+  const rentTx = mkTx({
+    id: 'tx_r1',
+    type: 'expense',
+    amount: 1500,
+    date: '2026-11-05',
+    accountId: 'acc_1',
+    categoryId: 'cat_rent',
+  });
+  const cfg: SmartBudgetConfig = {
+    startDay: 1,
+    calculationMode: 'full_cycle',
+    plannedIncome: 6000,
+    savings: { type: 'fixed', value: 1000 },
+    plannedFixedObligations: 2000,
+    outingsBudget: 500,
+    oneOffBudget: 0,
+    categoryPoolMap: map,
+    baseCurrency: 'EGP',
+  };
+  const ev = evaluateSmartBudget([coffeeTx, rentTx], accs, cfg, new Date(2026, 10, 12, 12, 0, 0));
+  approxEqual(ev.pools.outings.trackedSpent, 80, 0.01, 'Outings receives unpooled coffee tx');
+  approxEqual(ev.pools.fixed.trackedSpent, 1500, 0.01, 'Fixed receives unpooled rent tx');
+  assert.equal(ev.pools.daily.trackedSpent, 0, 'Daily unaffected by linked category expenses');
+});
+
 console.log(`\n[solv] ALL ${passed} VERIFICATION SUITES PASSED ✓\n`);

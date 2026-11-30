@@ -208,6 +208,7 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
     activePoolDrillDown,
     setActivePoolDrillDown,
     updateManualPoolProgress,
+    showConfirm,
   } = useApp();
 
   const isArabic = settings.language === 'ar';
@@ -1226,11 +1227,28 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
     };
 
     const nextOverrides = { ...(settings.smartBudget?.overrides || {}) };
-    if (nextOverrides[currentCycleKey]?.isPaused) {
+    // Strip stale planning keys from the current cycle override so they don't
+    // override the freshly saved baseline in evaluateSmartBudget.
+    const existingOverride = nextOverrides[currentCycleKey];
+    if (existingOverride) {
+      const {
+        plannedFixedObligations: _pfo,
+        poolsConfig: _pc,
+        outingsBudget: _ob,
+        oneOffBudget: _oo,
+        appliedScenario: _as,
+        // keep extraCycleDays & manualProgressAdjustments
+        ...cleanedOverride
+      } = existingOverride as Record<string, unknown> & { isPaused?: boolean };
+      void _pfo;
+      void _pc;
+      void _ob;
+      void _oo;
+      void _as;
       nextOverrides[currentCycleKey] = {
-        ...nextOverrides[currentCycleKey],
+        ...cleanedOverride,
         isPaused: false,
-      };
+      } as typeof nextOverrides[typeof currentCycleKey];
     }
 
     updateSettings({
@@ -1250,7 +1268,16 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
     );
   };
 
-  const handleResetToDefaults = () => {
+  const handleResetToDefaults = async () => {
+    const ok = await showConfirm({
+      title: isArabic ? 'إعادة ضبط الميزانية' : 'Reset Budget to Defaults',
+      message: isArabic
+        ? 'سيتم مسح إعداداتك الحالية وإعادة حساب التوزيع بناءً على دخلك الحالي. هل أنت متأكد؟'
+        : 'This will clear your current budget settings and recalculate allocations based on your current income. Are you sure?',
+      confirmText: isArabic ? 'إعادة ضبط' : 'Reset',
+      isDanger: false,
+    });
+    if (!ok) return;
     const incMinor = Math.round(liveBudget * 100);
     const sMinor = Math.round(incMinor * 0.2);
     const fMinor = Math.round(incMinor * 0.4);
@@ -2369,6 +2396,28 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
                       )}
                     </span>
                   </button>
+                )}
+
+                {/* Live Bills Remaining Preview (shows new remaining if allocated > 0 & user edited) */}
+                {pools.fixed.minorUnits > 0 && evaluation.pools.fixed.spent > 0 && (
+                  <div
+                    className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold border ${
+                      pools.fixed.minorUnits / 100 >= evaluation.pools.fixed.spent
+                        ? 'bg-purple-500/8 border-purple-500/25 text-purple-300'
+                        : 'bg-red-500/10 border-red-500/30 text-red-300'
+                    }`}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <span>
+                      {isArabic ? 'مدفوع من الفواتير' : 'Already spent'}:
+                      {' '}<span className="font-mono">{formatCurrency(evaluation.pools.fixed.spent, currency)}</span>
+                    </span>
+                    <span className="font-mono font-bold">
+                      {pools.fixed.minorUnits / 100 >= evaluation.pools.fixed.spent
+                        ? `${isArabic ? '← متبقي' : 'New remaining →'} ${formatCurrency(pools.fixed.minorUnits / 100 - evaluation.pools.fixed.spent, currency)}`
+                        : `${isArabic ? '⚠️ تجاوز بـ' : '⚠️ Over by'} ${formatCurrency(evaluation.pools.fixed.spent - pools.fixed.minorUnits / 100, currency)}`}
+                    </span>
+                  </div>
                 )}
 
                 {/* Real-Time Cycle Progress & Remaining */}

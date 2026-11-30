@@ -59,6 +59,9 @@ interface CameraBasketItem {
   name: string;
   quantity: number;
   unitPrice: number;
+  packagingType?: 'unit' | 'pack';
+  packCount?: number;
+  authenticityNote?: string;
   categoryHint?: string;
   categoryId?: string;
   savedPrice?: number;
@@ -485,6 +488,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       name: it.name.trim() || it.code,
       quantity: it.quantity,
       unitPrice: it.unitPrice,
+      packagingType: it.packagingType,
+      packCount: it.packCount,
+      authenticityNote: it.authenticityNote,
       categoryHint: it.categoryHint,
       savedPrice: it.savedPrice,
       serverPrice: it.serverPrice,
@@ -944,6 +950,8 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         const prefillAmount =
           aiRes.printedPriceVisible && aiRes.unitPrice > 0
             ? aiRes.unitPrice
+            : aiRes.unitPrice > 0 && prevSavedPrice && Math.abs(aiRes.unitPrice - prevSavedPrice) > 0.01
+            ? prevSavedPrice
             : prevSavedPrice ?? (aiRes.unitPrice > 0 ? aiRes.unitPrice : undefined);
 
         onClose();
@@ -959,6 +967,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             code: saved.code,
             isTemporaryCode: saved.isTemporaryCode,
             name: aiRes.name,
+            packagingType: aiRes.packagingType,
+            packCount: aiRes.packCount,
+            authenticityNote: aiRes.authenticityNote,
             savedPrice: prevSavedPrice,
             serverPrice: saved.serverPrice,
             aiSuggestedPrice: aiRes.unitPrice,
@@ -1030,6 +1041,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           name: entry.name,
           quantity: entry.quantity || 1,
           unitPrice: effectivePrice,
+          packagingType: entry.packagingType,
+          packCount: entry.packCount,
+          authenticityNote: entry.authenticityNote,
           categoryHint: entry.categoryHint,
           categoryId: existingMatch?.categoryId,
           savedPrice: prevSavedPrice,
@@ -1661,8 +1675,22 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
                         </button>
                       </div>
 
-                      {/* Unit Price Input */}
-                      <div className="flex items-center gap-1.5">
+                      {/* Unit Price Input & Metadata Badges */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {item.packagingType === 'pack' && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-300">
+                            {item.packCount && item.packCount > 1
+                              ? t('camPackBadge').replace('{count}', String(item.packCount))
+                              : isArabic
+                              ? 'علبة كاملة'
+                              : 'Full Pack'}
+                          </span>
+                        )}
+                        {item.authenticityNote && (
+                          <span dir="auto" className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                            {item.authenticityNote}
+                          </span>
+                        )}
                         <span className="text-[11px] font-mono text-[var(--text-tertiary)]">
                           {item.code}
                         </span>

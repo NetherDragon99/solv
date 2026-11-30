@@ -1,6 +1,6 @@
 import { get, ref, set } from 'firebase/database';
 import { getItemFromIndexedDB, saveItemToIndexedDB } from './indexedDB';
-import { auth, ensureFirebaseAuth, rtdb } from './firebase';
+import { app, auth, ensureFirebaseAuth, rtdb } from './firebase';
 import { extractJsonFromModelText } from './billSplitOcr';
 
 export interface ProductPriceVote {
@@ -486,7 +486,7 @@ export async function lookupProductFromServerAndGlobal(
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 3500);
       const res = await fetch(
-        `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(clean)}.json?fields=product_name,product_name_ar,brands,categories`,
+        `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(clean)}.json?fields=product_name,product_name_ar,brands,categories,quantity`,
         { signal: controller.signal }
       );
       clearTimeout(timer);
@@ -496,9 +496,13 @@ export async function lookupProductFromServerAndGlobal(
         const foundName = String(p?.product_name_ar || p?.product_name || '').trim();
         if (foundName) {
           const brand = String(p?.brands || '').split(',')[0]?.trim();
-          const fullName = brand && !foundName.toLowerCase().includes(brand.toLowerCase())
+          const qtyStr = String(p?.quantity || '').trim();
+          let fullName = brand && !foundName.toLowerCase().includes(brand.toLowerCase())
             ? `${foundName} (${brand})`
             : foundName;
+          if (qtyStr && !fullName.toLowerCase().includes(qtyStr.toLowerCase())) {
+            fullName = `${fullName} ${qtyStr}`.trim();
+          }
           const now = Date.now();
           // Check if we had a temporary code with the same product name so we auto-upgrade it!
           const tempMatch = findLocalProductByVisualOrName(undefined, fullName);
@@ -706,30 +710,39 @@ async function fetchGeminiKeyInMemory(): Promise<{ apiKey?: string; model?: stri
   return {};
 }
 
+let groundingRejectedForKey = false;
+
 export async function callGeminiJsonPrompt(
   prompt: string,
   imageBase64?: string,
-  mimeType: string = 'image/jpeg'
+  mimeType: string = 'image/jpeg',
+  options?: { useGrounding?: boolean }
 ): Promise<any> {
   const cfg = await fetchGeminiKeyInMemory();
   const envKey = ((import.meta as any).env?.VITE_GEMINI_API_KEY as string | undefined)?.trim();
   const apiKey = cfg.apiKey || envKey;
-  if (!apiKey) {
-    throw new Error('AI key unavailable');
-  }
-
   const models = Array.from(
     new Set([cfg.model, ...DEFAULT_SCAN_MODELS].filter(Boolean) as string[])
   );
 
-  let lastErr: any = null;
-  for (const modelName of models) {
+  const tryDirectRest = async (enableGrounding: boolean, modelName: string): Promise<any> => {
+    if (!apiKey) throw new Error('AI key unavailable');
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 16000);
+    const timer = setTimeout(() => controller.abort(), enableGrounding ? 20000 : 16000);
     try {
       const parts: any[] = [{ text: prompt }];
       if (imageBase64) {
         parts.push({ inlineData: { mimeType, data: imageBase64 } });
+      }
+      const bodyPayload: Record<string, any> = {
+        contents: [{ role: 'user', parts }],
+        generationConfig: enableGrounding
+          ? { temperature: 0.1 }
+          : { temperature: 0.1, responseMimeType: 'application/json' },
+      };
+      if (enableGrounding) {
+        // Gemini API disallows combining responseMimeType: application/json with googleSearch grounding
+        bodyPayload.tools = [{ googleSearch: {} }];
       }
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
@@ -739,18 +752,14 @@ export async function callGeminiJsonPrompt(
             'Content-Type': 'application/json',
             'x-goog-api-key': apiKey,
           },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts }],
-            generationConfig: {
-              temperature: 0.1,
-              responseMimeType: 'application/json',
-            },
-          }),
+          body: JSON.stringify(bodyPayload),
           signal: controller.signal,
         }
       );
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        const err: any = new Error(`HTTP ${res.status}`);
+        err.status = res.status;
+        throw err;
       }
       const data = await res.json();
       const rawText = (data?.candidates?.[0]?.content?.parts || [])
@@ -759,12 +768,60 @@ export async function callGeminiJsonPrompt(
         .trim();
       if (!rawText) throw new Error('Empty response');
       return extractJsonFromModelText(rawText);
-    } catch (err) {
-      lastErr = err;
     } finally {
       clearTimeout(timer);
     }
+  };
+
+  let lastErr: any = null;
+  if (apiKey) {
+    const wantGrounding = Boolean(options?.useGrounding) && !groundingRejectedForKey;
+    for (const modelName of models) {
+      if (wantGrounding) {
+        try {
+          return await tryDirectRest(true, modelName);
+        } catch (err: any) {
+          const status = err?.status;
+          if (status === 400 || status === 403 || status === 429 || err?.message?.includes('JSON')) {
+            // Paid-tier Search Grounding not available for this key — remember for session & fall back cleanly to free-tier Gemini 3
+            groundingRejectedForKey = true;
+          }
+          lastErr = err;
+        }
+      }
+      try {
+        return await tryDirectRest(false, modelName);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
   }
+
+  // Fallback to firebase/ai GoogleAIBackend (same resilient path as billSplitOcr)
+  try {
+    const { getAI, getGenerativeModel, GoogleAIBackend } = await import('firebase/ai');
+    const ai = getAI(app, { backend: new GoogleAIBackend() });
+    for (const modelName of models.slice(0, 3)) {
+      try {
+        const model = getGenerativeModel(ai, {
+          model: modelName,
+          generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
+        });
+        const parts: any[] = [{ text: prompt }];
+        if (imageBase64) {
+          parts.push({ inlineData: { mimeType, data: imageBase64 } });
+        }
+        const res = await model.generateContent(parts);
+        const text = res.response.text()?.trim();
+        if (text) return extractJsonFromModelText(text);
+      } catch (fbErr) {
+        lastErr = fbErr;
+      }
+    }
+  } catch (sdkErr) {
+    lastErr = lastErr || sdkErr;
+  }
+
   throw lastErr || new Error('AI request failed');
 }
 
@@ -774,6 +831,10 @@ export interface AiRecognizedObjectResult {
   itemKind: 'product' | 'ticket' | 'device' | 'bill' | 'other';
   estimatedPrice: number;
   printedPriceVisible: boolean;
+  packagingType?: 'unit' | 'pack';
+  packCount?: number;
+  authenticityStatus?: 'original' | 'suspected_fake' | 'has_counterfeits' | null;
+  authenticityNote?: string;
   categoryHint: string;
   detectedCode?: string;
   transactionType: 'expense' | 'income';
@@ -785,6 +846,10 @@ export interface AiRecognizedMultiItem {
   quantity: number;
   unitPrice: number;
   printedPriceVisible: boolean;
+  packagingType?: 'unit' | 'pack';
+  packCount?: number;
+  authenticityStatus?: 'original' | 'suspected_fake' | 'has_counterfeits' | null;
+  authenticityNote?: string;
   itemKind: 'product' | 'ticket' | 'device' | 'bill' | 'other';
   categoryHint: string;
   detectedCode?: string;
@@ -797,6 +862,7 @@ export interface AiRecognizedMultiResult {
 }
 
 const VALID_ITEM_KINDS = new Set(['product', 'ticket', 'device', 'bill', 'other']);
+const VALID_AUTH_STATUSES = new Set(['original', 'suspected_fake', 'has_counterfeits']);
 
 function sanitizePositivePrice(raw: unknown): number {
   const num = Number(String(raw ?? 0).replace(/[^0-9.]/g, ''));
@@ -838,16 +904,26 @@ export async function analyzePhotoItemsWithAi(params: {
   currencySymbol: string;
 }): Promise<AiRecognizedMultiResult> {
   const fallbackName = params.language === 'ar' ? 'عنصر ممسوح بالكاميرا' : 'Scanned Item';
-  const prompt = `You are a universal smart item, ticket, receipt tag, and device recognizer for a personal finance app (default currency: ${params.currencySymbol}, Egypt/Global market).
-Identify ALL distinct items shown in this photo — whether it is ONE product/ticket/device OR MULTIPLE separate groceries, snacks, beverages, dishes, gadgets, medicines, or tickets placed together!
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const authLangNote =
+    params.language === 'ar'
+      ? 'Short natural Arabic (e.g. "أصلي — قد توجد نسخ مقلدة ~X ج" or "أصلي")'
+      : 'Short English (e.g. "Original — counterfeits exist ~X")';
+
+  const prompt = `You are a universal smart item, ticket, receipt tag, and retail pricer for a personal finance app (Egypt & Global market, currency: ${params.currencySymbol}, Today's date: ${todayIso}).
+Identify ALL distinct items shown in this photo — whether it is ONE product/ticket/device OR MULTIPLE separate groceries, snacks, beverages, dishes, boxes, perfumes, gadgets, medicines, or tickets placed together!
 ${params.knownBarcode ? `A barcode/QR code "${params.knownBarcode}" was also scanned on the main item.` : ''}
 Language for "name": ${params.language === 'ar' ? 'Clear natural Arabic (keep well-known brands clear, e.g. "تذكرة أتوبيس نقل عام" or "حليب جهينة 1 لتر")' : 'Clear concise English'}.
-Rules:
-1. If there is only 1 item in the photo, return an "items" array with 1 object.
-2. If there are 2 or more distinct items/products visible together, list EVERY distinct item separately in "items" with its own name, quantity (integer >= 1 if multiple identical units are visible), and unitPrice.
-3. For each item: if a price or fare is printed/written on it or on a visible tag, extract that EXACT single-unit number into "unitPrice" and set "printedPriceVisible": true; otherwise estimate a realistic market price per unit in ${params.currencySymbol} (or 0 if impossible) and set "printedPriceVisible": false.
-4. If a barcode number or QR text is clearly legible on an item, put it in "detectedCode".
-5. Choose "categoryHint" from: "Food & Dining", "Transportation", "Shopping", "Bills & Utilities", "Health & Medical", "Entertainment", "Education", "Electronics".
+CRITICAL PRICING, GROUPING & AUTHENTICITY RULES:
+1. REPEATED IDENTICAL ITEMS MUST BE COMBINED: If 2 or more IDENTICAL units appear together in the photo (e.g., 3 identical Pepsi cans or 2 identical chocolate bars), DO NOT emit duplicate array entries — return ONE entry with "quantity": <count> and "unitPrice" for a SINGLE item!
+2. CURRENT EGYPTIAN RETAIL PRICE (قطاعي): For "unitPrice", ALWAYS return today's (${todayIso}) realistic EGYPTIAN CONSUMER RETAIL price (سعر البيع للمستهلك في السوبرماركت/الصيدلية/المتجر الآن)، NOT wholesale/jumla prices and NEVER outdated prices from years ago!
+3. FULL PACK vs SINGLE UNIT:
+   - If the photo shows a FULL CLOSED BOX / CARTON / MULTI-PACK sold together as one box (e.g. علبة حلويات، باكتة عصير، كرتونة مياه), set "packagingType": "pack", set "packCount": <units inside if known>, and set "unitPrice" to the REAL retail price of that FULL BOX as sold (do NOT return the price of 1 single piece inside it, and do NOT naively multiply piece price × count if sealed boxes have box pricing).
+   - Otherwise set "packagingType": "unit".
+4. PRINTED PRICE: If a price or fare is printed/written directly on an item/ticket/tag, extract that EXACT price into "unitPrice" and set "printedPriceVisible": true; otherwise estimate accurately as above and set "printedPriceVisible": false.
+5. AUTHENTICITY NOTE (STRICTLY CONDITIONAL): ONLY for categories commonly counterfeited (designer perfumes, branded electronics/earbuds/chargers, luxury watches/shoes, branded cosmetics): check visual cues & market status and set "authenticityStatus" ("original" | "has_counterfeits" | "suspected_fake") and "authenticityNote" in ${authLangNote}. For everyday food, snacks, drinks, medicines, groceries, tickets, or local household items, ALWAYS set "authenticityStatus": null and "authenticityNote": null (no extra note!).
+6. If a barcode number or QR text is clearly legible on an item, put it in "detectedCode".
+7. Choose "categoryHint" from: "Food & Dining", "Transportation", "Shopping", "Bills & Utilities", "Health & Medical", "Entertainment", "Education", "Electronics".
 Return ONLY valid JSON:
 {
   "items": [
@@ -857,6 +933,10 @@ Return ONLY valid JSON:
       "quantity": 1,
       "unitPrice": 25,
       "printedPriceVisible": true,
+      "packagingType": "unit",
+      "packCount": null,
+      "authenticityStatus": null,
+      "authenticityNote": null,
       "itemKind": "product",
       "categoryHint": "Shopping",
       "detectedCode": ""
@@ -866,7 +946,9 @@ Return ONLY valid JSON:
   "primaryCategoryHint": "Shopping"
 }`;
 
-  const raw = await callGeminiJsonPrompt(prompt, params.base64, params.mimeType);
+  const raw = await callGeminiJsonPrompt(prompt, params.base64, params.mimeType, {
+    useGrounding: true,
+  });
   const rawItems: any[] = Array.isArray(raw?.items)
     ? raw.items
     : raw && typeof raw === 'object' && raw.name
@@ -879,23 +961,69 @@ Return ONLY valid JSON:
       ]
     : [];
 
-  const normalizedItems: AiRecognizedMultiItem[] = rawItems.map((entry, idx) => {
+  const normalizedRaw: AiRecognizedMultiItem[] = rawItems.map((entry, idx) => {
     const qtyRaw = Number(entry?.quantity ?? 1);
     const quantity = Number.isFinite(qtyRaw) && qtyRaw >= 1 ? Math.min(99, Math.round(qtyRaw)) : 1;
     const unitPrice = sanitizePositivePrice(entry?.unitPrice ?? entry?.estimatedPrice ?? 0);
     const kind = VALID_ITEM_KINDS.has(entry?.itemKind) ? entry.itemKind : 'product';
     const rawCode = typeof entry?.detectedCode === 'string' && entry.detectedCode.trim() ? entry.detectedCode.trim() : undefined;
+    const rawPackCount = Number(entry?.packCount);
+    const packagingType: 'unit' | 'pack' = entry?.packagingType === 'pack' ? 'pack' : 'unit';
+    const packCount =
+      packagingType === 'pack' && Number.isFinite(rawPackCount) && rawPackCount > 1
+        ? Math.min(999, Math.round(rawPackCount))
+        : undefined;
+    const rawAuthStatus = VALID_AUTH_STATUSES.has(entry?.authenticityStatus)
+      ? (entry.authenticityStatus as 'original' | 'suspected_fake' | 'has_counterfeits')
+      : null;
+    const authNote =
+      typeof entry?.authenticityNote === 'string' && entry.authenticityNote.trim()
+        ? entry.authenticityNote.trim()
+        : undefined;
     return {
       name: String(entry?.name || fallbackName).trim(),
       brand: typeof entry?.brand === 'string' && entry.brand.trim() ? entry.brand.trim() : undefined,
       quantity,
       unitPrice,
       printedPriceVisible: Boolean(entry?.printedPriceVisible),
+      packagingType,
+      packCount,
+      authenticityStatus: rawAuthStatus,
+      authenticityNote: authNote,
       itemKind: kind,
       categoryHint: String(entry?.categoryHint || raw?.primaryCategoryHint || 'Shopping').trim(),
       detectedCode: idx === 0 && params.knownBarcode ? params.knownBarcode : rawCode,
     };
   });
+
+  // Deterministic deduplication guard: merge identical items into quantity counts
+  const normalizedItems: AiRecognizedMultiItem[] = [];
+  for (const item of normalizedRaw) {
+    const itemNormName = normalizeNameForMatch(item.name);
+    const existing = normalizedItems.find((prev) => {
+      if (item.detectedCode && prev.detectedCode && item.detectedCode === prev.detectedCode) {
+        return true;
+      }
+      return (
+        itemNormName.length >= 2 &&
+        normalizeNameForMatch(prev.name) === itemNormName &&
+        prev.packagingType === item.packagingType &&
+        (prev.brand || '').toLowerCase() === (item.brand || '').toLowerCase()
+      );
+    });
+    if (existing) {
+      existing.quantity = Math.min(99, existing.quantity + item.quantity);
+      if (existing.unitPrice <= 0 && item.unitPrice > 0) {
+        existing.unitPrice = item.unitPrice;
+      }
+      if (!existing.authenticityNote && item.authenticityNote) {
+        existing.authenticityNote = item.authenticityNote;
+        existing.authenticityStatus = item.authenticityStatus;
+      }
+    } else {
+      normalizedItems.push(item);
+    }
+  }
 
   if (normalizedItems.length === 0) {
     normalizedItems.push({
@@ -903,6 +1031,7 @@ Return ONLY valid JSON:
       quantity: 1,
       unitPrice: 0,
       printedPriceVisible: false,
+      packagingType: 'unit',
       itemKind: 'product',
       categoryHint: String(raw?.primaryCategoryHint || 'Shopping').trim(),
       detectedCode: params.knownBarcode,
@@ -933,10 +1062,50 @@ export async function analyzeItemPhotoWithAi(params: {
     itemKind: first.itemKind,
     estimatedPrice: first.unitPrice,
     printedPriceVisible: first.printedPriceVisible,
+    packagingType: first.packagingType,
+    packCount: first.packCount,
+    authenticityStatus: first.authenticityStatus,
+    authenticityNote: first.authenticityNote,
     categoryHint: first.categoryHint,
     detectedCode: first.detectedCode,
     transactionType: multi.transactionType,
   };
+}
+
+export function importProductCatalogBundle(
+  incoming: Partial<ProductCatalogBundle> | null | undefined,
+  mode: 'merge' | 'replace' = 'merge'
+): number {
+  if (!incoming || typeof incoming !== 'object') return 0;
+  const incomingItems = incoming.itemsByCode && typeof incoming.itemsByCode === 'object' ? incoming.itemsByCode : {};
+  const incomingRedirects =
+    incoming.tempRedirects && typeof incoming.tempRedirects === 'object' ? incoming.tempRedirects : {};
+
+  if (mode === 'replace') {
+    const next: ProductCatalogBundle = {
+      itemsByCode: { ...incomingItems },
+      tempRedirects: { ...incomingRedirects },
+      nextTempSeq: typeof incoming.nextTempSeq === 'number' && incoming.nextTempSeq >= 1 ? incoming.nextTempSeq : 1,
+      offlineQueue: Array.isArray(incoming.offlineQueue) ? incoming.offlineQueue : [],
+    };
+    saveProductCatalog(next);
+    return Object.keys(next.itemsByCode).length;
+  }
+
+  const current = loadProductCatalogSync();
+  let count = 0;
+  for (const [code, entry] of Object.entries(incomingItems)) {
+    if (!code || !entry) continue;
+    const prev = current.itemsByCode[code];
+    if (!prev || (entry.updatedAt || 0) > (prev.updatedAt || 0)) {
+      current.itemsByCode[code] = { ...prev, ...entry };
+      count++;
+    }
+  }
+  current.tempRedirects = { ...current.tempRedirects, ...incomingRedirects };
+  current.nextTempSeq = Math.max(current.nextTempSeq || 1, Number(incoming.nextTempSeq) || 1);
+  saveProductCatalog(current);
+  return count;
 }
 
 export function enqueueOfflineCameraScan(scan: Omit<OfflinePendingCameraScan, 'id' | 'createdAt' | 'status'>): OfflinePendingCameraScan {
@@ -956,4 +1125,8 @@ export function removeOfflineCameraScan(scanId: string): void {
   const bundle = loadProductCatalogSync();
   bundle.offlineQueue = bundle.offlineQueue.filter((q) => q.id !== scanId);
   saveProductCatalog(bundle);
+}
+
+export function clearProductCatalogCache(): void {
+  memoryBundle = null;
 }

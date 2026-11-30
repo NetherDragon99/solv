@@ -44,6 +44,12 @@ import {
   parseImportedSmsContent,
   parseSmsLocallyHeuristic,
 } from '../src/utils/smsInboxStore';
+import { sortAccountsByOrder, sortCategoriesByOrder, stampOrderIndices } from '../src/utils/ordering';
+import {
+  allocateSettlementByPriority,
+  recalculateAllDebtBalances,
+  summarizeDebts,
+} from '../src/utils/debts';
 import type { Account, BillExtra, BillItem, BillPerson, BillSession, Transaction } from '../src/types';
 
 let passed = 0;
@@ -865,6 +871,94 @@ test('19. sumRecognizedItems & formatMultiItemsDescription sum multi-item quanti
   assert.equal(sumRecognizedItems(basket), 123.5);
   const desc = formatMultiItemsDescription(basket, 'ج.م');
   assert.equal(desc, 'جهينة حليب ×2 (90 ج.م) + شيبسي (15.5 ج.م) + مياه ×3 (18 ج.م)');
+});
+
+// 20. Account & Category Ordering Preservation
+test('20. sortAccountsByOrder, sortCategoriesByOrder & stampOrderIndices preserve custom positions across sync/import', () => {
+  const rawCats: any[] = [
+    { id: 'c1', name: 'Food', type: 'expense' },
+    { id: 'c2', name: 'Bills', type: 'expense', orderIndex: 0 },
+    { id: 'c3', name: 'Transport', type: 'expense' },
+  ];
+  const orderedCats = sortCategoriesByOrder(rawCats, ['c3', 'c1']);
+  assert.deepEqual(orderedCats.map((c) => c.id), ['c3', 'c1', 'c2']);
+  const stampedCats = stampOrderIndices(orderedCats);
+  assert.deepEqual(stampedCats.items.map((c) => c.orderIndex), [0, 1, 2]);
+  assert.deepEqual(stampedCats.orderIds, ['c3', 'c1', 'c2']);
+
+  const rawAccs: any[] = [
+    { id: 'a1', name: 'Cash', orderIndex: 2 },
+    { id: 'a2', name: 'Bank', orderIndex: 0 },
+    { id: 'a3', name: 'Wallet', orderIndex: 1 },
+  ];
+  const orderedAccs = sortAccountsByOrder(rawAccs, ['a3', 'a1', 'a2']);
+  assert.deepEqual(orderedAccs.map((a) => a.id), ['a3', 'a1', 'a2']);
+});
+
+// 21. Debts & Credits Engine: Multi-Person + Ordered Priority Settlement + Reconciliation
+test('21. Debts engine tracks multi-person debts, applies settlements strictly by priority, and prevents surplus leak', () => {
+  const resAlloc = allocateSettlementByPriority(
+    [
+      { debtTxId: 'd1', debtEntryId: 'e1', remainingAmount: 200 },
+      { debtTxId: 'd2', debtEntryId: 'e2', remainingAmount: 150 },
+    ],
+    500
+  );
+  assert.equal(resAlloc.totalApplied, 350);
+  assert.equal(resAlloc.unappliedSurplus, 150);
+  assert.equal(resAlloc.allocations.length, 2);
+
+  const txs: Transaction[] = [
+    {
+      id: 'tx_lent_group',
+      type: 'expense',
+      amount: 500,
+      date: '2026-11-10',
+      accountId: 'a1',
+      description: 'Lunch group',
+      createdAt: 1000,
+      debtDirection: 'lent',
+      debtEntries: [
+        { id: 'e_ali', personName: 'Ali', amount: 300, remainingAmount: 300 },
+        { id: 'e_sara', personName: 'Sara', amount: 200, remainingAmount: 200 },
+      ],
+    },
+    {
+      id: 'tx_borrow',
+      type: 'income',
+      amount: 100,
+      date: '2026-11-11',
+      accountId: 'a1',
+      description: 'Borrow Omar',
+      createdAt: 2000,
+      debtDirection: 'borrowed',
+      debtEntries: [{ id: 'e_omar', personName: 'Omar', amount: 100, remainingAmount: 100 }],
+    },
+    {
+      id: 'tx_settle_1',
+      type: 'income',
+      amount: 250,
+      date: '2026-11-12',
+      accountId: 'a1',
+      description: 'Ali paid back',
+      createdAt: 3000,
+      isDebtSettlement: true,
+      settlementAllocations: [
+        { debtTxId: 'tx_lent_group', debtEntryId: 'e_ali', appliedAmount: 250, orderIndex: 0 },
+      ],
+    },
+  ];
+
+  const { transactions: reconciled } = recalculateAllDebtBalances(txs);
+  const ali = reconciled[0].debtEntries!.find((e) => e.id === 'e_ali')!;
+  const sara = reconciled[0].debtEntries!.find((e) => e.id === 'e_sara')!;
+  assert.equal(ali.remainingAmount, 50);
+  assert.equal(sara.remainingAmount, 200);
+
+  const summary = summarizeDebts(reconciled);
+  assert.equal(summary.owedToMe, 250);
+  assert.equal(summary.owedByMe, 100);
+  assert.equal(summary.netBalance, 150);
 });
 
 console.log(`\n[solv] ALL ${passed} BILL SPLIT VERIFICATION SUITES PASSED ✓\n`);

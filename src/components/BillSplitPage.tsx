@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 import { navigateBack, useBackInterceptor } from '../context/NavigationContext';
 import { BillExtra, BillItem, BillPerson, BillSession, ExpenseBudgetPool } from '../types';
 import {
@@ -970,7 +971,7 @@ export const BillSplitPage: React.FC = () => {
               </div>
 
               {/* Clickable People Cards (tap any person for breakdown + multi-person combine total) */}
-              <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+              <HorizontalScrollStrip className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
                 {session.people
                   .filter((p) => p.approval === 'approved')
                   .map((person) => (
@@ -1000,7 +1001,7 @@ export const BillSplitPage: React.FC = () => {
                       </div>
                     </button>
                   ))}
-              </div>
+              </HorizontalScrollStrip>
 
               <BillReadOnlyItemsAndExtras
                 session={session}

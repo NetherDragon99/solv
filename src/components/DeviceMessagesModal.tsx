@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 import {
   Check,
   CheckCircle2,
@@ -521,7 +522,7 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
           </div>
 
           {activeTab === 'device' && (
-            <div className="flex items-center gap-1 overflow-x-auto">
+            <HorizontalScrollStrip className="flex items-center gap-1 overflow-x-auto">
               {([7, 30, 90, 0] as PeriodDaysOption[]).map((d) => {
                 const active = !customFromDate && periodDays === d;
                 const label =
@@ -557,7 +558,7 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
                 aria-label={t('customRange')}
                 className="min-h-[38px] px-2.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
               />
-            </div>
+            </HorizontalScrollStrip>
           )}
         </div>
 

@@ -19,6 +19,33 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.3',
+    isBeta: true,
+    releaseDate: 'November 30, 2026',
+    title: {
+      en: 'Beta v2.3.3: Debts Tracker, Smart Camera Pricing, Desktop Experience & Full Backups',
+      ar: 'بيتا v2.3.3: نظام الدائن والمدين، تسعير الكاميرا الدقيق، تجربة الكمبيوتر والباكاب الشامل',
+    },
+    highlights: {
+      en: [
+        'Debts & Credits Tracker: Track money you lent or borrowed right inside any transaction (including splitting one loan across multiple people), repay multiple debts in your chosen priority order, and view everything in the dedicated Debts screen from the sidebar.',
+        'Smarter Camera Pricing & Grouping: Now estimates current Egyptian retail prices, distinguishes full boxes and packs from single items, shows authenticity notes when counterfeits exist, and automatically combines repeated identical items into a single quantity.',
+        'Desktop & Laptop Polish: Mouse wheel and click-drag now scroll horizontal category and filter bars, mouse wheel over the bottom bar switches tabs, wide-screen layouts fit cleanly across desktop windows, and collapsed keypad spacing is neat and compact.',
+        'Expected Spend & Instant Smart Budget Linking: Manage Expected Spend per category with an inline Smart Budget link toggle that automatically keeps pool allocations in sync when edited or turned off.',
+        'Smart Budget Fixes & Account Self-Repair: Resets now ask for confirmation first, editing Bills recalculates remaining obligations accurately with live preview, and a one-tap Repair tool in Settings rebuilds balances, budgets, debts, and custom order.',
+        'Complete Cloud & Local Backups: Backups and cloud sync now preserve your custom Account and Category order along with Smart Budget, Camera Catalog, Device Messages, and Bill Splits.',
+      ],
+      ar: [
+        'ميزة الدائن والمدين الكاملة: سجّل السلف أو الديون داخل أي معاملة (حتى لو لأكثر من شخص في نفس المعاملة)، وسدّد أكثر من دين بالترتيب والأولوية اللي تحددها، مع صفحة كاملة في القائمة الجانبية بتوريك إجمالي اللي ليك واللي عليك.',
+        'تطوير تسعير الكاميرا الذكية وتجميع المكرر: الكاميرا أصبحت تعتمد أسعار التجزئة المصرية الحالية، وتفرق بين القطعة الواحدة والعلبة الكاملة، وتنبه للأصلي عند الحاجة، وكمان بتجمع المنتجات المتكررة في نفس الصورة بعددها بدل تكرارها.',
+        'دعم الكمبيوتر والشاشات الكبيرة: الشرائط الأفقية زي التصنيفات والفلاتر تقدر تحركها الآن ببكرة الماوس أو السحب، وبكرة الماوس على الشريط السفلي بتتنقل بين الصفحات، مع تخطيط متناسق للشاشات العريضة وتقليل المسافة الفارغة لما الكيبورد تنزل.',
+        'المبلغ المتوقع للفئة وربط الميزانية الذكية: تم تحويل حد الفئة إلى "الإنفاق المتوقع" مع زر ربط مباشر بالميزانية الذكية داخل نافذة الفئة يحدّث الحسبة تلقائياً مع أي تعديل أو إلغاء.',
+        'إصلاحات الميزانية الذكية وأداة الإصلاح التلقائي: زر إعادة الضبط بيأكد معاك الأول، وتعديل مخصص الفواتير بيحسب المتبقي صح مع معاينة فورية، وكمان أضفنا زر إصلاح في الإعدادات بيعيد بناء الأرصدة والديون والميزانية بضغطة واحدة.',
+        'حفظ كامل للترتيب والمميزات في الباكاب: النسخ الاحتياطي السحابي والمحلي أصبح يحفظ ترتيب الحسابات والفئات وكتالوج الكاميرا ورسائل الجهاز وتقسيم الفواتير وإعدادات الميزانية الذكية.',
+      ],
+    },
+  },
+  {
     version: '2.3.2',
     isBeta: true,
     releaseDate: 'November 29, 2026',

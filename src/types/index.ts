@@ -11,6 +11,22 @@ export type ManualFeeInputType = 'amount' | 'percent';
 export type ExpenseBudgetPool = 'daily' | 'fixed' | 'outings' | 'oneoff' | 'savings';
 export type OneOffFundingSource = 'daily' | 'savings' | 'outings';
 export type SmartBudgetPoolKey = 'savings' | 'fixed' | 'outings' | 'oneoff' | 'daily';
+export type DebtDirection = 'lent' | 'borrowed';
+
+export interface DebtPersonEntry {
+  id: string;
+  personName: string;
+  amount: number;
+  remainingAmount: number;
+  settledAt?: number;
+}
+
+export interface DebtSettlementAllocation {
+  debtTxId: string;
+  debtEntryId?: string;
+  appliedAmount: number;
+  orderIndex: number;
+}
 
 export interface InstaPayFeePreset {
   ratePercent: number; // default 0.1
@@ -56,6 +72,7 @@ export interface Account {
   color?: string;
   currency?: string; // Optional account currency (defaults to app base currency)
   accountRole?: AccountRole; // Defaults to 'spending' for existing accounts
+  orderIndex?: number;
   updatedAt?: number;
 }
 
@@ -64,8 +81,12 @@ export interface Category {
   name: string;
   icon: string; // Emoji
   type: 'expense' | 'income';
-  budgetLimit: number; // 0 means no budget
+  budgetLimit: number; // 0 means no expected spend
   orderIndex?: number;
+  smartBudgetLinked?: boolean;
+  smartBudgetPool?: ExpenseBudgetPool;
+  /** Last amount actually synced from this category into the linked Smart Budget pool */
+  smartBudgetSyncedAmount?: number;
   updatedAt?: number;
 }
 
@@ -124,6 +145,11 @@ export interface Transaction {
   billSplit?: TransactionBillSplitRef;
   scannedProductCode?: string;
   sourceSmsId?: string;
+  // Optional Debt & Credit fields (only attached when Debt/Settlement feature is enabled on this transaction)
+  debtDirection?: DebtDirection;
+  debtEntries?: DebtPersonEntry[];
+  isDebtSettlement?: boolean;
+  settlementAllocations?: DebtSettlementAllocation[];
 }
 
 export interface PendingTxProductMeta {
@@ -133,6 +159,9 @@ export interface PendingTxProductMeta {
   name: string;
   quantity?: number;
   unitPrice?: number;
+  packagingType?: 'unit' | 'pack';
+  packCount?: number;
+  authenticityNote?: string;
   categoryHint?: string;
   savedPrice?: number;
   serverPrice?: number;
@@ -144,7 +173,7 @@ export interface PendingTxProductMeta {
 }
 
 export interface PendingTxPrefillDraft {
-  source: 'camera' | 'sms';
+  source: 'camera' | 'sms' | 'debt';
   type?: TransactionType;
   amount?: number;
   taxOrFeeAmount?: number;
@@ -158,6 +187,13 @@ export interface PendingTxPrefillDraft {
   productItem?: PendingTxProductMeta;
   productItems?: PendingTxProductMeta[];
   smsMessageId?: string;
+  debtPreset?: {
+    enabled: boolean;
+    direction?: DebtDirection;
+    isSettlement?: boolean;
+    personName?: string;
+    preselectedDebts?: Array<{ debtTxId: string; debtEntryId?: string }>;
+  };
 }
 
 export type WeekStartDay = 'saturday' | 'sunday' | 'monday';
@@ -292,6 +328,7 @@ export interface SmartBudgetBaselineConfig {
   savings?: { type: 'percent'; value: number } | { type: 'fixed'; value: number };
   plannedFixedObligations?: number;
   fixedCategoryIds?: string[];
+  categoryPoolMap?: Record<string, ExpenseBudgetPool>;
   outingsBudget?: number;
   weekdayWeights?: Partial<Record<number, number>>;
   rolloverSetting?: 'spread' | 'sweep_to_savings';

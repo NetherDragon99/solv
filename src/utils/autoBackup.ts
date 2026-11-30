@@ -20,6 +20,9 @@ import { INITIAL_CATEGORIES } from './constants';
 import { migrateRecurringRule } from './recurring';
 import { formatVersionLabel, CURRENT_APP_VERSION } from './versionChecker';
 import { loadBillSplitBundle } from './billSplitStore';
+import { loadProductCatalogSync, ProductCatalogBundle } from './cameraCatalog';
+import { loadSmsInboxSync, SmsInboxStorageBundle } from './smsInboxStore';
+import { sortAccountsByOrder, sortCategoriesByOrder } from './ordering';
 
 export interface FullAppBackupPayload {
   version: string;
@@ -34,6 +37,9 @@ export interface FullAppBackupPayload {
   transactions: Transaction[];
   recurringTransactions?: RecurringTransaction[];
   billSplitData?: BillSplitStorageBundle;
+  productCatalog?: ProductCatalogBundle;
+  smsInboxData?: SmsInboxStorageBundle;
+  autoBackupConfig?: AutoBackupConfig;
   tombstones?: Record<string, Tombstone>;
   settings: AppSettings;
   sharedSpaces?: {
@@ -180,7 +186,14 @@ export async function executeAutoBackup(data: AppData): Promise<{ success: boole
     type: 'automated_backup',
     backupDate: new Date().toISOString(),
     ...data,
+    tombstones: data.tombstones || loadLocalTombstones(),
+    sharedSpaces: {
+      myFolders: loadMyShareFolders(),
+      receivedFolders: loadReceivedShareFolders(),
+    },
     billSplitData: loadBillSplitBundle(),
+    productCatalog: loadProductCatalogSync(),
+    smsInboxData: loadSmsInboxSync(),
   };
   const jsonStr = JSON.stringify(backupPayload, null, 2);
 
@@ -780,8 +793,9 @@ export async function fetchCloudAccountSnapshot(uid: string): Promise<{
     const catRef = ref(rtdb, `shared_accounts/g_${uid}_categories`);
     const budRef = ref(rtdb, `shared_accounts/g_${uid}_budgets`);
     const tombRef = ref(rtdb, `shared_accounts/g_${uid}_tombstones`);
+    const extrasRef = ref(rtdb, `shared_accounts/g_${uid}_extras`);
 
-    const [manSnap, txSnap, recSnap, accSnap, catSnap, budSnap, tombSnap] = await Promise.all([
+    const [manSnap, txSnap, recSnap, accSnap, catSnap, budSnap, tombSnap, extrasSnap] = await Promise.all([
       get(manifestRef).catch(() => null),
       get(txRef).catch(() => null),
       get(recRef).catch(() => null),
@@ -789,6 +803,7 @@ export async function fetchCloudAccountSnapshot(uid: string): Promise<{
       get(catRef).catch(() => null),
       get(budRef).catch(() => null),
       get(tombRef).catch(() => null),
+      get(extrasRef).catch(() => null),
     ]);
 
     const hasV4Manifest = manSnap && manSnap.exists() && manSnap.val();
@@ -804,11 +819,18 @@ export async function fetchCloudAccountSnapshot(uid: string): Promise<{
       const catVal = (catSnap && catSnap.exists() && catSnap.val()) || {};
       const budVal = (budSnap && budSnap.exists() && budSnap.val()) || {};
       const tombVal = (tombSnap && tombSnap.exists() && tombSnap.val()) || {};
+      const extrasVal = (extrasSnap && extrasSnap.exists() && extrasSnap.val()) || {};
 
       const txs = Object.values(txVal.items || {});
       const recurring = Object.values(recVal.items || {}).map((r: any) => migrateRecurringRule(r));
-      const accounts = Object.values(accVal.items || {});
-      const categories = Object.values(catVal.items || {});
+      const accounts = sortAccountsByOrder(
+        Object.values(accVal.items || {}) as Account[],
+        manVal.settings?.accountOrder
+      );
+      const categories = sortCategoriesByOrder(
+        Object.values(catVal.items || {}) as Category[],
+        manVal.settings?.categoryOrder
+      );
       const budgets = Object.values(budVal.items || {});
       const tombstones: Record<string, any> = tombVal.items || {};
 
@@ -826,7 +848,12 @@ export async function fetchCloudAccountSnapshot(uid: string): Promise<{
           budgets: budgets,
           tombstones: tombstones,
           settings: manVal.settings || {},
+          smartBudget: manVal.smartBudget || manVal.settings?.smartBudget,
           userProfile: manVal.profile || manVal.settings?.userProfile || {},
+          billSplitData: extrasVal.billSplitData,
+          productCatalog: extrasVal.productCatalog,
+          smsInboxData: extrasVal.smsInboxData,
+          sharedSpaces: extrasVal.sharedSpaces,
           updatedAt: Number(manVal.updatedAt || txVal.updatedAt || 0),
           ownerUid: uid,
         },
@@ -893,12 +920,22 @@ export async function writeV4ResolvedState(
     settings: AppSettings;
     userProfile?: any;
     tombstones?: Record<string, Tombstone>;
+    billSplitData?: BillSplitStorageBundle;
+    productCatalog?: ProductCatalogBundle;
+    smsInboxData?: SmsInboxStorageBundle;
+    sharedSpaces?: { myFolders: ShareFolder[]; receivedFolders: ShareFolder[] };
   }
 ): Promise<boolean> {
   if (!uid || !rtdb) return false;
   const now = syncNow();
 
   try {
+    // Preserve canonical array order even across RTDB object-map serialization
+    const orderedAccs = sortAccountsByOrder(state.accounts || [], state.settings?.accountOrder);
+    const orderedCats = sortCategoriesByOrder(state.categories || [], state.settings?.categoryOrder);
+    const accountOrderIds = orderedAccs.map((a) => a.id);
+    const categoryOrderIds = orderedCats.map((c) => c.id);
+
     // 1. Write Manifest Node: shared_accounts/g_manifest_${uid}
     const manifestRef = ref(rtdb, `shared_accounts/g_manifest_${uid}`);
     const effProfile = state.userProfile || state.settings?.userProfile || {};
@@ -909,6 +946,14 @@ export async function writeV4ResolvedState(
     const { joinBeta: _omitJoinBetaA, ...syncSafeSettings } = (state.settings || {}) as AppSettings;
     const stampedSettings = {
       ...syncSafeSettings,
+      accountOrder:
+        Array.isArray(syncSafeSettings.accountOrder) && syncSafeSettings.accountOrder.length > 0
+          ? syncSafeSettings.accountOrder
+          : accountOrderIds,
+      categoryOrder:
+        Array.isArray(syncSafeSettings.categoryOrder) && syncSafeSettings.categoryOrder.length > 0
+          ? syncSafeSettings.categoryOrder
+          : categoryOrderIds,
       updatedAt: now,
       ...(stampedSmartBudget ? { smartBudget: stampedSmartBudget } : {}),
     };
@@ -924,15 +969,23 @@ export async function writeV4ResolvedState(
     }
     await set(manifestRef, JSON.parse(JSON.stringify(manifestPayload)));
 
-    // 2. Write Six Flat Collection Nodes
+    // 2. Write Six Flat Collection Nodes (with explicit orderIndex preserved)
+    const stampedAccounts = orderedAccs.map((a, idx) => ({
+      ...a,
+      orderIndex: idx,
+    }));
+    const stampedCategories = orderedCats.map((c, idx) => ({
+      ...c,
+      orderIndex: idx,
+    }));
     const collections: Array<{
       name: 'transactions' | 'recurring' | 'accounts' | 'categories' | 'budgets' | 'tombstones';
       items: any[];
     }> = [
       { name: 'transactions', items: state.transactions || [] },
       { name: 'recurring', items: (state.recurringTransactions || []).map((r) => migrateRecurringRule(r)) },
-      { name: 'accounts', items: state.accounts || [] },
-      { name: 'categories', items: state.categories || [] },
+      { name: 'accounts', items: stampedAccounts },
+      { name: 'categories', items: stampedCategories },
       { name: 'budgets', items: state.budgets || [] },
       {
         name: 'tombstones',
@@ -959,6 +1012,35 @@ export async function writeV4ResolvedState(
         items: itemsMap,
       };
       await set(colRef, JSON.parse(JSON.stringify(colPayload)));
+    }
+
+    // 2b. Write Extras Node (billSplitData, productCatalog without heavy thumbnails, smsInbox rules, sharedSpaces)
+    try {
+      const rawCatalog = state.productCatalog || loadProductCatalogSync();
+      const slimCatalogItems: Record<string, any> = {};
+      for (const [k, v] of Object.entries(rawCatalog.itemsByCode || {})) {
+        if (!v) continue;
+        const { thumbnailDataUrl: _dropThumb, ...rest } = v;
+        slimCatalogItems[k] = rest;
+      }
+      const extrasPayload = {
+        ownerUid: uid,
+        accountName: 'extras',
+        updatedAt: now,
+        billSplitData: state.billSplitData || loadBillSplitBundle(),
+        productCatalog: {
+          ...rawCatalog,
+          itemsByCode: slimCatalogItems,
+        },
+        smsInboxData: state.smsInboxData || loadSmsInboxSync(),
+        sharedSpaces: state.sharedSpaces || {
+          myFolders: loadMyShareFolders(),
+          receivedFolders: loadReceivedShareFolders(),
+        },
+      };
+      await set(ref(rtdb, `shared_accounts/g_${uid}_extras`), JSON.parse(JSON.stringify(extrasPayload)));
+    } catch (extrasErr) {
+      console.warn('[AutoBackup] Extras sync note:', extrasErr);
     }
 
     // 3. Verify via read-back count check
@@ -1373,10 +1455,11 @@ export async function pullLatestRemoteState(uid: string): Promise<{
   categories?: Record<string, Category>;
   budgets?: Record<string, any>;
   tombstones?: Record<string, Tombstone>;
+  extras?: any;
 } | null> {
   if (!uid || !rtdb || !navigator.onLine) return null;
   try {
-    const [manSnap, txSnap, recSnap, accSnap, catSnap, budSnap, tombSnap] = await Promise.all([
+    const [manSnap, txSnap, recSnap, accSnap, catSnap, budSnap, tombSnap, extrasSnap] = await Promise.all([
       get(ref(rtdb, `shared_accounts/g_manifest_${uid}`)),
       get(ref(rtdb, `shared_accounts/g_${uid}_transactions`)),
       get(ref(rtdb, `shared_accounts/g_${uid}_recurring`)),
@@ -1384,6 +1467,7 @@ export async function pullLatestRemoteState(uid: string): Promise<{
       get(ref(rtdb, `shared_accounts/g_${uid}_categories`)),
       get(ref(rtdb, `shared_accounts/g_${uid}_budgets`)),
       get(ref(rtdb, `shared_accounts/g_${uid}_tombstones`)),
+      get(ref(rtdb, `shared_accounts/g_${uid}_extras`)).catch(() => null),
     ]);
 
     return {
@@ -1398,6 +1482,7 @@ export async function pullLatestRemoteState(uid: string): Promise<{
       categories: catSnap.exists() ? (catSnap.val()?.items || {}) : {},
       budgets: budSnap.exists() ? (budSnap.val()?.items || {}) : {},
       tombstones: tombSnap.exists() ? (tombSnap.val()?.items || {}) : {},
+      extras: extrasSnap && extrasSnap.exists() ? extrasSnap.val() : null,
     };
   } catch (err) {
     console.warn('[AutoBackup] Error in pullLatestRemoteState:', err);

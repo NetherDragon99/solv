@@ -2,6 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Download, CheckSquare, Square, X, ShieldCheck, Check } from 'lucide-react';
 import { AppData } from '../types';
+import { CURRENT_APP_VERSION } from '../utils/versionChecker';
+import { loadBillSplitBundle } from '../utils/billSplitStore';
+import { loadProductCatalogSync } from '../utils/cameraCatalog';
+import { loadSmsInboxSync } from '../utils/smsInboxStore';
+import { loadMyShareFolders, loadReceivedShareFolders } from '../utils/shareFolders';
+import { loadLocalTombstones } from '../utils/autoBackup';
+import { stampOrderIndices } from '../utils/ordering';
 
 interface ExportCustomizeModalProps {
   isOpen: boolean;
@@ -15,6 +22,7 @@ interface ExportOptions {
   categories: boolean;
   recurringRules: boolean;
   transactions: boolean;
+  addons: boolean;
 }
 
 const STORAGE_KEY = 'pwa_finance_export_preferences';
@@ -29,6 +37,7 @@ export const ExportCustomizeModal: React.FC<ExportCustomizeModalProps> = ({ isOp
       if (saved) {
         return {
           recurringRules: true,
+          addons: true,
           ...JSON.parse(saved),
         };
       }
@@ -40,6 +49,7 @@ export const ExportCustomizeModal: React.FC<ExportCustomizeModalProps> = ({ isOp
       categories: true,
       recurringRules: true,
       transactions: true,
+      addons: true,
     };
   });
 
@@ -68,7 +78,8 @@ export const ExportCustomizeModal: React.FC<ExportCustomizeModalProps> = ({ isOp
     options.accounts &&
     options.categories &&
     options.recurringRules &&
-    options.transactions;
+    options.transactions &&
+    options.addons;
 
   const handleToggleAll = () => {
     const nextVal = !isAllSelected;
@@ -79,6 +90,7 @@ export const ExportCustomizeModal: React.FC<ExportCustomizeModalProps> = ({ isOp
       categories: nextVal,
       recurringRules: nextVal,
       transactions: nextVal,
+      addons: nextVal,
     });
   };
 
@@ -90,36 +102,49 @@ export const ExportCustomizeModal: React.FC<ExportCustomizeModalProps> = ({ isOp
   };
 
   const handleExecuteExport = () => {
-    const exportData: Partial<AppData> & {
-      version: string;
-      exportDate: string;
-      appName: string;
-    } = {
-      version: '2.0.1',
+    const exportData: Partial<AppData> & Record<string, any> = {
+      version: CURRENT_APP_VERSION,
       exportDate: new Date().toISOString(),
       appName: 'solv',
     };
 
+    const stampedAccs = stampOrderIndices(accounts);
+    const stampedCats = stampOrderIndices(categories);
+
     if (options.accounts) {
-      exportData.accounts = accounts;
+      exportData.accounts = stampedAccs.items;
     }
     if (options.categories) {
-      exportData.categories = categories;
+      exportData.categories = stampedCats.items;
     }
     if (options.recurringRules && recurringTransactions) {
       exportData.recurringTransactions = recurringTransactions;
     }
     if (options.transactions) {
       exportData.transactions = transactions;
+      exportData.tombstones = loadLocalTombstones();
     }
     if (options.settings) {
-      exportData.settings = settings;
+      exportData.settings = {
+        ...settings,
+        accountOrder: settings.accountOrder?.length ? settings.accountOrder : stampedAccs.orderIds,
+        categoryOrder: settings.categoryOrder?.length ? settings.categoryOrder : stampedCats.orderIds,
+      };
     }
     if (options.profile && settings.userProfile) {
       if (!exportData.settings) {
         exportData.settings = { ...settings };
       }
       exportData.settings.userProfile = settings.userProfile;
+    }
+    if (options.addons) {
+      exportData.billSplitData = loadBillSplitBundle();
+      exportData.productCatalog = loadProductCatalogSync();
+      exportData.smsInboxData = loadSmsInboxSync();
+      exportData.sharedSpaces = {
+        myFolders: loadMyShareFolders(),
+        receivedFolders: loadReceivedShareFolders(),
+      };
     }
 
     const jsonStr = JSON.stringify(exportData, null, 2);
@@ -180,8 +205,15 @@ export const ExportCustomizeModal: React.FC<ExportCustomizeModalProps> = ({ isOp
       key: 'transactions',
       labelEn: 'Transactions & Audit History',
       labelAr: 'المعاملات وسجل التدقيق التاريخي',
-      descEn: 'Complete ledger of income, expense, and transfers with balances',
-      descAr: 'كافة المعاملات المسجلة مع الأرصدة التراكمية السابقة واللاحقة',
+      descEn: 'Complete ledger of income, expense, debts, and transfers with balances',
+      descAr: 'كافة المعاملات والديون والتحويلات مع الأرصدة التراكمية السابقة واللاحقة',
+    },
+    {
+      key: 'addons',
+      labelEn: t('exportAddonsTitle'),
+      labelAr: t('exportAddonsTitle'),
+      descEn: t('exportAddonsDesc'),
+      descAr: t('exportAddonsDesc'),
     },
   ];
 

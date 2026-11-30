@@ -73,6 +73,9 @@ const CameraTransactionScannerModal = React.lazy(() =>
 const DeviceMessagesModal = React.lazy(() =>
   import('./components/DeviceMessagesModal').then((m) => ({ default: m.DeviceMessagesModal }))
 );
+const DebtsView = React.lazy(() =>
+  import('./views/DebtsView').then((m) => ({ default: m.DebtsView }))
+);
 import { FloatingPendingTransactionsBar } from './components/FloatingPendingTransactionsBar';
 import {
   DeviceSmsMessage,
@@ -271,6 +274,8 @@ const MainAppContent: React.FC = () => {
     isAccountMultiSelect,
     clearAccountSelection,
     clearGlobalSelection,
+    isDebtsViewOpen,
+    setIsDebtsViewOpen,
   } = useApp();
 
   const [pendingSmsProposals, setPendingSmsProposals] = useState<DeviceSmsMessage[]>(() =>
@@ -406,7 +411,8 @@ const MainAppContent: React.FC = () => {
     !!selectedAccountId ||
     isBillSplitOpen ||
     isCameraScannerOpen ||
-    isDeviceMessagesOpen;
+    isDeviceMessagesOpen ||
+    isDebtsViewOpen;
 
   // Capture PWA beforeinstallprompt event immediately in React state and window.deferredPwaPrompt
   const [deferredPwaPrompt, setDeferredPwaPrompt] = useState<any>(() => {
@@ -1011,6 +1017,28 @@ const MainAppContent: React.FC = () => {
                   }
                 >
                   <BillSplitPage />
+                </React.Suspense>
+              </LazyChunkErrorBoundary>
+            </div>
+          )}
+
+          {isDebtsViewOpen && (
+            <div className="fixed inset-0 z-40 bg-[var(--bg-primary)] animate-in slide-in-from-right rtl:slide-in-from-left duration-250 flex flex-col overflow-hidden">
+              <LazyChunkErrorBoundary
+                isOpen={isDebtsViewOpen}
+                isArabic={settings.language === 'ar'}
+                onClose={() => setIsDebtsViewOpen(false)}
+              >
+                <React.Suspense
+                  fallback={
+                    <div className="w-full h-[100dvh] bg-[var(--bg-primary)] p-6 space-y-4">
+                      <div className="h-12 rounded-2xl bg-[var(--bg-secondary)] animate-pulse" />
+                      <div className="h-24 rounded-2xl bg-[var(--bg-secondary)] animate-pulse" />
+                      <div className="h-44 rounded-2xl bg-[var(--bg-secondary)] animate-pulse" />
+                    </div>
+                  }
+                >
+                  <DebtsView />
                 </React.Suspense>
               </LazyChunkErrorBoundary>
             </div>

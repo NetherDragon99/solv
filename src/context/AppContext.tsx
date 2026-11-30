@@ -10,6 +10,10 @@ import React, {
 } from 'react';
 import { debouncedPersist, flushOfflineQueue } from '../utils/persistQueue';
 import { loadBillSplitBundle, importBillSplitBundle } from '../utils/billSplitStore';
+import { loadProductCatalogSync, importProductCatalogBundle } from '../utils/cameraCatalog';
+import { loadSmsInboxSync, importSmsInboxBundle } from '../utils/smsInboxStore';
+import { sortAccountsByOrder, sortCategoriesByOrder, stampOrderIndices } from '../utils/ordering';
+import { recalculateAllDebtBalances } from '../utils/debts';
 
 /**
  * Wraps every mutator in a permanently stable callback (useCallback with [] deps) that always
@@ -42,6 +46,8 @@ import {
   RecurringTransaction,
   Tombstone,
   BudgetAdjustment,
+  ExpenseBudgetPool,
+  SmartBudgetBaselineConfig,
   SmartBudgetPoolKey,
   PendingTxPrefillDraft,
 } from '../types';
@@ -240,6 +246,18 @@ interface AppContextType {
   setIsCameraScannerOpen: (open: boolean) => void;
   isDeviceMessagesOpen: boolean;
   setIsDeviceMessagesOpen: (open: boolean) => void;
+  isDebtsViewOpen: boolean;
+  setIsDebtsViewOpen: (open: boolean) => void;
+  openAddTxModalWithDebt: (preset?: PendingTxPrefillDraft['debtPreset']) => void;
+  repairAppLedgerAndBudgets: () => Promise<{
+    accountsChecked: number;
+    balancesCorrected: number;
+    txsReindexed: number;
+    budgetFieldsRepaired: number;
+    debtBalancesFixed: number;
+    orderRepaired: number;
+  }>;
+  syncCategorySmartBudgetLink: (nextCat: Category, prevCat?: Category) => void;
   executeManualRecurringRules: (ruleIds: string[]) => number;
   processDueRecurring: (showUserToast?: boolean) => number;
   closeAddTxModal: () => void;
@@ -339,7 +357,7 @@ interface AppContextType {
   setEditingShareId: (id: string | null) => void;
 
   // Categories CRUD
-  addCategory: (cat: Omit<Category, 'id'>) => void;
+  addCategory: (cat: Omit<Category, 'id'>) => Category;
   updateCategory: (cat: Category) => void;
   deleteCategory: (id: string) => void;
   reorderCategories: (orderedIds: string[]) => void;
@@ -522,8 +540,12 @@ export type AppActionsContextType = Pick<
   | 'setIsSidebarOpen'
   | 'openAddTxModal'
   | 'openAddTxModalWithDraft'
+  | 'openAddTxModalWithDebt'
   | 'setIsCameraScannerOpen'
   | 'setIsDeviceMessagesOpen'
+  | 'setIsDebtsViewOpen'
+  | 'repairAppLedgerAndBudgets'
+  | 'syncCategorySmartBudgetLink'
   | 'closeAddTxModal'
   | 'executeManualRecurringRules'
   | 'openEditTxModal'
@@ -717,6 +739,7 @@ export type AppUIContextType = Pick<
   | 'pendingTxDraft'
   | 'isCameraScannerOpen'
   | 'isDeviceMessagesOpen'
+  | 'isDebtsViewOpen'
 >;
 
 const AppContext = createContext<AppContextType | null>(null);
@@ -771,6 +794,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [pendingTxDraft, setPendingTxDraft] = useState<PendingTxPrefillDraft | null>(null);
   const [isCameraScannerOpen, setIsCameraScannerOpen] = useState<boolean>(false);
   const [isDeviceMessagesOpen, setIsDeviceMessagesOpen] = useState<boolean>(false);
+  const [isDebtsViewOpen, setIsDebtsViewOpen] = useState<boolean>(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [editingRecurring, setEditingRecurring] = useState<RecurringTransaction | null>(null);
   const [viewingTx, setViewingTx] = useState<Transaction | null>(null);
@@ -1146,7 +1170,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       propagateTransactionToLinkedSpaces('delete', tx, accounts).catch(() => {});
     }
     const updatedParentsToPush: Transaction[] = [];
-    const updatedList = transactions
+    let updatedList = transactions
       .filter((t) => !expandedIds.has(t.id))
       .map((t) => {
         if (deletedFeeParentIds.has(t.id)) {
@@ -1162,6 +1186,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
         return t;
       });
+    if (txsToDelete.some((t) => t.isDebtSettlement)) {
+      updatedList = recalculateAllDebtBalances(updatedList).transactions;
+    }
+
     setTransactions(updatedList);
     const synced = syncAllAccountBalances(accounts, updatedList);
     setAccounts(synced);
@@ -1194,6 +1222,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       return tx;
     });
+
     setTransactions(updatedList);
     clearTxSelection();
     showToast(
@@ -2764,6 +2793,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const effectiveSettings = overrideSettings || settings;
     const now = Date.now();
     const uid = auth.currentUser?.uid || effectiveSettings.userProfile?.uid || '';
+    const stampedAccs = stampOrderIndices(accounts);
+    const stampedCats = stampOrderIndices(categories);
     return {
       version: CURRENT_APP_VERSION,
       backupDate: new Date().toISOString(),
@@ -2771,17 +2802,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       updatedAt: now,
       ownerUid: uid,
       accountName: effectiveSettings.userProfile?.name || 'Cloud Backup',
-      accounts,
-      categories,
+      accounts: stampedAccs.items,
+      categories: stampedCats.items,
       transactions,
       recurringTransactions,
       tombstones: loadLocalTombstones(),
-      settings: effectiveSettings,
+      settings: {
+        ...effectiveSettings,
+        accountOrder: effectiveSettings.accountOrder?.length
+          ? effectiveSettings.accountOrder
+          : stampedAccs.orderIds,
+        categoryOrder: effectiveSettings.categoryOrder?.length
+          ? effectiveSettings.categoryOrder
+          : stampedCats.orderIds,
+      },
       sharedSpaces: {
         myFolders: loadMyShareFolders(),
         receivedFolders: loadReceivedShareFolders(),
       },
       billSplitData: loadBillSplitBundle(),
+      productCatalog: loadProductCatalogSync(),
+      smsInboxData: loadSmsInboxSync(),
       userProfile: {
         name: effectiveSettings.userProfile?.name || 'User',
         numericId: effectiveSettings.userProfile?.numericId || '',
@@ -2823,11 +2864,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         )
       : transactionsRef.current;
 
+    const targetAccountOrder = Array.isArray(d.settings?.accountOrder)
+      ? d.settings.accountOrder
+      : settingsRef.current.accountOrder;
+    const targetCategoryOrder = Array.isArray(d.settings?.categoryOrder)
+      ? d.settings.categoryOrder
+      : settingsRef.current.categoryOrder;
+
     if (Array.isArray(d.accounts) && d.accounts.length > 0) {
-      setAccounts(syncAllAccountBalances(d.accounts, filteredTxs));
+      setAccounts(
+        sortAccountsByOrder(syncAllAccountBalances(d.accounts, filteredTxs), targetAccountOrder)
+      );
     }
     if (Array.isArray(d.categories) && d.categories.length > 0) {
-      setCategories(d.categories);
+      setCategories(sortCategoriesByOrder(d.categories, targetCategoryOrder));
     }
     if (Array.isArray(d.transactions)) {
       setTransactions(filteredTxs);
@@ -2852,6 +2902,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           : prev.userProfile,
         smartBudget: d.smartBudget || d.settings.smartBudget || prev.smartBudget,
       }));
+    }
+    if (d.billSplitData && typeof d.billSplitData === 'object') {
+      importBillSplitBundle(d.billSplitData, 'merge');
+    }
+    if (d.productCatalog && typeof d.productCatalog === 'object') {
+      importProductCatalogBundle(d.productCatalog, 'merge');
+    }
+    if (d.smsInboxData && typeof d.smsInboxData === 'object') {
+      importSmsInboxBundle(d.smsInboxData, 'merge');
     } else if (d.smartBudget) {
       setSettings((prev) => ({
         ...prev,
@@ -2980,7 +3039,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
         if (changed) {
           isApplyingRemoteSyncRef.current = true;
-          const nextAccs = syncAllAccountBalances(Array.from(localMap.values()), transactionsRef.current);
+          const nextAccs = sortAccountsByOrder(
+            syncAllAccountBalances(Array.from(localMap.values()), transactionsRef.current),
+            settingsRef.current.accountOrder
+          );
           setAccounts(nextAccs);
           setTimeout(() => {
             isApplyingRemoteSyncRef.current = false;
@@ -3015,7 +3077,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
         if (changed) {
           isApplyingRemoteSyncRef.current = true;
-          setCategories(Array.from(localMap.values()));
+          setCategories(
+            sortCategoriesByOrder(Array.from(localMap.values()), settingsRef.current.categoryOrder)
+          );
           setTimeout(() => {
             isApplyingRemoteSyncRef.current = false;
           }, 100);
@@ -3130,6 +3194,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             }
             return next;
           });
+          if (Array.isArray(remoteSettings?.accountOrder) && remoteSettings.accountOrder.length > 0) {
+            setAccounts((prevAccs) => sortAccountsByOrder(prevAccs, remoteSettings.accountOrder));
+          }
+          if (Array.isArray(remoteSettings?.categoryOrder) && remoteSettings.categoryOrder.length > 0) {
+            setCategories((prevCats) => sortCategoriesByOrder(prevCats, remoteSettings.categoryOrder));
+          }
           setTimeout(() => {
             isApplyingRemoteSyncRef.current = false;
           }, 100);
@@ -3252,8 +3322,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
       }
       if (accsChanged || txsChanged) {
+        const remoteAccOrder = remote.manifest?.settings?.accountOrder;
         const remainingAccounts = Array.from(accMap.values());
-        const syncedAccounts = syncAllAccountBalances(remainingAccounts, nextTxs);
+        const syncedAccounts = sortAccountsByOrder(
+          syncAllAccountBalances(remainingAccounts, nextTxs),
+          Array.isArray(remoteAccOrder) && remoteAccOrder.length > 0
+            ? remoteAccOrder
+            : settingsRef.current.accountOrder
+        );
         setAccounts(syncedAccounts);
       }
 
@@ -3280,7 +3356,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
       }
       if (catsChanged) {
-        setCategories(Array.from(catMap.values()));
+        const remoteCatOrder = remote.manifest?.settings?.categoryOrder;
+        setCategories(
+          sortCategoriesByOrder(
+            Array.from(catMap.values()),
+            Array.isArray(remoteCatOrder) && remoteCatOrder.length > 0
+              ? remoteCatOrder
+              : settingsRef.current.categoryOrder
+          )
+        );
       }
 
       // Reconcile recurring
@@ -3335,6 +3419,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             }
             return next;
           });
+          if (Array.isArray(remoteSettings?.accountOrder) && remoteSettings.accountOrder.length > 0) {
+            setAccounts((prevAccs) => sortAccountsByOrder(prevAccs, remoteSettings.accountOrder));
+          }
+          if (Array.isArray(remoteSettings?.categoryOrder) && remoteSettings.categoryOrder.length > 0) {
+            setCategories((prevCats) => sortCategoriesByOrder(prevCats, remoteSettings.categoryOrder));
+          }
+        }
+      }
+
+      if (remote.extras) {
+        if (remote.extras.billSplitData) {
+          importBillSplitBundle(remote.extras.billSplitData, 'merge');
+        }
+        if (remote.extras.productCatalog) {
+          importProductCatalogBundle(remote.extras.productCatalog, 'merge');
+        }
+        if (remote.extras.smsInboxData) {
+          importSmsInboxBundle(remote.extras.smsInboxData, 'merge');
         }
       }
 
@@ -3936,6 +4038,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setIsAddTxModalOpen(true);
   };
 
+  const openAddTxModalWithDebt = (preset?: PendingTxPrefillDraft['debtPreset']) => {
+    const inferredType = preset?.isSettlement
+      ? preset?.direction === 'lent'
+        ? 'income'
+        : 'expense'
+      : preset?.direction === 'borrowed'
+      ? 'income'
+      : 'expense';
+    openAddTxModalWithDraft({
+      source: 'debt',
+      type: inferredType,
+      debtPreset: {
+        enabled: true,
+        ...preset,
+      },
+    });
+  };
+
   const closeAddTxModal = () => {
     setIsAddTxModalOpen(false);
     setEditingTx(null);
@@ -4197,6 +4317,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
 
+    if (newTx.isDebtSettlement && Array.isArray(newTx.settlementAllocations) && newTx.settlementAllocations.length > 0) {
+      const debtRecalc = recalculateAllDebtBalances(updatedTransactions);
+      updatedTransactions = debtRecalc.transactions;
+    }
+
     setTransactions(updatedTransactions);
 
     // Sync account balances (deducts X + F from source account and adds X to destination account)
@@ -4221,6 +4346,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         triggerGranularPush(() => writeGranularDelta(uid, 'categories', catToPush, isSyncUnlockedRef.current));
       }
       triggerGranularPush(() => writeGranularDelta(uid, 'transactions', newTx, isSyncUnlockedRef.current));
+      if (newTx.isDebtSettlement && Array.isArray(newTx.settlementAllocations)) {
+        const touchedIds = new Set(newTx.settlementAllocations.map((a) => a.debtTxId));
+        updatedTransactions
+          .filter((t) => touchedIds.has(t.id))
+          .forEach((debtTx) => {
+            triggerGranularPush(() => writeGranularDelta(uid, 'transactions', debtTx, isSyncUnlockedRef.current));
+          });
+      }
     }
 
     showToast(t('savedSuccess'), 'success');
@@ -4342,6 +4475,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
 
+    const prevTxBeforeEdit = transactions.find((t) => t.id === finalTx.id);
+    if (finalTx.isDebtSettlement || prevTxBeforeEdit?.isDebtSettlement || finalTx.debtDirection) {
+      updatedList = recalculateAllDebtBalances(updatedList).transactions;
+      const refreshedFinal = updatedList.find((t) => t.id === finalTx.id);
+      if (refreshedFinal) finalTx = refreshedFinal;
+    }
+
     setTransactions(updatedList);
 
     const syncedAccounts = syncAllAccountBalances(accounts, updatedList);
@@ -4409,9 +4549,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }
 
-    const updatedList = transactions
+    let updatedList = transactions
       .filter((t) => !idsToDelete.has(t.id))
       .map((t) => (clearedParentTx && t.id === clearedParentTx.id ? clearedParentTx : t));
+    if (txToDelete?.isDebtSettlement) {
+      updatedList = recalculateAllDebtBalances(updatedList).transactions;
+    }
+
     setTransactions(updatedList);
 
     const syncedAccounts = syncAllAccountBalances(accounts, updatedList);
@@ -4613,26 +4757,40 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   // CRUD CATEGORIES
-  const addCategory = (catData: Omit<Category, 'id'>) => {
+  const addCategory = (catData: Omit<Category, 'id'>): Category => {
+    const nowTs = Date.now();
     const newCat: Category = {
       ...catData,
-      id: `cat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: `cat_${nowTs}_${Math.random().toString(36).slice(2, 6)}`,
       orderIndex: categories.length,
+      updatedAt: nowTs,
     };
-    setCategories((prev) => [...prev, newCat]);
+    const nextCats = [...categories, newCat];
+    setCategories(nextCats);
+    setSettings((prev) => {
+      const next: AppSettings = {
+        ...prev,
+        categoryOrder: nextCats.map((c) => c.id),
+        updatedAt: nowTs,
+      };
+      saveSettings(next);
+      return next;
+    });
 
     if (auth.currentUser && isSyncUnlockedRef.current) {
       triggerGranularPush(() => writeGranularDelta(auth.currentUser!.uid, 'categories', newCat, isSyncUnlockedRef.current));
     }
 
     showToast(t('savedSuccess'), 'success');
+    return newCat;
   };
 
   const updateCategory = (updatedCat: Category) => {
-    setCategories((prev) => prev.map((c) => (c.id === updatedCat.id ? updatedCat : c)));
+    const stamped = { ...updatedCat, updatedAt: Date.now() };
+    setCategories((prev) => prev.map((c) => (c.id === stamped.id ? stamped : c)));
 
     if (auth.currentUser && isSyncUnlockedRef.current) {
-      triggerGranularPush(() => writeGranularDelta(auth.currentUser!.uid, 'categories', updatedCat, isSyncUnlockedRef.current));
+      triggerGranularPush(() => writeGranularDelta(auth.currentUser!.uid, 'categories', stamped, isSyncUnlockedRef.current));
     }
 
     showToast(t('updatedSuccess'), 'success');
@@ -4650,24 +4808,43 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const reorderCategories = (orderedIds: string[]) => {
+    const nowTs = syncNow();
     const map = new Map(categories.map((c) => [c.id, c]));
-    const reordered: Category[] = [];
-    orderedIds.forEach((id, idx) => {
+    const reorderedRaw: Category[] = [];
+    orderedIds.forEach((id) => {
       const cat = map.get(id);
       if (cat) {
-        reordered.push({ ...cat, orderIndex: idx });
+        reorderedRaw.push(cat);
         map.delete(id);
       }
     });
-    // Append any unmentioned categories
     map.forEach((cat) => {
-      reordered.push({ ...cat, orderIndex: reordered.length });
+      reorderedRaw.push(cat);
     });
+    const stamped = stampOrderIndices(reorderedRaw);
+    const reordered = stamped.items.map((c) => ({ ...c, updatedAt: nowTs }));
     setCategories(reordered);
-    setSettings((prev) => ({ ...prev, categoryOrder: orderedIds }));
+    saveCategories(reordered);
+
+    const nextSettings: AppSettings = {
+      ...settingsRef.current,
+      categoryOrder: stamped.orderIds,
+      updatedAt: nowTs,
+    };
+    setSettings(nextSettings);
+    saveSettings(nextSettings);
+
+    if (auth.currentUser && isSyncUnlockedRef.current) {
+      const uid = auth.currentUser.uid;
+      triggerGranularPush(() => writeGranularManifest(uid, nextSettings, nextSettings.userProfile, isSyncUnlockedRef.current));
+      reordered.forEach((c) => {
+        triggerGranularPush(() => writeGranularDelta(uid, 'categories', c, isSyncUnlockedRef.current));
+      });
+    }
   };
 
   const reorderAccounts = (ordered: string[] | Account[]) => {
+    const nowTs = syncNow();
     let orderedIds: string[] = [];
     if (ordered.length > 0 && typeof ordered[0] === 'object') {
       orderedIds = (ordered as Account[]).map((a) => a.id);
@@ -4675,20 +4852,333 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       orderedIds = ordered as string[];
     }
     const map = new Map(accounts.map((a) => [a.id, a]));
-    const reordered: Account[] = [];
+    const reorderedRaw: Account[] = [];
     orderedIds.forEach((id) => {
       const acc = map.get(id);
       if (acc) {
-        reordered.push(acc);
+        reorderedRaw.push(acc);
         map.delete(id);
       }
     });
     map.forEach((acc) => {
-      reordered.push(acc);
+      reorderedRaw.push(acc);
     });
+    const stamped = stampOrderIndices(reorderedRaw);
+    const reordered = stamped.items.map((a) => ({ ...a, updatedAt: nowTs }));
     setAccounts(reordered);
     saveAccounts(reordered);
-    setSettings((prev) => ({ ...prev, accountOrder: orderedIds }));
+
+    const nextSettings: AppSettings = {
+      ...settingsRef.current,
+      accountOrder: stamped.orderIds,
+      updatedAt: nowTs,
+    };
+    setSettings(nextSettings);
+    saveSettings(nextSettings);
+
+    if (auth.currentUser && isSyncUnlockedRef.current) {
+      const uid = auth.currentUser.uid;
+      triggerGranularPush(() => writeGranularManifest(uid, nextSettings, nextSettings.userProfile, isSyncUnlockedRef.current));
+      reordered.forEach((a) => {
+        triggerGranularPush(() => writeGranularDelta(uid, 'accounts', a, isSyncUnlockedRef.current));
+      });
+    }
+  };
+
+  /**
+   * Synchronizes an expense category's inline Smart Budget link & Expected Spend amount
+   * with `settings.smartBudget` (linking, switching pool, adjusting amount, or unlinking cleanly).
+   */
+  const syncCategorySmartBudgetLink = (nextCat: Category, prevCat?: Category) => {
+    const sb = settingsRef.current.smartBudget;
+    const prevBaseline = sb?.baseline || {};
+    const prevLinked = Boolean(prevCat?.smartBudgetLinked);
+    const prevPool = prevCat?.smartBudgetPool;
+    const prevSyncedAmt = Math.max(0, Number(prevCat?.smartBudgetSyncedAmount) || 0);
+
+    const nextLinked = Boolean(nextCat.smartBudgetLinked) && nextCat.type === 'expense';
+    const nextPool = nextLinked ? nextCat.smartBudgetPool : undefined;
+    const nextSyncedAmt = nextLinked ? Math.max(0, Number(nextCat.smartBudgetSyncedAmount) || 0) : 0;
+
+    if (!prevLinked && !nextLinked) return;
+
+    const nowTs = syncNow();
+    const fixedSet = new Set<string>(prevBaseline.fixedCategoryIds || []);
+    const nextCatPoolMap: Record<string, ExpenseBudgetPool> = {
+      ...(prevBaseline.categoryPoolMap || {}),
+    };
+
+    // Remove previous links for this category
+    fixedSet.delete(nextCat.id);
+    delete nextCatPoolMap[nextCat.id];
+
+    // Apply new link
+    if (nextLinked && nextPool) {
+      if (nextPool === 'fixed') {
+        fixedSet.add(nextCat.id);
+      }
+      nextCatPoolMap[nextCat.id] = nextPool;
+    }
+
+    // Reconcile pool money amounts (only for fixed / outings / oneoff — daily automatically absorbs remainder!)
+    const applyPoolDelta = (
+      pool: ExpenseBudgetPool | undefined,
+      deltaMajor: number,
+      draftBaseline: SmartBudgetBaselineConfig
+    ) => {
+      if (!pool || deltaMajor === 0 || pool === 'daily' || pool === 'savings') return;
+      const deltaMinor = Math.round(deltaMajor * 100);
+      const prevPoolsCfg = { ...(draftBaseline.poolsConfig || {}) } as any;
+      if (pool === 'fixed') {
+        const curMinor =
+          prevPoolsCfg.fixed?.minorUnits ??
+          Math.round((draftBaseline.plannedFixedObligations || 0) * 100);
+        const nextMinor = Math.max(0, curMinor + deltaMinor);
+        draftBaseline.plannedFixedObligations = nextMinor / 100;
+        prevPoolsCfg.fixed = { ...(prevPoolsCfg.fixed || { mode: 'amount', percent: 0 }), minorUnits: nextMinor };
+      } else if (pool === 'outings') {
+        const curMinor =
+          prevPoolsCfg.outings?.minorUnits ??
+          Math.round((draftBaseline.outingsBudget || 0) * 100);
+        const nextMinor = Math.max(0, curMinor + deltaMinor);
+        draftBaseline.outingsBudget = nextMinor / 100;
+        prevPoolsCfg.outings = { ...(prevPoolsCfg.outings || { mode: 'amount', percent: 0 }), minorUnits: nextMinor };
+      } else if (pool === 'oneoff') {
+        const curMinor =
+          prevPoolsCfg.oneoff?.minorUnits ??
+          Math.round((draftBaseline.oneOffBudget || 0) * 100);
+        const nextMinor = Math.max(0, curMinor + deltaMinor);
+        draftBaseline.oneOffBudget = nextMinor / 100;
+        prevPoolsCfg.oneoff = { ...(prevPoolsCfg.oneoff || { mode: 'amount', percent: 0 }), minorUnits: nextMinor };
+      }
+      draftBaseline.poolsConfig = prevPoolsCfg;
+    };
+
+    const nextBaseline: SmartBudgetBaselineConfig = {
+      ...prevBaseline,
+      fixedCategoryIds: Array.from(fixedSet),
+      categoryPoolMap: nextCatPoolMap,
+    };
+
+    if (prevLinked && prevPool === nextPool && nextLinked) {
+      applyPoolDelta(nextPool, nextSyncedAmt - prevSyncedAmt, nextBaseline);
+    } else {
+      if (prevLinked && prevSyncedAmt > 0) {
+        applyPoolDelta(prevPool, -prevSyncedAmt, nextBaseline);
+      }
+      if (nextLinked && nextSyncedAmt > 0) {
+        applyPoolDelta(nextPool, nextSyncedAmt, nextBaseline);
+      }
+    }
+
+    const nextSettings: AppSettings = {
+      ...settingsRef.current,
+      smartBudget: {
+        baseline: nextBaseline,
+        overrides: sb?.overrides || {},
+        adjustments: sb?.adjustments,
+        updatedAt: nowTs,
+      },
+      updatedAt: nowTs,
+    };
+    setSettings(nextSettings);
+    saveSettings(nextSettings);
+    if (auth.currentUser && isSyncUnlockedRef.current) {
+      const uid = auth.currentUser.uid;
+      triggerGranularPush(() => writeGranularManifest(uid, nextSettings, nextSettings.userProfile, isSyncUnlockedRef.current));
+    }
+  };
+
+  /**
+   * Self-healing tool: rebuilds all account balances & transfer audit chains chronologically,
+   * recalculates Smart Budget consistency & cycle overrides, reconciles open debts from
+   * settlement records, and synchronizes custom Account & Category ordering everywhere.
+   */
+  const repairAppLedgerAndBudgets = async (): Promise<{
+    accountsChecked: number;
+    balancesCorrected: number;
+    txsReindexed: number;
+    budgetFieldsRepaired: number;
+    debtBalancesFixed: number;
+    orderRepaired: number;
+  }> => {
+    const nowTs = syncNow();
+    const curAccs = accountsRef.current;
+    const curCats = categoriesRef.current;
+    const curTxs = transactionsRef.current;
+    const curSettings = settingsRef.current;
+
+    // 1. Clean orphan fee rows + recompute transfer before/after balances chronologically
+    const accMap = new Map(curAccs.map((a) => [a.id, a]));
+    const txIdSet = new Set(curTxs.map((t) => t.id));
+    let txsReindexed = 0;
+
+    let repairedTxs = curTxs
+      .filter((t) => {
+        if (!t || !t.id) return false;
+        if (t.feeOfTransferId && !txIdSet.has(t.feeOfTransferId)) {
+          txsReindexed++;
+          return false;
+        }
+        return true;
+      })
+      .sort(compareTxChronologicallyDesc);
+
+    repairedTxs = repairedTxs.map((tx) => {
+      if (tx.type === 'transfer' && tx.toAccountId) {
+        const fromAcc = accMap.get(tx.accountId);
+        const toAcc = accMap.get(tx.toAccountId);
+        if (fromAcc && toAcc) {
+          const fromHist = getHistoricalBalance(tx.id, fromAcc, repairedTxs);
+          const toHist = getHistoricalBalance(tx.id, toAcc, repairedTxs);
+          if (
+            tx.fromBalanceBefore !== fromHist.balanceBefore ||
+            tx.fromBalanceAfter !== fromHist.balanceAfter ||
+            tx.toBalanceBefore !== toHist.balanceBefore ||
+            tx.toBalanceAfter !== toHist.balanceAfter
+          ) {
+            txsReindexed++;
+            return {
+              ...tx,
+              fromBalanceBefore: fromHist.balanceBefore,
+              fromBalanceAfter: fromHist.balanceAfter,
+              toBalanceBefore: toHist.balanceBefore,
+              toBalanceAfter: toHist.balanceAfter,
+              updatedAt: nowTs,
+            };
+          }
+        }
+      }
+      return tx;
+    });
+
+    // 2. Reconcile all open debt entries against actual settlement transactions
+    const debtRes = recalculateAllDebtBalances(repairedTxs);
+    repairedTxs = debtRes.transactions;
+    const debtBalancesFixed = debtRes.fixedCount;
+
+    // 3. Recompute all account balances & repair custom ordering
+    const sortedAccs = sortAccountsByOrder(curAccs, curSettings.accountOrder);
+    const recalculatedAccs = syncAllAccountBalances(sortedAccs, repairedTxs);
+    let balancesCorrected = 0;
+    recalculatedAccs.forEach((acc) => {
+      const prev = accMap.get(acc.id);
+      if (prev && Math.abs((prev.balance || 0) - (acc.balance || 0)) > 0.009) {
+        balancesCorrected++;
+      }
+    });
+
+    const stampedAccs = stampOrderIndices(recalculatedAccs);
+    const sortedCats = sortCategoriesByOrder(curCats, curSettings.categoryOrder);
+    const stampedCats = stampOrderIndices(sortedCats);
+
+    let orderRepaired = 0;
+    if (JSON.stringify(curSettings.accountOrder || []) !== JSON.stringify(stampedAccs.orderIds)) {
+      orderRepaired++;
+    }
+    if (JSON.stringify(curSettings.categoryOrder || []) !== JSON.stringify(stampedCats.orderIds)) {
+      orderRepaired++;
+    }
+
+    // 4. Repair Smart Budget consistency (clean stale override pool overrides & deleted IDs)
+    let budgetFieldsRepaired = 0;
+    let nextSmartBudget = curSettings.smartBudget;
+    if (nextSmartBudget) {
+      const validAccSet = new Set(stampedAccs.items.map((a) => a.id));
+      const validCatSet = new Set(stampedCats.items.map((c) => c.id));
+      const baseline = { ...(nextSmartBudget.baseline || {}) };
+
+      if (Array.isArray(baseline.includedAccountIds)) {
+        const cleaned = baseline.includedAccountIds.filter((id) => validAccSet.has(id));
+        if (cleaned.length !== baseline.includedAccountIds.length) {
+          baseline.includedAccountIds = cleaned;
+          budgetFieldsRepaired++;
+        }
+      }
+      if (Array.isArray(baseline.fixedCategoryIds)) {
+        const cleaned = baseline.fixedCategoryIds.filter((id) => validCatSet.has(id));
+        if (cleaned.length !== baseline.fixedCategoryIds.length) {
+          baseline.fixedCategoryIds = cleaned;
+          budgetFieldsRepaired++;
+        }
+      }
+      if (baseline.categoryPoolMap) {
+        const cleanedMap: Record<string, ExpenseBudgetPool> = {};
+        Object.entries(baseline.categoryPoolMap).forEach(([cid, p]) => {
+          if (validCatSet.has(cid)) cleanedMap[cid] = p;
+          else budgetFieldsRepaired++;
+        });
+        baseline.categoryPoolMap = cleanedMap;
+      }
+
+      const cleanedOverrides: Record<string, any> = {};
+      if (nextSmartBudget.overrides && typeof nextSmartBudget.overrides === 'object') {
+        Object.entries(nextSmartBudget.overrides).forEach(([cycleKey, ov]) => {
+          if (!ov || typeof ov !== 'object') return;
+          const nextOv = { ...ov };
+          if (
+            nextOv.plannedFixedObligations !== undefined ||
+            nextOv.poolsConfig !== undefined ||
+            nextOv.outingsBudget !== undefined ||
+            nextOv.oneOffBudget !== undefined
+          ) {
+            delete nextOv.plannedFixedObligations;
+            delete nextOv.poolsConfig;
+            delete nextOv.outingsBudget;
+            delete nextOv.oneOffBudget;
+            delete nextOv.savings;
+            budgetFieldsRepaired++;
+          }
+          cleanedOverrides[cycleKey] = nextOv;
+        });
+      }
+
+      nextSmartBudget = {
+        ...nextSmartBudget,
+        baseline,
+        overrides: cleanedOverrides,
+        updatedAt: nowTs,
+      };
+    }
+
+    const nextSettings: AppSettings = {
+      ...curSettings,
+      accountOrder: stampedAccs.orderIds,
+      categoryOrder: stampedCats.orderIds,
+      smartBudget: nextSmartBudget,
+      updatedAt: nowTs,
+    };
+
+    setTransactions(repairedTxs);
+    setAccounts(stampedAccs.items);
+    setCategories(stampedCats.items);
+    setSettings(nextSettings);
+
+    saveTransactions(repairedTxs);
+    saveAccounts(stampedAccs.items);
+    saveCategories(stampedCats.items);
+    saveSettings(nextSettings);
+
+    if (auth.currentUser && isSyncUnlockedRef.current && navigator.onLine) {
+      await writeV4ResolvedState(auth.currentUser.uid, {
+        transactions: repairedTxs,
+        recurringTransactions: recurringTransactionsRef.current,
+        accounts: stampedAccs.items,
+        categories: stampedCats.items,
+        settings: nextSettings,
+        userProfile: nextSettings.userProfile,
+        tombstones: loadLocalTombstones(),
+      }).catch(() => {});
+    }
+
+    return {
+      accountsChecked: stampedAccs.items.length,
+      balancesCorrected,
+      txsReindexed,
+      budgetFieldsRepaired,
+      debtBalancesFixed,
+      orderRepaired,
+    };
   };
 
   // SETTINGS
@@ -4921,10 +5411,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         );
       }
 
-      const syncedAccounts = syncAllAccountBalances(targetAccounts, targetTxs);
+      const targetAccOrder = Array.isArray((data as any).settings?.accountOrder)
+        ? (data as any).settings.accountOrder
+        : settingsRef.current.accountOrder;
+      const targetCatOrder = Array.isArray((data as any).settings?.categoryOrder)
+        ? (data as any).settings.categoryOrder
+        : settingsRef.current.categoryOrder;
+
+      const syncedAccounts = sortAccountsByOrder(
+        syncAllAccountBalances(targetAccounts, targetTxs),
+        targetAccOrder
+      );
 
       setAccounts(syncedAccounts);
-      setCategories(targetCategories);
+      setCategories(sortCategoriesByOrder(targetCategories, targetCatOrder));
       setTransactions(targetTxs);
       if (Array.isArray(data.recurringTransactions)) {
         const localRecMap = new Map<string, RecurringTransaction>(
@@ -4937,13 +5437,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
 
       if (data.settings && typeof data.settings === 'object') {
+        const { joinBeta: _localBetaIgnored, ...safeSettings } = data.settings as AppSettings;
         setSettings((prev) => ({
           ...prev,
-          ...data.settings,
+          ...safeSettings,
+          joinBeta: prev.joinBeta,
           userProfile: data.settings?.userProfile
             ? { ...prev.userProfile, ...data.settings.userProfile }
             : prev.userProfile,
         }));
+      }
+      if ((data as any).billSplitData && typeof (data as any).billSplitData === 'object') {
+        importBillSplitBundle((data as any).billSplitData, 'merge');
+      }
+      if ((data as any).productCatalog && typeof (data as any).productCatalog === 'object') {
+        importProductCatalogBundle((data as any).productCatalog, 'merge');
+      }
+      if ((data as any).smsInboxData && typeof (data as any).smsInboxData === 'object') {
+        importSmsInboxBundle((data as any).smsInboxData, 'merge');
       }
 
       showToast(t('importedSuccess'), 'success');
@@ -4983,6 +5494,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         if (result.updatedRecurring) {
           setRecurringTransactions(result.updatedRecurring);
         }
+      }
+      if (config.importSettings !== false && result.updatedSettings) {
+        setSettings(result.updatedSettings);
       }
 
       // Automatically trigger cloud backup sync immediately
@@ -5202,10 +5716,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       : transactionsRef.current;
 
     if (Array.isArray(data.accounts) && data.accounts.length > 0) {
-      setAccounts(syncAllAccountBalances(data.accounts, filteredTxs));
+      setAccounts(
+        sortAccountsByOrder(
+          syncAllAccountBalances(data.accounts, filteredTxs),
+          data.settings?.accountOrder || settingsRef.current.accountOrder
+        )
+      );
     }
     if (Array.isArray(data.categories) && data.categories.length > 0) {
-      setCategories(data.categories);
+      setCategories(
+        sortCategoriesByOrder(
+          data.categories,
+          data.settings?.categoryOrder || settingsRef.current.categoryOrder
+        )
+      );
     }
     if (Array.isArray(data.transactions)) {
       setTransactions(filteredTxs);
@@ -5220,9 +5744,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setRecurringTransactions(mergedRecs);
     }
     if (data.settings && typeof data.settings === 'object') {
+      const { joinBeta: _ignoredBeta, ...safeSettings } = data.settings;
       setSettings((prev) => ({
         ...prev,
-        ...data.settings,
+        ...safeSettings,
+        joinBeta: prev.joinBeta,
         userProfile: data.settings.userProfile
           ? { ...prev.userProfile, ...data.settings.userProfile }
           : prev.userProfile,
@@ -5238,6 +5764,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     if (data.billSplitData && typeof data.billSplitData === 'object') {
       importBillSplitBundle(data.billSplitData, 'replace');
+    }
+    if (data.productCatalog && typeof data.productCatalog === 'object') {
+      importProductCatalogBundle(data.productCatalog, 'replace');
+    }
+    if (data.smsInboxData && typeof data.smsInboxData === 'object') {
+      importSmsInboxBundle(data.smsInboxData, 'replace');
     }
     setTimeout(() => {
       isHydratingCloudRef.current = false;
@@ -5402,13 +5934,21 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       });
       const mergedRecurring = Array.from(recMap.values());
 
-      // Apply merged state
-      setCategories(mergedCategories);
-      setAccounts(mergedAccounts);
+      // Apply merged state preserving user order
+      const cloudOrderSettings = d.settings || {};
+      const mergedAccOrder = Array.isArray(cloudOrderSettings.accountOrder) && cloudOrderSettings.accountOrder.length > 0
+        ? cloudOrderSettings.accountOrder
+        : settingsRef.current.accountOrder;
+      const mergedCatOrder = Array.isArray(cloudOrderSettings.categoryOrder) && cloudOrderSettings.categoryOrder.length > 0
+        ? cloudOrderSettings.categoryOrder
+        : settingsRef.current.categoryOrder;
+
+      setCategories(sortCategoriesByOrder(mergedCategories, mergedCatOrder));
+      setAccounts(sortAccountsByOrder(mergedAccounts, mergedAccOrder));
       setTransactions(mergedTransactions);
       setRecurringTransactions(mergedRecurring);
 
-      // Merge shared spaces if any
+      // Merge shared spaces, bill split, product catalog, and SMS inbox if any
       if (d.sharedSpaces) {
         if (Array.isArray(d.sharedSpaces.myFolders)) {
           const existing = loadMyShareFolders();
@@ -5429,6 +5969,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
       if (d.billSplitData && typeof d.billSplitData === 'object') {
         importBillSplitBundle(d.billSplitData, 'merge');
+      }
+      if (d.productCatalog && typeof d.productCatalog === 'object') {
+        importProductCatalogBundle(d.productCatalog, 'merge');
+      }
+      if (d.smsInboxData && typeof d.smsInboxData === 'object') {
+        importSmsInboxBundle(d.smsInboxData, 'merge');
       }
 
       await hydrateAndPublishUserProfile(uid, d);
@@ -5746,8 +6292,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     openLiveBillView,
     closeLiveBillView,
     openAddTxModalWithDraft,
+    openAddTxModalWithDebt,
     setIsCameraScannerOpen,
     setIsDeviceMessagesOpen,
+    setIsDebtsViewOpen,
+    repairAppLedgerAndBudgets,
+    syncCategorySmartBudgetLink,
     resolveSyncConflict,
   });
 
@@ -5902,6 +6452,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       pendingTxDraft,
       isCameraScannerOpen,
       isDeviceMessagesOpen,
+      isDebtsViewOpen,
     }),
     [
       stable,
@@ -5965,6 +6516,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       pendingTxDraft,
       isCameraScannerOpen,
       isDeviceMessagesOpen,
+      isDebtsViewOpen,
     ]
   );
 

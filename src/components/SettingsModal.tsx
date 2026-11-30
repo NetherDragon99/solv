@@ -56,6 +56,7 @@ import {
   Sparkles,
   ExternalLink,
   Loader2,
+  Wrench,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { WeekStartDay, ThemeMode, MessageLanguageMode } from '../types';
@@ -98,6 +99,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     transactions,
     recurringTransactions,
     t,
+    repairAppLedgerAndBudgets,
   } = useApp();
 
   const isArabic = settings.language === 'ar';
@@ -126,6 +128,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const [isUpdateReady, setIsUpdateReady] = useState(() => getIsUpdateReady());
   const [newerStableInfo, setNewerStableInfo] = useState<StableReleaseCheckResult | null>(null);
   const [isStableNoticeDismissed, setIsStableNoticeDismissed] = useState(false);
+  const [isRepairing, setIsRepairing] = useState(false);
 
   useEffect(() => {
     const onUpdateReady = () => setIsUpdateReady(true);
@@ -1080,6 +1083,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 <span className="truncate">{t('restorePreUpdateSnapshot')}</span>
               </div>
               <ChevronRight className={`w-3.5 h-3.5 text-zinc-500 shrink-0 ${isArabic ? 'rotate-180' : ''}`} />
+            </button>
+
+            {/* Repair & Recalculate App Data */}
+            <button
+              type="button"
+              disabled={isRepairing}
+              onClick={async () => {
+                if (isRepairing || !repairAppLedgerAndBudgets) return;
+                setIsRepairing(true);
+                try {
+                  const result = await repairAppLedgerAndBudgets();
+                  showToast(
+                    isArabic
+                      ? `✅ تم الإصلاح: ${result.balancesCorrected} رصيد · ${result.debtBalancesFixed} دين · ${result.orderRepaired} ترتيب`
+                      : `✅ Repaired: ${result.balancesCorrected} balances · ${result.debtBalancesFixed} debts · ${result.orderRepaired} order`,
+                    'success',
+                    undefined,
+                    5000
+                  );
+                } catch {
+                  showToast(isArabic ? 'حدث خطأ أثناء الإصلاح' : 'Repair encountered an error', 'error');
+                } finally {
+                  setIsRepairing(false);
+                }
+              }}
+              className="w-full min-h-[44px] flex items-center justify-between p-3 rounded-xl bg-zinc-950/60 hover:bg-zinc-850 active:scale-98 border border-zinc-800/60 text-amber-300 hover:text-amber-200 text-xs font-semibold transition cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+                  {isRepairing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
+                </div>
+                <div className="min-w-0">
+                  <span className="block truncate">
+                    {isArabic ? 'إصلاح وإعادة حساب البيانات' : 'Repair & Recalculate App Data'}
+                  </span>
+                  <span className="block text-[10px] text-zinc-500 mt-0.5 truncate">
+                    {isArabic
+                      ? 'يصلح الأرصدة والترتيب والميزانية الذكية والديون'
+                      : 'Fixes balances, ordering, smart budget & debts'}
+                  </span>
+                </div>
+              </div>
+              {!isRepairing && <ChevronRight className={`w-3.5 h-3.5 text-zinc-500 shrink-0 ${isArabic ? 'rotate-180' : ''}`} />}
             </button>
           </div>
 

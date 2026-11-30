@@ -2,6 +2,7 @@ import React from 'react';
 import { TransferCard } from './TransferCard';
 import { Account, Transaction } from '../types';
 import { formatCurrency, formatTime12h, isManualAdjustment } from '../utils/dateCycle';
+import { getTransactionDebtEntries } from '../utils/debts';
 import { Check, RefreshCw } from 'lucide-react';
 import { useLongPress } from '../hooks/useLongPress';
 
@@ -249,7 +250,7 @@ const TransactionItemBase: React.FC<TransactionItemProps> = ({
 
           {/* Center: Title & Subtitle */}
           <div className="min-w-0 text-left rtl:text-right">
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
               <span className="text-sm font-bold text-white line-clamp-2 break-words group-hover:text-emerald-300 transition">
                 {title}
               </span>
@@ -260,6 +261,38 @@ const TransactionItemBase: React.FC<TransactionItemProps> = ({
                 >
                   <RefreshCw className="w-2.5 h-2.5 shrink-0" />
                   <span className="hidden xs:inline text-[9px]">{language === 'ar' ? 'دورية' : 'Recurring'}</span>
+                </span>
+              )}
+              {transaction.debtDirection && (() => {
+                const entries = getTransactionDebtEntries(transaction);
+                const rem = entries.reduce((acc, e) => acc + Math.max(0, e.remainingAmount), 0);
+                const isSettled = rem <= 0.009;
+                const isLent = transaction.debtDirection === 'lent';
+                return (
+                  <span
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border shrink-0 font-mono tabular-nums ${
+                      isSettled
+                        ? 'bg-zinc-800/80 text-zinc-400 border-zinc-700'
+                        : isLent
+                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35'
+                        : 'bg-rose-500/15 text-rose-400 border-rose-500/35'
+                    }`}
+                  >
+                    <span>
+                      {isSettled
+                        ? language === 'ar'
+                          ? 'مسدّد'
+                          : 'Settled'
+                        : isLent
+                        ? `${language === 'ar' ? 'ليا' : 'Lent'} · ${formatCurrency(rem, currencySymbol, language)}`
+                        : `${language === 'ar' ? 'علي' : 'Owed'} · ${formatCurrency(rem, currencySymbol, language)}`}
+                    </span>
+                  </span>
+                );
+              })()}
+              {transaction.isDebtSettlement && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-400 border border-sky-500/35 shrink-0">
+                  <span>{language === 'ar' ? 'تسوية' : 'Settlement'}</span>
                 </span>
               )}
             </div>

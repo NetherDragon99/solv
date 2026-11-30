@@ -49,6 +49,7 @@ export const Navigation: React.FC<{ isBarsVisible?: boolean }> = React.memo(({ i
     setIsCameraScannerOpen,
   } = useAppActions();
 
+  const { isDebtsViewOpen } = useAppUI();
   const isRtl = settings.language === 'ar';
   const [isFabMenuOpen, setIsFabMenuOpen] = useState<boolean>(false);
   const [hasActiveBillDraft, setHasActiveBillDraft] = useState<boolean>(() => Boolean(getActiveBillDraft()));
@@ -99,6 +100,7 @@ export const Navigation: React.FC<{ isBarsVisible?: boolean }> = React.memo(({ i
     activeSharedSnapshot ||
     activeShareDetailFolder ||
     isBillSplitOpen ||
+    isDebtsViewOpen ||
     isCameraScannerOpen ||
     isDeviceMessagesOpen ||
     isTxMultiSelect ||
@@ -238,6 +240,22 @@ export const Navigation: React.FC<{ isBarsVisible?: boolean }> = React.memo(({ i
       {/* Bottom Nav Bar with 5 tabs and responsive tablet scaling */}
       <nav
         data-hidden={!isNavVisible ? 'true' : undefined}
+        onWheel={(e) => {
+          if (!isNavVisible || activeIndex < 0) return;
+          const dy = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+          if (Math.abs(dy) < 4) return;
+          const now = Date.now();
+          const lastAt = Number(e.currentTarget.dataset.wheelAt || '0');
+          if (now - lastAt < 220) return;
+          const rawDir = dy > 0 ? 1 : -1;
+          const step = isRtl ? -rawDir : rawDir;
+          const nextIdx = (activeIndex + step + tabs.length) % tabs.length;
+          const nextTab = tabs[nextIdx];
+          if (nextTab && nextTab.key !== currentTab) {
+            e.currentTarget.dataset.wheelAt = String(now);
+            setCurrentTab(nextTab.key);
+          }
+        }}
         className="app-auto-nav fixed bottom-0 left-0 right-0 z-20 bg-[#07090b]/95 border-t border-zinc-800/80 safe-area-bottom"
       >
         <div className="w-full max-w-md md:max-w-3xl lg:max-w-5xl mx-auto h-16 md:h-20 px-2 md:px-6 grid grid-cols-5 items-center relative">

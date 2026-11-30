@@ -7,7 +7,7 @@ import {
 import React, { useState, useEffect, useRef } from 'react';
 import { navigateBack } from '../context/NavigationContext';
 import { useApp } from '../context/AppContext';
-import { X, Trash2, AlertTriangle } from 'lucide-react';
+import { X, Trash2, AlertTriangle, Link, Link2Off } from 'lucide-react';
 import { Category, TransactionType } from '../types';
 import { EMOJI_PICKER_GROUPS } from '../utils/constants';
 
@@ -24,12 +24,16 @@ export const CategoryModal: React.FC = () => {
     t,
     settings,
     showToast,
+    syncCategorySmartBudgetLink,
   } = useApp();
 
   const [name, setName] = useState('');
   const [icon, setIcon] = useState('🛍️');
   const [type, setType] = useState<TransactionType>('expense');
   const [budgetLimit, setBudgetLimit] = useState('');
+  const [smartBudgetLinked, setSmartBudgetLinked] = useState(false);
+  const [smartBudgetPool, setSmartBudgetPool] = useState<'daily' | 'fixed' | 'outings' | 'oneoff'>('daily');
+  const [smartBudgetSyncAmount, setSmartBudgetSyncAmount] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
 
@@ -49,11 +53,23 @@ export const CategoryModal: React.FC = () => {
         setIcon(editingCategory.icon || '🛍️');
         setType(editingCategory.type);
         setBudgetLimit(editingCategory.budgetLimit ? String(editingCategory.budgetLimit) : '');
+        setSmartBudgetLinked(editingCategory.smartBudgetLinked ?? false);
+        setSmartBudgetPool(
+          editingCategory.smartBudgetPool === 'fixed' ||
+            editingCategory.smartBudgetPool === 'outings' ||
+            editingCategory.smartBudgetPool === 'oneoff'
+            ? editingCategory.smartBudgetPool
+            : 'daily'
+        );
+        setSmartBudgetSyncAmount(editingCategory.smartBudgetSyncedAmount != null);
       } else {
         setName('');
         setIcon(defaultCategoryType === 'income' ? '💵' : '🛍️');
         setType(defaultCategoryType || 'expense');
         setBudgetLimit('');
+        setSmartBudgetLinked(false);
+        setSmartBudgetPool('daily');
+        setSmartBudgetSyncAmount(false);
       }
     } else if (isCategoryModalOpen && editingCategory) {
       // Live context update / background sync: NEVER overwrite fields while the user is actively focused or typing!
@@ -84,9 +100,19 @@ export const CategoryModal: React.FC = () => {
         name: trimmedName,
         icon,
         type: type === 'income' ? 'income' : 'expense',
-        budgetLimit: type === 'expense' ? parsedBudget : 0,
+        budgetLimit: parsedBudget,
+        ...(type === 'expense' ? {
+          smartBudgetLinked,
+          smartBudgetPool: smartBudgetLinked ? smartBudgetPool : undefined,
+          smartBudgetSyncedAmount: (smartBudgetLinked && smartBudgetSyncAmount) ? parsedBudget : undefined,
+        } : {
+          smartBudgetLinked: false,
+          smartBudgetPool: undefined,
+          smartBudgetSyncedAmount: undefined,
+        }),
       };
       updateCategory(updated);
+      if (syncCategorySmartBudgetLink) syncCategorySmartBudgetLink(updated, editingCategory);
       showToast(
         type === 'income'
           ? (settings.language === 'ar' ? 'تم حفظ الفئة كـ فئة واردة بنجاح' : 'Category updated and saved to Income Categories')
@@ -94,12 +120,20 @@ export const CategoryModal: React.FC = () => {
         'success'
       );
     } else {
-      addCategory({
+      const resolvedType: 'income' | 'expense' = type === 'income' ? 'income' : 'expense';
+      const catData: Omit<Category, 'id'> = {
         name: trimmedName,
         icon,
-        type: type === 'income' ? 'income' : 'expense',
-        budgetLimit: type === 'expense' ? parsedBudget : 0,
-      });
+        type: resolvedType,
+        budgetLimit: parsedBudget,
+        ...(resolvedType === 'expense' ? {
+          smartBudgetLinked,
+          smartBudgetPool: smartBudgetLinked ? smartBudgetPool : undefined,
+          smartBudgetSyncedAmount: (smartBudgetLinked && smartBudgetSyncAmount) ? parsedBudget : undefined,
+        } : {}),
+      };
+      const savedCat = addCategory(catData);
+      if (syncCategorySmartBudgetLink && savedCat) syncCategorySmartBudgetLink(savedCat as Category, undefined);
       showToast(
         type === 'income'
           ? (settings.language === 'ar' ? 'تمت إضافة الفئة الواردة بنجاح' : 'Income category added successfully')
@@ -279,29 +313,127 @@ export const CategoryModal: React.FC = () => {
             />
           </div>
 
-          {/* Monthly Budget Limit (only for expense) */}
+          {/* Expected Spend / Expected Income (for both expense & income) */}
+          <div>
+            <label className="block text-xs font-semibold text-zinc-400 mb-1.5">
+              {type === 'income'
+                ? (settings.language === 'ar' ? 'الدخل المتوقع' : 'Expected Income')
+                : (settings.language === 'ar' ? 'الإنفاق المتوقع' : 'Expected Spend')}
+              {' '}({settings.currencySymbol || '£'})
+            </label>
+            <input
+              ref={budgetInputRef}
+              type="text"
+              inputMode="decimal"
+              value={budgetLimit === '' || budgetLimit === '0' ? '' : formatDisplayNumber(budgetLimit)}
+              onFocus={selectNumericInputOnFocus}
+              onBlur={() => {
+                if (budgetLimit.trim() === '0') setBudgetLimit('');
+              }}
+              onChange={(e) => {
+                handleNumericInputChange(e, (cleaned) => {
+                  setBudgetLimit(cleaned);
+                });
+              }}
+              placeholder={settings.language === 'ar' ? '0 (بدون حد)' : '0 (No limit)'}
+              className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-blue-500 text-white text-base sm:text-sm font-mono outline-none transition placeholder:text-zinc-500"
+            />
+          </div>
+
+          {/* Smart Budget Link Toggle (expense only) */}
           {type === 'expense' && (
-            <div>
-              <label className="block text-xs font-semibold text-zinc-400 mb-1.5">
-                {t('monthlyBudgetLimit')} ({settings.currencySymbol || '£'})
-              </label>
-              <input
-                ref={budgetInputRef}
-                type="text"
-                inputMode="decimal"
-                value={budgetLimit === '' || budgetLimit === '0' ? '' : formatDisplayNumber(budgetLimit)}
-                onFocus={selectNumericInputOnFocus}
-                onBlur={() => {
-                  if (budgetLimit.trim() === '0') setBudgetLimit('');
-                }}
-                onChange={(e) => {
-                  handleNumericInputChange(e, (cleaned) => {
-                    setBudgetLimit(cleaned);
-                  });
-                }}
-                placeholder={settings.language === 'ar' ? '0 (بدون حد)' : '0 (No limit)'}
-                className="w-full px-4 py-3 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-blue-500 text-white text-base sm:text-sm font-mono outline-none transition placeholder:text-zinc-500"
-              />
+            <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3.5 space-y-3">
+              {/* Toggle Row */}
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  {smartBudgetLinked
+                    ? <Link className="w-4 h-4 text-blue-400 shrink-0" />
+                    : <Link2Off className="w-4 h-4 text-zinc-500 shrink-0" />}
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-zinc-200 leading-tight">
+                      {settings.language === 'ar' ? 'ربط بالميزانية الذكية' : 'Link to Smart Budget'}
+                    </p>
+                    {smartBudgetLinked && (
+                      <p className="text-[10px] text-zinc-500 mt-0.5 leading-tight">
+                        {settings.language === 'ar'
+                          ? 'المبالغ ستُحتسب تلقائياً في البند المحدد'
+                          : 'Spending auto-counts in the selected pool'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSmartBudgetLinked((p) => !p)}
+                  className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer ${
+                    smartBudgetLinked ? 'bg-blue-600' : 'bg-zinc-700'
+                  }`}
+                  aria-pressed={smartBudgetLinked}
+                >
+                  <span
+                    className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                      smartBudgetLinked ? 'translate-x-5 rtl:-translate-x-5' : 'translate-x-0.5 rtl:translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Pool Selector & Sync Amount (visible only when linked) */}
+              {smartBudgetLinked && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['daily', 'fixed', 'outings', 'oneoff'] as const).map((pool) => {
+                      const labels: Record<string, [string, string]> = {
+                        daily: ['يومي', 'Daily'],
+                        fixed: ['فواتير', 'Bills'],
+                        outings: ['ترفيه', 'Outings'],
+                        oneoff: ['طارئ', 'One-off'],
+                      };
+                      const [ar, en] = labels[pool];
+                      return (
+                        <button
+                          key={pool}
+                          type="button"
+                          onClick={() => setSmartBudgetPool(pool)}
+                          className={`py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                            smartBudgetPool === pool
+                              ? 'bg-blue-600 text-white shadow-md'
+                              : 'bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-700'
+                          }`}
+                        >
+                          {settings.language === 'ar' ? ar : en}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Sync Amount Toggle */}
+                  <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                    <div className="relative flex items-center">
+                      <input
+                        type="checkbox"
+                        checked={smartBudgetSyncAmount}
+                        onChange={(e) => setSmartBudgetSyncAmount(e.target.checked)}
+                        className="sr-only"
+                      />
+                      <div className={`w-4 h-4 rounded-md border-2 flex items-center justify-center transition ${
+                        smartBudgetSyncAmount ? 'bg-blue-600 border-blue-600' : 'border-zinc-600 bg-zinc-800'
+                      }`}>
+                        {smartBudgetSyncAmount && (
+                          <svg viewBox="0 0 12 10" className="w-2.5 h-2.5 text-white fill-none stroke-current stroke-[2]">
+                            <polyline points="1,5 4,8 11,1" />
+                          </svg>
+                        )}
+                      </div>
+                    </div>
+                    <span className="text-xs text-zinc-300">
+                      {settings.language === 'ar'
+                        ? 'مزامنة المبلغ المتوقع مع هذا البند'
+                        : 'Sync expected amount to this pool'}
+                    </span>
+                  </label>
+                </div>
+              )}
             </div>
           )}
 

@@ -2,9 +2,10 @@ import { TransferBadge } from './TransferBadge';
 import React, { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { navigateBack } from '../context/NavigationContext';
-import { X, Trash2, Edit3, ArrowRight, Share2, RefreshCw, ReceiptText } from 'lucide-react';
+import { X, Trash2, Edit3, ArrowRight, Share2, RefreshCw, ReceiptText, HandCoins } from 'lucide-react';
 import { getHistoricalBalance, getTransferHistoricalBalances } from '../utils/balanceEngine';
 import { formatCurrency, formatFullDateTime, isManualAdjustment } from '../utils/dateCycle';
+import { getTransactionDebtEntries } from '../utils/debts';
 
 export const TransactionDetailsModal: React.FC = () => {
   const {
@@ -475,6 +476,165 @@ export const TransactionDetailsModal: React.FC = () => {
             <p className="text-sm text-zinc-200 whitespace-pre-wrap break-words leading-relaxed">
               {viewingTx.description}
             </p>
+          </div>
+        )}
+
+        {/* Debt / Loan / Settlement Breakdown */}
+        {(viewingTx.debtDirection || viewingTx.isDebtSettlement) && (
+          <div className="p-3.5 rounded-2xl bg-zinc-900/90 border border-zinc-800/80 space-y-2.5 text-start">
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-zinc-800/70">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                <HandCoins className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>{t('debtToggleTitle')}</span>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  viewingTx.isDebtSettlement
+                    ? 'bg-sky-500/15 text-sky-300 border border-sky-500/35'
+                    : viewingTx.debtDirection === 'lent'
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'
+                    : 'bg-rose-500/15 text-rose-300 border border-rose-500/35'
+                }`}
+              >
+                {viewingTx.isDebtSettlement
+                  ? t('debtModeSettle')
+                  : viewingTx.debtDirection === 'lent'
+                  ? t('debtModeLent')
+                  : t('debtModeBorrowed')}
+              </span>
+            </div>
+
+            {viewingTx.debtDirection && (() => {
+              const entries = getTransactionDebtEntries(viewingTx);
+              const linkedSettlements = transactions.filter(
+                (st) =>
+                  st.isDebtSettlement &&
+                  Array.isArray(st.settlementAllocations) &&
+                  st.settlementAllocations.some((a) => a.debtTxId === viewingTx.id)
+              );
+              return (
+                <div className="space-y-2">
+                  {entries.map((entry) => {
+                    const settled = Math.max(0, entry.amount - entry.remainingAmount);
+                    const pct = entry.amount > 0 ? Math.min(100, (settled / entry.amount) * 100) : 0;
+                    const isSettled = entry.remainingAmount <= 0.009;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="p-2.5 rounded-xl bg-zinc-950/75 border border-zinc-800/70 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span dir="auto" className="font-bold text-white truncate">
+                            {entry.personName}
+                          </span>
+                          <span
+                            className={`font-mono font-bold tabular-nums ${
+                              isSettled
+                                ? 'text-zinc-400'
+                                : viewingTx.debtDirection === 'lent'
+                                ? 'text-emerald-400'
+                                : 'text-rose-400'
+                            }`}
+                          >
+                            {isSettled
+                              ? t('debtSettledBadge')
+                              : t('debtRemainingShort').replace(
+                                  '{amount}',
+                                  formatCurrency(entry.remainingAmount, currencySymbol, settings.language)
+                                )}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[10px] text-zinc-400 font-mono tabular-nums">
+                          <span>
+                            {settings.language === 'ar' ? 'الأصل:' : 'Original:'}{' '}
+                            {formatCurrency(entry.amount, currencySymbol, settings.language)}
+                          </span>
+                          {settled > 0.009 && (
+                            <span className="text-sky-300">
+                              {settings.language === 'ar' ? 'المسدّد:' : 'Settled:'}{' '}
+                              {formatCurrency(settled, currencySymbol, settings.language)}
+                            </span>
+                          )}
+                        </div>
+                        {entry.amount > 0 && settled > 0.009 && (
+                          <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                viewingTx.debtDirection === 'lent' ? 'bg-emerald-500' : 'bg-rose-500'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {linkedSettlements.length > 0 && (
+                    <div className="pt-1 space-y-1">
+                      <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+                        {settings.language === 'ar' ? 'سجل التسويات المرتبطة' : 'Settlement History'}
+                      </div>
+                      {linkedSettlements.map((st) => {
+                        const appliedForTx = (st.settlementAllocations || [])
+                          .filter((a) => a.debtTxId === viewingTx.id)
+                          .reduce((sum, a) => sum + (a.appliedAmount || 0), 0);
+                        return (
+                          <div
+                            key={st.id}
+                            className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-zinc-950/60 border border-zinc-800/60 text-zinc-300"
+                          >
+                            <span>{st.date}{st.description ? ` · ${st.description}` : ''}</span>
+                            <span className="font-mono font-bold text-sky-300 tabular-nums">
+                              {formatCurrency(appliedForTx, currencySymbol, settings.language)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {viewingTx.isDebtSettlement &&
+              Array.isArray(viewingTx.settlementAllocations) &&
+              viewingTx.settlementAllocations.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] text-zinc-400 font-medium">
+                    {t('debtDistributionPreview')}
+                  </div>
+                  {viewingTx.settlementAllocations.map((alloc, idx) => {
+                    const sourceDebt = transactions.find((tItem) => tItem.id === alloc.debtTxId);
+                    const matchedEntry = sourceDebt
+                      ? getTransactionDebtEntries(sourceDebt).find((e) => e.id === alloc.debtEntryId)
+                      : undefined;
+                    const label =
+                      matchedEntry?.personName ||
+                      sourceDebt?.description ||
+                      sourceDebt?.categoryName ||
+                      alloc.debtTxId;
+                    return (
+                      <div
+                        key={`${alloc.debtTxId}-${alloc.debtEntryId || idx}`}
+                        className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-zinc-950/75 border border-zinc-800/70 text-xs"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[9px] font-bold shrink-0">
+                            #{idx + 1}
+                          </span>
+                          <span dir="auto" className="font-semibold text-white truncate">
+                            {label}
+                          </span>
+                        </div>
+                        <span className="font-mono font-bold text-emerald-400 shrink-0 tabular-nums">
+                          {formatCurrency(alloc.appliedAmount, currencySymbol, settings.language)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
           </div>
         )}
 

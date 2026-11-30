@@ -464,9 +464,9 @@ const HomeViewBase: React.FC<{ isBarsVisible?: boolean }> = () => {
           }}
         >
           <div className="pb-16 sm:pb-20">
-            <div className="space-y-4 landscape:space-y-0 landscape:grid landscape:grid-cols-12 landscape:gap-5 landscape:items-start">
+            <div className="space-y-4 landscape:space-y-0 lg:space-y-0 landscape:grid lg:grid landscape:grid-cols-12 lg:grid-cols-12 landscape:gap-5 lg:gap-5 landscape:items-start lg:items-start">
             {/* Left Summary Column: Sticky on md/landscape with Quick Accounts Balance Breakdown */}
-            <div className="landscape:col-span-5 space-y-4 md:sticky landscape:sticky top-4 self-start max-h-[calc(100dvh-6rem)] overflow-y-auto no-scrollbar">
+            <div className="landscape:col-span-5 lg:col-span-5 space-y-4 md:sticky landscape:sticky lg:sticky top-4 self-start max-h-[calc(100dvh-6rem)] overflow-y-auto no-scrollbar">
               {/* Public Summary Block: INCOME (Green), EXPENSE (Red), BALANCE (Gold/White).
                   Crucial: Calculated ONLY from Public accounts (isPrivate === false)! */}
               <div className="p-6 landscape:p-4 rounded-3xl bg-zinc-900 border border-zinc-800/80 shadow-2xl relative overflow-hidden">
@@ -572,7 +572,7 @@ const HomeViewBase: React.FC<{ isBarsVisible?: boolean }> = () => {
             </div>
 
             {/* Collapsible Month & Day Transaction Blocks with Account Badge Hidden */}
-            <div className="landscape:col-span-7">
+            <div className="landscape:col-span-7 lg:col-span-7">
               <GroupedTransactionList
                 transactions={filteredTransactions}
                 emptyMessage={searchQuery ? (settings.language === 'ar' ? 'لا توجد نتائج بحث مطابقة' : 'No matching search results') : t('noTransactions')}

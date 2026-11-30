@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { useBackInterceptor } from '../context/NavigationContext';
-import { X, ArrowDown, ArrowUp, ArrowLeftRight, Calendar, Clock, Plus, ChevronDown, ChevronUp, LayoutGrid, RefreshCw, Trash2, CheckCircle2, AlertTriangle, AlertCircle, Check, PiggyBank, ShieldAlert, Wallet, Zap, Coins, TrendingUp, Sparkles, ReceiptText } from 'lucide-react';
-import { TransactionType, RecurringFrequency, RecurringTransaction, AdvancedScheduleConfig, Transaction, SavingsWithdrawalChoice, TaxFeeMode, TransferFeeMode, ManualFeeInputType, ExpenseBudgetPool } from '../types';
+import { X, ArrowDown, ArrowUp, ArrowLeftRight, Calendar, Clock, Plus, ChevronDown, ChevronUp, LayoutGrid, RefreshCw, Trash2, CheckCircle2, AlertTriangle, AlertCircle, Check, PiggyBank, ShieldAlert, Wallet, Zap, Coins, TrendingUp, Sparkles, ReceiptText, HandCoins, ArrowUpDown, UserPlus } from 'lucide-react';
+import { TransactionType, RecurringFrequency, RecurringTransaction, AdvancedScheduleConfig, Transaction, SavingsWithdrawalChoice, TaxFeeMode, TransferFeeMode, ManualFeeInputType, ExpenseBudgetPool, DebtDirection, DebtPersonEntry, DebtSettlementAllocation } from '../types';
 import { formatDateToYYYYMMDD, formatTimeToHHMM, formatCurrency, formatDisplayNumber } from '../utils/dateCycle';
 import { calculateNextDueDate, getScheduleSummaryText, migrateRecurringRule, normalizeHHMM, normalizeTimesList, getNextNOccurrences, OccurrencePreviewItem } from '../utils/recurring';
 import { evaluateSmartBudget, SmartBudgetEvaluation, parseLocalDate, normalizeExpenseBudgetPool, canSendSmartBudgetNotificationToday, markSmartBudgetNotificationSentToday } from '../utils/smartBudgetEngine';
@@ -17,6 +17,15 @@ import { getLocalizedCurrencySymbol } from '../utils/currencies';
 import { ShareFolder } from '../utils/shareFolders';
 import { persistCatalogProductDecision } from '../utils/cameraCatalog';
 import { markSmsMessageAccepted } from '../utils/smsInboxStore';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
+import {
+  allocateSettlementByPriority,
+  buildDebtItemViews,
+  collectKnownDebtPersonNames,
+  getTransactionDebtEntries,
+  makeDebtEntryKey,
+  OpenDebtEntryView,
+} from '../utils/debts';
 
 const TYPES: TransactionType[] = ['income', 'expense', 'transfer'];
 
@@ -231,6 +240,16 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const wheelAccRef = useRef<number>(0);
   const scrollTouchGestureRef = useRef<{ startX: number; anchorY: number } | null>(null);
   const [priceUpdateMode, setPriceUpdateMode] = useState<'update' | 'special'>('update');
+
+  // Optional Debt / Loan / Settlement state
+  const [debtEnabled, setDebtEnabled] = useState<boolean>(false);
+  const [debtMode, setDebtMode] = useState<'lent' | 'borrowed' | 'settlement'>('lent');
+  const [debtSectionExpanded, setDebtSectionExpanded] = useState<boolean>(false);
+  const [debtEntriesDraft, setDebtEntriesDraft] = useState<
+    Array<{ id: string; personName: string; amountStr: string }>
+  >([{ id: 'de_0', personName: '', amountStr: '' }]);
+  const [selectedSettlementKeys, setSelectedSettlementKeys] = useState<string[]>([]);
+  const [activePersonSuggestIdx, setActivePersonSuggestIdx] = useState<number | null>(null);
 
   const setKeypadCollapsedSafe = useCallback((next: boolean, immediate = false) => {
     if (!immediate) {
@@ -667,6 +686,41 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         setMonthDayTimes({});
         setSelectedDayOverrideToAdd('');
       }
+      // Hydrate Debt / Loan / Settlement fields from activeEditingTx
+      if (!isSharedMode && activeEditingTx.isDebtSettlement) {
+        setDebtEnabled(true);
+        setDebtMode('settlement');
+        setDebtSectionExpanded(true);
+        const sortedAllocs = [...(activeEditingTx.settlementAllocations || [])].sort(
+          (a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0)
+        );
+        setSelectedSettlementKeys(
+          sortedAllocs.map((a) => makeDebtEntryKey(a.debtTxId, a.debtEntryId))
+        );
+        setDebtEntriesDraft([{ id: 'de_0', personName: '', amountStr: '' }]);
+      } else if (!isSharedMode && activeEditingTx.debtDirection) {
+        setDebtEnabled(true);
+        setDebtMode(activeEditingTx.debtDirection);
+        setDebtSectionExpanded(true);
+        const normEntries = getTransactionDebtEntries(activeEditingTx);
+        setDebtEntriesDraft(
+          normEntries.length > 0
+            ? normEntries.map((e, idx) => ({
+                id: e.id || `de_${idx}`,
+                personName: e.personName === '—' ? '' : e.personName,
+                amountStr: e.amount > 0 ? String(e.amount) : '',
+              }))
+            : [{ id: `${activeEditingTx.id}_de_0`, personName: '', amountStr: '' }]
+        );
+        setSelectedSettlementKeys([]);
+      } else {
+        setDebtEnabled(false);
+        setDebtMode(activeEditingTx.type === 'income' ? 'borrowed' : 'lent');
+        setDebtSectionExpanded(false);
+        setDebtEntriesDraft([{ id: 'de_0', personName: '', amountStr: '' }]);
+        setSelectedSettlementKeys([]);
+      }
+      setActivePersonSuggestIdx(null);
     } else if (!isSharedMode && editingRecurring) {
       const r = migrateRecurringRule(editingRecurring);
       setType(r.type);
@@ -753,6 +807,12 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         setSelectedDayOverrideToAdd('');
         setAdvancedTab('weekdays');
       }
+      setDebtEnabled(false);
+      setDebtMode(r.type === 'income' ? 'borrowed' : 'lent');
+      setDebtSectionExpanded(false);
+      setDebtEntriesDraft([{ id: 'de_0', personName: '', amountStr: '' }]);
+      setSelectedSettlementKeys([]);
+      setActivePersonSuggestIdx(null);
     } else {
       const draft = !isSharedMode ? pendingTxDraft : null;
       const initType: TransactionType = draft?.type || 'expense';
@@ -824,6 +884,44 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         if (matched) defaultCat = matched;
       }
       setCategoryId(defaultCat ? defaultCat.id : '');
+      if (
+        initType === 'expense' &&
+        !defaultTxIsRecurring &&
+        defaultCat?.smartBudgetLinked &&
+        defaultCat?.smartBudgetPool
+      ) {
+        setBudgetPool(normalizeExpenseBudgetPool(defaultCat.smartBudgetPool, true));
+      }
+      if (draft?.debtPreset?.enabled) {
+        setDebtEnabled(true);
+        setDebtSectionExpanded(true);
+        if (draft.debtPreset.isSettlement) {
+          setDebtMode('settlement');
+          setSelectedSettlementKeys(
+            (draft.debtPreset.preselectedDebts || []).map((d) =>
+              makeDebtEntryKey(d.debtTxId, d.debtEntryId)
+            )
+          );
+          setDebtEntriesDraft([{ id: 'de_0', personName: '', amountStr: '' }]);
+        } else {
+          setDebtMode(draft.debtPreset.direction || (initType === 'income' ? 'borrowed' : 'lent'));
+          setDebtEntriesDraft([
+            {
+              id: 'de_0',
+              personName: draft.debtPreset.personName || '',
+              amountStr: initAmt !== '0' ? initAmt : '',
+            },
+          ]);
+          setSelectedSettlementKeys([]);
+        }
+      } else {
+        setDebtEnabled(false);
+        setDebtMode(initType === 'income' ? 'borrowed' : 'lent');
+        setDebtSectionExpanded(false);
+        setDebtEntriesDraft([{ id: 'de_0', personName: '', amountStr: '' }]);
+        setSelectedSettlementKeys([]);
+      }
+      setActivePersonSuggestIdx(null);
       setIsRecurring(Boolean(!isSharedMode && defaultTxIsRecurring));
       setRecurringFrequency('monthly');
       setSavedSimpleFrequency('monthly');
@@ -877,6 +975,19 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       }
       if (matchCat && (!categoryId || !categories.find((c) => c.id === categoryId && c.type === type))) {
         setCategoryId(matchCat.id);
+        if (
+          type === 'expense' &&
+          !userManuallyPickedPoolRef.current &&
+          matchCat.smartBudgetLinked &&
+          matchCat.smartBudgetPool
+        ) {
+          setBudgetPool(normalizeExpenseBudgetPool(matchCat.smartBudgetPool, true));
+        }
+      }
+      if (type === 'income' && debtMode === 'lent') {
+        setDebtMode('borrowed');
+      } else if (type === 'expense' && debtMode === 'borrowed') {
+        setDebtMode('lent');
       }
     }
   }, [type, settings.categoryOrder]);
@@ -1367,6 +1478,57 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const numericTaxAmount = (type === 'expense' || type === 'income') ? calculatedTaxFee : 0;
   const effectiveExpenseAmount = numericAmount + numericTaxAmount;
 
+  const knownDebtPeople = useMemo(
+    () => (isSharedMode ? [] : collectKnownDebtPersonNames(transactions)),
+    [isSharedMode, transactions]
+  );
+
+  // Eligible debts for settlement:
+  // - Income transaction = receiving money back -> settles 'lent' debts
+  // - Expense transaction = paying money back -> settles 'borrowed' debts
+  const openEligibleDebtsForSettlement = useMemo<OpenDebtEntryView[]>(() => {
+    if (isSharedMode || type === 'transfer') return [];
+    const targetDirection: DebtDirection = type === 'income' ? 'lent' : 'borrowed';
+    const editingAllocMap = new Map<string, number>();
+    if (activeEditingTx?.isDebtSettlement && Array.isArray(activeEditingTx.settlementAllocations)) {
+      activeEditingTx.settlementAllocations.forEach((a) => {
+        const k = makeDebtEntryKey(a.debtTxId, a.debtEntryId);
+        editingAllocMap.set(k, (editingAllocMap.get(k) || 0) + (a.appliedAmount || 0));
+      });
+    }
+    const items = buildDebtItemViews(transactions)
+      .filter((item) => item.direction === targetDirection && item.debtTxId !== activeEditingTx?.id)
+      .map((item) => {
+        // Add back any portion previously applied by this same transaction being edited
+        const restored = editingAllocMap.get(item.key) || 0;
+        const effectiveRemaining = Math.round((item.remainingAmount + restored) * 100) / 100;
+        return {
+          ...item,
+          remainingAmount: effectiveRemaining,
+        };
+      })
+      .filter(
+        (item) => item.remainingAmount > 0.009 || selectedSettlementKeys.includes(item.key)
+      );
+    return items;
+  }, [isSharedMode, type, transactions, activeEditingTx, selectedSettlementKeys]);
+
+  const settlementAllocPreview = useMemo(() => {
+    if (!debtEnabled || debtMode !== 'settlement' || type === 'transfer') {
+      return { allocations: [], totalApplied: 0, unappliedSurplus: 0 };
+    }
+    const mapByKey = new Map(openEligibleDebtsForSettlement.map((item) => [item.key, item]));
+    const orderedTargets = selectedSettlementKeys
+      .map((k) => mapByKey.get(k))
+      .filter((item): item is OpenDebtEntryView => Boolean(item))
+      .map((item) => ({
+        debtTxId: item.debtTxId,
+        debtEntryId: item.debtEntryId,
+        remainingAmount: item.remainingAmount,
+      }));
+    return allocateSettlementByPriority(orderedTargets, numericAmount);
+  }, [debtEnabled, debtMode, type, openEligibleDebtsForSettlement, selectedSettlementKeys, numericAmount]);
+
   const availableSourceBalance = useMemo(() => {
     if (!selectedAccount) return 0;
     let base = selectedAccount.balance;
@@ -1481,6 +1643,33 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           if (JSON.stringify(mr.advancedSchedule?.monthDayTimes || {}) !== JSON.stringify(monthDayTimes)) return true;
         }
       }
+      // Check Debt / Loan / Settlement changes
+      const origDebtEnabled = Boolean(activeEditingTx.debtDirection || activeEditingTx.isDebtSettlement);
+      if (origDebtEnabled !== debtEnabled) return true;
+      if (debtEnabled && type !== 'transfer') {
+        const origMode = activeEditingTx.isDebtSettlement
+          ? 'settlement'
+          : (activeEditingTx.debtDirection || 'lent');
+        if (origMode !== debtMode) return true;
+        if (debtMode === 'settlement') {
+          const origKeys = [...(activeEditingTx.settlementAllocations || [])]
+            .sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0))
+            .map((a) => makeDebtEntryKey(a.debtTxId, a.debtEntryId));
+          if (JSON.stringify(origKeys) !== JSON.stringify(selectedSettlementKeys)) return true;
+        } else {
+          const origEntries = getTransactionDebtEntries(activeEditingTx).map((e) => [
+            e.personName === '—' ? '' : e.personName,
+            e.amount,
+          ]);
+          const curEntries = debtEntriesDraft.map((e) => [
+            e.personName.trim(),
+            debtEntriesDraft.length === 1 && !e.amountStr.trim()
+              ? numAmt
+              : parseFloat(e.amountStr) || 0,
+          ]);
+          if (JSON.stringify(origEntries) !== JSON.stringify(curEntries)) return true;
+        }
+      }
     }
     return false;
   }, [
@@ -1488,6 +1677,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     recurringFrequency, isAdvancedSchedule, useWeekdayFilter, selectedDaysOfWeek, intervalWeeks, useMonthDayFilter,
     selectedDaysOfMonth, timesOfDay, hasCustomTimes, weekdayTimes, monthDayTimes, budgetPool, isSalary,
     isSavingsAllocation, savingsWithdrawalChoice, transferFeeMode, calculatedTransferFee, transferFeeBudgetPool, manualFeeInputType, manualFeeRawNumeric, manualFeeStr,
+    debtEnabled, debtMode, debtEntriesDraft, selectedSettlementKeys,
   ]);
 
   const smartBudgetConfigObj = useMemo(
@@ -1673,6 +1863,50 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         ? (chosenWithdrawalChoice || savingsWithdrawalChoice || 'just_moving')
         : undefined;
 
+    const builtDebtFields: Partial<Transaction> = (() => {
+      if (!debtEnabled || type === 'transfer') {
+        return {
+          debtDirection: undefined,
+          debtEntries: undefined,
+          isDebtSettlement: undefined,
+          settlementAllocations: undefined,
+        };
+      }
+      if (debtMode === 'settlement') {
+        return {
+          debtDirection: undefined,
+          debtEntries: undefined,
+          isDebtSettlement: true,
+          settlementAllocations: settlementAllocPreview.allocations,
+        };
+      }
+      const fallbackName = description.trim() || selectedCategory?.name || '—';
+      const cleanedEntries: DebtPersonEntry[] = (
+        debtEntriesDraft.length > 0
+          ? debtEntriesDraft
+          : [{ id: 'de_0', personName: '', amountStr: '' }]
+      ).map((e, idx) => {
+        const entryAmt =
+          debtEntriesDraft.length <= 1 && !e.amountStr.trim()
+            ? numericAmount
+            : Math.round(Math.max(0, parseFloat(e.amountStr) || 0) * 100) / 100;
+        const resolvedAmt = entryAmt > 0 ? entryAmt : idx === 0 && debtEntriesDraft.length <= 1 ? numericAmount : 0;
+        return {
+          id: e.id || `de_${idx}`,
+          personName: e.personName.trim() || fallbackName,
+          amount: resolvedAmt,
+          remainingAmount: resolvedAmt,
+        };
+      }).filter((e, idx) => e.amount > 0 || idx === 0);
+
+      return {
+        debtDirection: debtMode,
+        debtEntries: cleanedEntries,
+        isDebtSettlement: undefined,
+        settlementAllocations: undefined,
+      };
+    })();
+
     const payload = {
       type,
       amount: numericAmount,
@@ -1707,6 +1941,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         pendingTxDraft?.productItems?.[0]?.code ||
         editingTx?.scannedProductCode,
       sourceSmsId: pendingTxDraft?.smsMessageId || editingTx?.sourceSmsId,
+      ...builtDebtFields,
     };
 
     const buildRecurringFieldsPayload = () => {
@@ -2091,7 +2326,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             transform: isDragging && !prefersReducedMotion ? `translateX(${dragDeltaX * 0.15}px)` : 'none',
             transition: isDragging || prefersReducedMotion ? 'none' : 'transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1)',
             paddingBottom: isKeypadCollapsedOnScroll
-              ? 'calc(13rem + var(--kb-inset, 0px))'
+              ? 'calc(1.25rem + var(--kb-inset, 0px))'
               : 'calc(1rem + var(--kb-inset, 0px))',
           }}
           className="flex-1 overflow-y-auto overscroll-contain touch-pan-y px-5 py-3 space-y-3.5 kb-scroll-pad"
@@ -2178,13 +2413,29 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
               {/* Scanned Product Code(s) Badge + Inline Price-Difference Prompt Directly Below Price */}
               {!isSharedMode && pendingTxDraft?.productItems && pendingTxDraft.productItems.length > 1 ? (
-                <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-primary)]/40 text-[11px] font-bold text-[var(--accent-primary)]">
-                  <span>
-                    {t('txScannedItemsBadge').replace(
-                      '{count}',
-                      String(pendingTxDraft.productItems.length)
-                    )}
-                  </span>
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-primary)]/40 text-[11px] font-bold text-[var(--accent-primary)]">
+                    <span>
+                      {t('txScannedItemsBadge').replace(
+                        '{count}',
+                        String(pendingTxDraft.productItems.length)
+                      )}
+                    </span>
+                  </div>
+                  {pendingTxDraft.productItems.some((p) => p.packagingType === 'pack') && (
+                    <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold text-amber-300">
+                      <span>📦</span>
+                      <span>
+                        {t('camPackBadge').replace(
+                          '{count}',
+                          String(
+                            pendingTxDraft.productItems.find((p) => p.packagingType === 'pack')
+                              ?.packCount || 1
+                          )
+                        )}
+                      </span>
+                    </div>
+                  )}
                 </div>
               ) : !isSharedMode && !pendingTxDraft?.productItem && editingTx?.scannedProductCode ? (
                 <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]">
@@ -2195,11 +2446,33 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 </div>
               ) : !isSharedMode && pendingTxDraft?.productItem && (
                 <div className="mt-2 w-full max-w-md mx-auto space-y-2">
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]">
-                    <span>{t('txScannedCodeBadge')}</span>
-                    <span dir="ltr" className="font-bold text-[var(--accent-primary)]">
-                      {pendingTxDraft.productItem.code}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]">
+                      <span>{t('txScannedCodeBadge')}</span>
+                      <span dir="ltr" className="font-bold text-[var(--accent-primary)]">
+                        {pendingTxDraft.productItem.code}
+                      </span>
+                    </div>
+                    {pendingTxDraft.productItem.packagingType === 'pack' && (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-bold text-amber-300">
+                        <span>📦</span>
+                        <span>
+                          {t('camPackBadge').replace(
+                            '{count}',
+                            String(pendingTxDraft.productItem.packCount || 1)
+                          )}
+                        </span>
+                      </div>
+                    )}
+                    {pendingTxDraft.productItem.authenticityNote && (
+                      <div
+                        dir="auto"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-semibold text-emerald-300"
+                      >
+                        <span>✨</span>
+                        <span>{pendingTxDraft.productItem.authenticityNote}</span>
+                      </div>
+                    )}
                   </div>
 
                   {pendingTxDraft.productItem.savedPrice !== undefined &&
@@ -3825,6 +4098,410 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               </button>
             </div>
           )}
+
+          {/* Optional Debt / Loan / Settlement Section (Income & Expense, Non-Shared) */}
+          {!isSharedMode && (type === 'expense' || type === 'income') && (
+            <div className="pt-1">
+              <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 overflow-hidden">
+                {/* Accordion Header with Quick Switch */}
+                <div className="flex items-center justify-between px-3.5 py-2.5 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDebtSectionExpanded((prev) => !prev)}
+                    className="flex-1 flex items-center gap-2 text-start cursor-pointer min-w-0"
+                  >
+                    <HandCoins
+                      className={`w-4 h-4 shrink-0 ${
+                        debtEnabled ? 'text-amber-400' : 'text-zinc-400'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-bold text-white truncate">
+                          {t('debtToggleTitle')}
+                        </span>
+                        {debtEnabled && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              debtMode === 'settlement'
+                                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/35'
+                                : debtMode === 'lent'
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                                : 'bg-rose-500/20 text-rose-300 border border-rose-500/35'
+                            }`}
+                          >
+                            {debtMode === 'settlement'
+                              ? t('debtModeSettle')
+                              : debtMode === 'lent'
+                              ? t('debtModeLent')
+                              : t('debtModeBorrowed')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {debtSectionExpanded ? (
+                      <ChevronUp className="w-4 h-4 text-zinc-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-zinc-400 shrink-0" />
+                    )}
+                  </button>
+
+                  {/* Enable / Disable Toggle Switch */}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={debtEnabled}
+                    onClick={() => {
+                      const next = !debtEnabled;
+                      setDebtEnabled(next);
+                      if (next) {
+                        setDebtSectionExpanded(true);
+                        if (debtMode !== 'settlement') {
+                          setDebtMode(type === 'income' ? 'borrowed' : 'lent');
+                        }
+                      }
+                    }}
+                    className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 flex items-center ${
+                      debtEnabled ? 'bg-amber-500' : 'bg-zinc-700'
+                    }`}
+                  >
+                    <div
+                      className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                        debtEnabled
+                          ? isArabic
+                            ? '-translate-x-4'
+                            : 'translate-x-4'
+                          : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Expanded Body */}
+                {debtSectionExpanded && (
+                  <div className="px-3.5 pb-3 pt-1 border-t border-zinc-800/80 space-y-2.5">
+                    {/* Mode Pills */}
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDebtEnabled(true);
+                          setDebtMode('lent');
+                          if (type !== 'expense') handleTypeSelect('expense');
+                        }}
+                        className={`py-2 px-2 rounded-xl border text-[11px] font-bold text-center transition cursor-pointer ${
+                          debtEnabled && debtMode === 'lent'
+                            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                            : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {t('debtModeLent')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDebtEnabled(true);
+                          setDebtMode('borrowed');
+                          if (type !== 'income') handleTypeSelect('income');
+                        }}
+                        className={`py-2 px-2 rounded-xl border text-[11px] font-bold text-center transition cursor-pointer ${
+                          debtEnabled && debtMode === 'borrowed'
+                            ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
+                            : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {t('debtModeBorrowed')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDebtEnabled(true);
+                          setDebtMode('settlement');
+                        }}
+                        className={`py-2 px-2 rounded-xl border text-[11px] font-bold text-center transition cursor-pointer ${
+                          debtEnabled && debtMode === 'settlement'
+                            ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                            : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {t('debtModeSettle')}
+                      </button>
+                    </div>
+
+                    {/* New Debt Entries UI (Lent / Borrowed) */}
+                    {debtEnabled && debtMode !== 'settlement' && (
+                      <div className="space-y-2">
+                        {debtEntriesDraft.map((entry, idx) => {
+                          const q = entry.personName.trim().toLowerCase();
+                          const suggestions =
+                            activePersonSuggestIdx === idx
+                              ? knownDebtPeople
+                                  .filter((name) => !q || name.toLowerCase().includes(q))
+                                  .slice(0, 6)
+                              : [];
+                          return (
+                            <div key={entry.id} className="relative space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  dir="auto"
+                                  value={entry.personName}
+                                  onFocus={() => setActivePersonSuggestIdx(idx)}
+                                  onBlur={() =>
+                                    setTimeout(() => setActivePersonSuggestIdx((cur) => (cur === idx ? null : cur)), 160)
+                                  }
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDebtEntriesDraft((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, personName: val } : item
+                                      )
+                                    );
+                                  }}
+                                  placeholder={t('debtPersonNamePlaceholder')}
+                                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500/70"
+                                />
+                                {debtEntriesDraft.length > 1 && (
+                                  <input
+                                    type="number"
+                                    inputMode="decimal"
+                                    step="0.01"
+                                    min="0"
+                                    value={entry.amountStr}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setDebtEntriesDraft((prev) =>
+                                        prev.map((item, i) =>
+                                          i === idx ? { ...item, amountStr: val } : item
+                                        )
+                                      );
+                                    }}
+                                    placeholder={isArabic ? 'المبلغ' : 'Amount'}
+                                    className="w-24 px-2.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500/70 tabular-nums"
+                                  />
+                                )}
+                                {debtEntriesDraft.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDebtEntriesDraft((prev) =>
+                                        prev.filter((_, i) => i !== idx)
+                                      )
+                                    }
+                                    className="p-2 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-rose-400 transition cursor-pointer shrink-0"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+
+                              {/* Known Person Autocomplete Dropdown */}
+                              {suggestions.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {suggestions.map((name) => (
+                                    <button
+                                      key={name}
+                                      type="button"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        setDebtEntriesDraft((prev) =>
+                                          prev.map((item, i) =>
+                                            i === idx ? { ...item, personName: name } : item
+                                          )
+                                        );
+                                        setActivePersonSuggestIdx(null);
+                                      }}
+                                      className="px-2.5 py-1 rounded-full bg-zinc-800 hover:bg-amber-500/20 border border-zinc-700 hover:border-amber-500/40 text-[11px] font-semibold text-zinc-200 cursor-pointer transition"
+                                    >
+                                      {name}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDebtEntriesDraft((prev) => {
+                              const next = [...prev];
+                              if (next.length === 1 && !next[0].amountStr.trim() && numericAmount > 0) {
+                                next[0] = { ...next[0], amountStr: String(numericAmount) };
+                              }
+                              next.push({
+                                id: `de_${Date.now()}_${next.length}`,
+                                personName: '',
+                                amountStr: '',
+                              });
+                              return next;
+                            });
+                          }}
+                          className="w-full py-1.5 rounded-xl bg-zinc-950/70 hover:bg-zinc-950 border border-dashed border-zinc-700 text-[11px] font-bold text-amber-300 flex items-center justify-center gap-1.5 transition cursor-pointer"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>{t('debtAddAnotherPersonBtn')}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Settlement Selector & Ordered Priority Allocation */}
+                    {debtEnabled && debtMode === 'settlement' && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] text-zinc-400 font-medium">
+                          {t('debtSelectDebtsToSettle')}
+                        </div>
+
+                        {openEligibleDebtsForSettlement.length === 0 ? (
+                          <div className="p-3 rounded-xl bg-zinc-950/70 border border-zinc-800 text-[11px] text-zinc-500 text-center">
+                            {t('debtNoOpenDebtsMatch')}
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5 max-h-48 overflow-y-auto overscroll-contain pe-0.5">
+                            {openEligibleDebtsForSettlement.map((item) => {
+                              const priorityIdx = selectedSettlementKeys.indexOf(item.key);
+                              const isSelected = priorityIdx >= 0;
+                              const alloc = settlementAllocPreview.allocations.find(
+                                (a) => makeDebtEntryKey(a.debtTxId, a.debtEntryId) === item.key
+                              );
+                              return (
+                                <div
+                                  key={item.key}
+                                  className={`p-2 rounded-xl border transition flex items-center justify-between gap-2 ${
+                                    isSelected
+                                      ? 'bg-sky-500/15 border-sky-500/45'
+                                      : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-700'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedSettlementKeys((prev) =>
+                                        prev.includes(item.key)
+                                          ? prev.filter((k) => k !== item.key)
+                                          : [...prev, item.key]
+                                      );
+                                    }}
+                                    className="flex-1 flex items-center gap-2 min-w-0 text-start cursor-pointer"
+                                  >
+                                    <div
+                                      className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                                        isSelected
+                                          ? 'bg-sky-500 border-sky-400 text-white'
+                                          : 'border-zinc-600 bg-zinc-900'
+                                      }`}
+                                    >
+                                      {isSelected && <Check className="w-3 h-3" />}
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span dir="auto" className="text-xs font-bold text-white truncate">
+                                          {item.displayLabel}
+                                        </span>
+                                        {isSelected && (
+                                          <span className="px-1.5 py-0.5 rounded-full bg-sky-500/25 text-sky-300 text-[9px] font-extrabold">
+                                            {t('debtPriorityBadge').replace(
+                                              '{num}',
+                                              String(priorityIdx + 1)
+                                            )}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[10px] text-zinc-400 font-mono tabular-nums">
+                                        {t('debtRemainingShort').replace(
+                                          '{amount}',
+                                          formatCurrency(item.remainingAmount, currencySymbol, settings.language)
+                                        )}
+                                        {' · '}
+                                        {item.date}
+                                        {alloc && alloc.appliedAmount > 0 && (
+                                          <span className="ms-1.5 text-emerald-400 font-bold">
+                                            (-{formatCurrency(alloc.appliedAmount, currencySymbol, settings.language)})
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </button>
+
+                                  {isSelected && selectedSettlementKeys.length > 1 && (
+                                    <div className="flex items-center gap-0.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={priorityIdx === 0}
+                                        onClick={() =>
+                                          setSelectedSettlementKeys((prev) => {
+                                            if (priorityIdx <= 0) return prev;
+                                            const copy = [...prev];
+                                            [copy[priorityIdx - 1], copy[priorityIdx]] = [
+                                              copy[priorityIdx],
+                                              copy[priorityIdx - 1],
+                                            ];
+                                            return copy;
+                                          })
+                                        }
+                                        className="p-1 rounded-lg bg-zinc-900 text-zinc-300 disabled:opacity-30 cursor-pointer"
+                                        title={isArabic ? 'أولوية أعلى' : 'Move up'}
+                                      >
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={priorityIdx === selectedSettlementKeys.length - 1}
+                                        onClick={() =>
+                                          setSelectedSettlementKeys((prev) => {
+                                            if (priorityIdx < 0 || priorityIdx >= prev.length - 1) return prev;
+                                            const copy = [...prev];
+                                            [copy[priorityIdx], copy[priorityIdx + 1]] = [
+                                              copy[priorityIdx + 1],
+                                              copy[priorityIdx],
+                                            ];
+                                            return copy;
+                                          })
+                                        }
+                                        className="p-1 rounded-lg bg-zinc-900 text-zinc-300 disabled:opacity-30 cursor-pointer"
+                                        title={isArabic ? 'أولوية أقل' : 'Move down'}
+                                      >
+                                        <ChevronDown className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {selectedSettlementKeys.length > 0 && numericAmount > 0 && (
+                          <div className="p-2.5 rounded-xl bg-zinc-950/90 border border-zinc-800 space-y-1 text-[11px]">
+                            <div className="font-bold text-sky-300 flex items-center gap-1">
+                              <ArrowUpDown className="w-3 h-3" />
+                              <span>{t('debtDistributionPreview')}</span>
+                            </div>
+                            <div className="text-zinc-300 font-mono tabular-nums">
+                              {formatCurrency(settlementAllocPreview.totalApplied, currencySymbol, settings.language)}
+                            </div>
+                            {settlementAllocPreview.unappliedSurplus > 0.009 && (
+                              <div className="text-amber-400 text-[10px]">
+                                {t('debtUnappliedSurplusNote').replace(
+                                  '{amount}',
+                                  formatCurrency(
+                                    settlementAllocPreview.unappliedSurplus,
+                                    currencySymbol,
+                                    settings.language
+                                  )
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Fixed Bottom Dock Container (Category Bar Pinned Above Keypad, with Quick Toggle Handle) */}
@@ -3873,7 +4550,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               </div>
 
               {/* Horizontally scrollable row of Category pills */}
-              <div
+              <HorizontalScrollStrip
                 data-category-scroll="true"
                 className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none overscroll-contain touch-pan-x"
               >
@@ -3888,6 +4565,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                         if (type === 'income' && (cat.name.toLowerCase().includes('salary') || cat.name.includes('راتب') || cat.name.includes('مرتب'))) {
                           setIsSalary(true);
                         }
+                        // Auto-select budgetPool from smart-budget-linked category (only when user hasn't manually overridden)
+                        if (type === 'expense' && !userManuallyPickedPoolRef.current && cat.smartBudgetLinked && cat.smartBudgetPool) {
+                          setBudgetPool(normalizeExpenseBudgetPool(cat.smartBudgetPool, true));
+                        }
                       }}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition cursor-pointer ${
                         isSelected
@@ -3900,7 +4581,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     </button>
                   );
                 })}
-              </div>
+              </HorizontalScrollStrip>
             </div>
           )}
 
@@ -4238,6 +4919,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           setCategoryId(cat.id);
           if (type === 'income' && (cat.name.toLowerCase().includes('salary') || cat.name.includes('راتب') || cat.name.includes('مرتب'))) {
             setIsSalary(true);
+          }
+          if (type === 'expense' && !userManuallyPickedPoolRef.current && cat.smartBudgetLinked && cat.smartBudgetPool) {
+            setBudgetPool(normalizeExpenseBudgetPool(cat.smartBudgetPool, true));
           }
           setShowCategoryDirectory(false);
         }}

@@ -1,5 +1,6 @@
 import { SwipeableTabs } from './SwipeableTabs';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 import {
   X,
   Users,
@@ -784,7 +785,7 @@ export const SharedAccountsHubModal: React.FC<SharedAccountsHubModalProps> = ({
 
                         {/* Inline Member Badges List */}
                         {activeMembers.length > 0 && (
-                          <div className="flex items-center gap-2 pt-1 border-t border-zinc-800/50 overflow-x-auto py-1">
+                          <HorizontalScrollStrip className="flex items-center gap-2 pt-1 border-t border-zinc-800/50 overflow-x-auto py-1">
                             {activeMembers.map((m) => {
                               const mid = cleanNumericId(m.numericId);
                               const isOwnerMember =
@@ -875,7 +876,7 @@ export const SharedAccountsHubModal: React.FC<SharedAccountsHubModalProps> = ({
                                 </div>
                               );
                             })}
-                          </div>
+                          </HorizontalScrollStrip>
                         )}
 
                         {/* Inline Add Member Box */}

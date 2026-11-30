@@ -762,3 +762,59 @@ export function subscribeToSmsWebhookDropbox(language: 'ar' | 'en' = 'ar'): () =
     if (activeUnsub) activeUnsub();
   };
 }
+
+export function importSmsInboxBundle(
+  incoming: Partial<SmsInboxStorageBundle> | null | undefined,
+  mode: 'merge' | 'replace' = 'merge'
+): number {
+  if (!incoming || typeof incoming !== 'object') return 0;
+  const current = loadSmsInboxSync();
+  const incWatched = Array.isArray(incoming.watchedSenders) ? incoming.watchedSenders : [];
+  const incMsgs = Array.isArray(incoming.messages) ? incoming.messages : [];
+
+  if (mode === 'replace') {
+    const replaced: SmsInboxStorageBundle = {
+      inboxToken:
+        typeof incoming.inboxToken === 'string' && incoming.inboxToken.length >= 24
+          ? incoming.inboxToken
+          : current.inboxToken,
+      watchedSenders: incWatched,
+      messages: incMsgs,
+    };
+    saveSmsInbox(replaced);
+    return incWatched.length + incMsgs.length;
+  }
+
+  const watchedMap = new Map<string, WatchedSenderRule>();
+  for (const w of current.watchedSenders) {
+    if (w?.pattern) watchedMap.set(w.pattern.toLowerCase(), w);
+  }
+  for (const w of incWatched) {
+    if (w?.pattern) {
+      const k = w.pattern.toLowerCase();
+      if (!watchedMap.has(k)) watchedMap.set(k, w);
+    }
+  }
+
+  const msgMap = new Map<string, DeviceSmsMessage>();
+  for (const m of current.messages) {
+    if (m?.id) msgMap.set(m.id, m);
+  }
+  let added = 0;
+  for (const m of incMsgs) {
+    if (m?.id && !msgMap.has(m.id)) {
+      msgMap.set(m.id, m);
+      added++;
+    }
+  }
+
+  const merged: SmsInboxStorageBundle = {
+    inboxToken: current.inboxToken || incoming.inboxToken || generateSecretToken(),
+    watchedSenders: Array.from(watchedMap.values()),
+    messages: Array.from(msgMap.values())
+      .sort((a, b) => (b.receivedAt || 0) - (a.receivedAt || 0))
+      .slice(0, 600),
+  };
+  saveSmsInbox(merged);
+  return incWatched.length + added;
+}
