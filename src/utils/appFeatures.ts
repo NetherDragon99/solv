@@ -19,6 +19,27 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.6',
+    isBeta: true,
+    releaseDate: 'December 1, 2026',
+    title: {
+      en: 'Beta v2.3.6: Debts & Settlement in Transfers + Instant Live Debt Sync',
+      ar: 'بيتا v2.3.6: ربط التحويلات بنظام الدائن والمدين وتحديث فوري لصفحة الديون',
+    },
+    highlights: {
+      en: [
+        'Debts & Settlements Inside Transfers: When recording any transfer between accounts, you can now link it as money lent, money borrowed, or a debt settlement—filtering between what you owe and what is owed to you, with only the principal transfer amount applied toward settling the debt.',
+        'Instant Debts Screen Updates: Settling, editing, or deleting a debt transaction now refreshes your Debts & Credits screen immediately and syncs across devices without needing to run Repair, plus quick one-tap Settle buttons right on each open debt card.',
+        'Smooth Window Layering Inside Debts: Opening a debt’s details or adding a new loan from inside the Debts screen now pops cleanly on top and responds smoothly to Back.',
+      ],
+      ar: [
+        'نظام الدائن والمدين داخل صفحة التحويلات: تقدر دلوقتي تربط أي تحويل بين الحسابات كـ (سلّفت / اقترضت / تسديد دين) وتختار ما بين ديون "عليّ" أو "ليا"، مع خصم مبلغ التحويل الأساسي فقط من الدين بدون خصم رسوم التحويل.',
+        'تحديث فوري لصفحة الديون بدون تعليق: عند تسديد أو تعديل أو حذف أي معاملة دين، صفحة الديون بتتحدث فوراً في نفس اللحظة وبتتزامن تلقائياً بدون الحاجة لتشغيل "الإصلاح"، مع أزرار "تسديد" سريعة بضغطة واحدة على كل دين مفتوح.',
+        'فتح نوافذ الديون بسلاسة: فتح تفاصيل أي دين أو إضافة دين جديد من داخل صفحة الديون بقى يظهر فوق الصفحة مباشرة ويستجيب لزر الرجوع بشكل طبيعي.',
+      ],
+    },
+  },
+  {
     version: '2.3.5',
     isBeta: true,
     releaseDate: 'December 1, 2026',

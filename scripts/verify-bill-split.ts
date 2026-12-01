@@ -539,7 +539,13 @@ test('10. buildBillShareText & buildPerPersonShareMessages render accurate share
   const betaSwPath = path.resolve(process.cwd(), 'dist/beta/sw.js');
   if (fs.existsSync(betaSwPath)) {
     const sw = fs.readFileSync(betaSwPath, 'utf8');
-    assert.ok(/assets\/BillSplitPage.*\.js/i.test(sw), 'BillSplitPage chunk must be precached in dist/beta/sw.js');
+    const hasLazyBillSplit = /assets\/BillSplitPage.*\.js/i.test(sw);
+    const indexMatches = Array.from(sw.matchAll(/assets\/index-[^"']+\.js/gi)).map((m) => m[0]);
+    const hasEagerBillSplit = indexMatches.some((rel) => {
+      const p = path.resolve(process.cwd(), 'dist/beta', rel);
+      return fs.existsSync(p) && fs.readFileSync(p, 'utf8').includes('billFrozenSnapshotBanner');
+    });
+    assert.ok(hasLazyBillSplit || hasEagerBillSplit, 'BillSplitPage must be precached or eagerly bundled in dist/beta');
     assert.ok(/assets\/BillSplitGuestView.*\.js/i.test(sw), 'BillSplitGuestView chunk must be precached in dist/beta/sw.js');
   }
 });
@@ -1083,6 +1089,48 @@ test('24. computeRetailPriceConsensus picks most repeated price cluster & buildC
   const k2 = buildCanonicalSkuKey('Juhayna', 'زجاجة لبن جهينة 1000 مل', '1000ml');
   assert.equal(k1, k2);
   assert.ok(k1.includes('@1l'));
+});
+
+// 25. Transfer Debt Settlements & Self-Healing Recalculation without explicit undefined properties
+test('25. Transfer settlement deducts principal only (excluding fee) & recalculateAllDebtBalances repairs missing debtEntries cleanly', () => {
+  const debtWithoutArray: Transaction = {
+    id: 'tx_debt_no_arr',
+    type: 'expense',
+    amount: 500,
+    date: '2026-11-20',
+    accountId: 'acc_1',
+    description: 'Loan to Kareem',
+    createdAt: 1000,
+    debtDirection: 'lent',
+  };
+  const transferSettlement: Transaction = {
+    id: 'tx_tr_settle',
+    type: 'transfer',
+    amount: 500,
+    transferFee: 10,
+    date: '2026-11-25',
+    accountId: 'acc_1',
+    toAccountId: 'acc_2',
+    description: 'Transfer settle',
+    createdAt: 2000,
+    isDebtSettlement: true,
+    settlementAllocations: allocateSettlementByPriority(
+      [{ debtTxId: 'tx_debt_no_arr', debtEntryId: 'tx_debt_no_arr_de_0', remainingAmount: 500 }],
+      500
+    ).allocations,
+  };
+
+  const settledRes = recalculateAllDebtBalances([debtWithoutArray, transferSettlement]);
+  const updatedDebt = settledRes.transactions.find((t) => t.id === 'tx_debt_no_arr')!;
+  assert.ok(Array.isArray(updatedDebt.debtEntries) && updatedDebt.debtEntries.length === 1);
+  assert.equal(updatedDebt.debtEntries[0].remainingAmount, 0);
+  assert.ok(updatedDebt.debtEntries[0].settledAt && updatedDebt.debtEntries[0].settledAt > 0);
+
+  // Removing the settlement restores full remaining balance with no settledAt: undefined key
+  const revertedRes = recalculateAllDebtBalances([updatedDebt]);
+  const revertedDebt = revertedRes.transactions.find((t) => t.id === 'tx_debt_no_arr')!;
+  assert.equal(revertedDebt.debtEntries![0].remainingAmount, 500);
+  assert.equal('settledAt' in revertedDebt.debtEntries![0], false);
 });
 
 console.log(`\n[solv] ALL ${passed} BILL SPLIT VERIFICATION SUITES PASSED ✓\n`);

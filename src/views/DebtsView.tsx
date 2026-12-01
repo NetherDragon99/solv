@@ -11,7 +11,6 @@ import {
   Clock,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { useBackInterceptor } from '../context/NavigationContext';
 import { buildDebtItemViews, summarizeDebts, OpenDebtEntryView } from '../utils/debts';
 import { formatCurrency } from '../utils/dateCycle';
 
@@ -32,8 +31,6 @@ export const DebtsView: React.FC = () => {
 
   const [filter, setFilter] = useState<DebtFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
-
-  useBackInterceptor('debts_view', true, () => setIsDebtsViewOpen(false));
 
   const summary = useMemo(() => summarizeDebts(transactions), [transactions]);
   const allItems = useMemo(() => buildDebtItemViews(transactions), [transactions]);
@@ -89,7 +86,7 @@ export const DebtsView: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[300] flex flex-col bg-[var(--bg-primary)]"
+      className="w-full h-full flex flex-col bg-[var(--bg-primary)]"
       style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
       {/* Header */}
@@ -266,12 +263,20 @@ export const DebtsView: React.FC = () => {
                 : 0;
 
             return (
-              <button
+              <div
                 key={item.key}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => {
                   const tx = transactions.find((t) => t.id === item.debtTxId);
                   if (tx) openTxDetailsModal?.(tx);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    const tx = transactions.find((t) => t.id === item.debtTxId);
+                    if (tx) openTxDetailsModal?.(tx);
+                  }
                 }}
                 className={`w-full text-start p-4 rounded-2xl border transition cursor-pointer active:scale-[0.98] ${
                   isSettled
@@ -326,8 +331,8 @@ export const DebtsView: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Right: Amounts */}
-                  <div className="text-end shrink-0">
+                  {/* Right: Amounts & 1-Tap Settle */}
+                  <div className="text-end shrink-0 flex flex-col items-end gap-1.5">
                     {isSettled ? (
                       <div className="flex items-center gap-1 text-[11px] font-bold text-zinc-500">
                         <Clock className="w-3 h-3" />
@@ -335,18 +340,38 @@ export const DebtsView: React.FC = () => {
                       </div>
                     ) : (
                       <>
-                        <p
-                          className={`text-sm font-black font-mono tabular-nums ${
-                            isLent ? 'text-emerald-400' : 'text-red-400'
-                          }`}
-                        >
-                          {fmt(item.remainingAmount)}
-                        </p>
-                        {item.settledAmount > 0 && (
-                          <p className="text-[10px] text-[var(--text-tertiary)] font-mono tabular-nums mt-0.5">
-                            {isArabic ? 'من' : 'of'} {fmt(item.originalAmount)}
+                        <div>
+                          <p
+                            className={`text-sm font-black font-mono tabular-nums ${
+                              isLent ? 'text-emerald-400' : 'text-red-400'
+                            }`}
+                          >
+                            {fmt(item.remainingAmount)}
                           </p>
-                        )}
+                          {item.settledAmount > 0 && (
+                            <p className="text-[10px] text-[var(--text-tertiary)] font-mono tabular-nums mt-0.5">
+                              {isArabic ? 'من' : 'of'} {fmt(item.originalAmount)}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openAddTxModalWithDebt?.({
+                              enabled: true,
+                              direction: item.direction,
+                              isSettlement: true,
+                              suggestedAmount: item.remainingAmount,
+                              preselectedDebts: [
+                                { debtTxId: item.debtTxId, debtEntryId: item.debtEntryId },
+                              ],
+                            });
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 text-[10px] font-bold cursor-pointer active:scale-95 transition"
+                        >
+                          {t('debtModeSettle')}
+                        </button>
                       </>
                     )}
                   </div>
@@ -370,7 +395,7 @@ export const DebtsView: React.FC = () => {
                     </p>
                   </div>
                 )}
-              </button>
+              </div>
             );
           })
         )}

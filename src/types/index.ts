@@ -206,6 +206,7 @@ export interface PendingTxPrefillDraft {
     direction?: DebtDirection;
     isSettlement?: boolean;
     personName?: string;
+    suggestedAmount?: number;
     preselectedDebts?: Array<{ debtTxId: string; debtEntryId?: string }>;
   };
 }

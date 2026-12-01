@@ -111,21 +111,33 @@ export function recalculateAllDebtBalances(transactions: Transaction[]): {
 
   let fixedCount = 0;
   const updated = transactions.map((tx) => {
-    if (!tx.debtDirection || !Array.isArray(tx.debtEntries) || tx.debtEntries.length === 0) {
+    if (!tx.debtDirection) {
       return tx;
     }
-    let txDirty = false;
-    const nextEntries: DebtPersonEntry[] = tx.debtEntries.map((entry) => {
+    const baseEntries =
+      Array.isArray(tx.debtEntries) && tx.debtEntries.length > 0
+        ? tx.debtEntries
+        : getTransactionDebtEntries(tx);
+    let txDirty = !Array.isArray(tx.debtEntries) || tx.debtEntries.length === 0;
+    const nextEntries: DebtPersonEntry[] = baseEntries.map((entry) => {
       const exactKey = makeDebtEntryKey(tx.id, entry.id);
       const defaultKey = makeDebtEntryKey(tx.id, 'default');
+      const altSingleKey = makeDebtEntryKey(tx.id, `${tx.id}_de_0`);
       const totalSettled =
         settledMap.get(exactKey) ??
-        (tx.debtEntries!.length === 1 ? settledMap.get(defaultKey) : 0) ??
+        (baseEntries.length === 1
+          ? settledMap.get(defaultKey) ?? settledMap.get(altSingleKey)
+          : 0) ??
         0;
+      const resolvedLatestTs =
+        latestSettledAtMap.get(exactKey) ??
+        (baseEntries.length === 1
+          ? latestSettledAtMap.get(defaultKey) ?? latestSettledAtMap.get(altSingleKey)
+          : undefined);
       const nextRemaining = round2(Math.max(0, entry.amount - totalSettled));
       const nextSettledAt =
         nextRemaining <= 0.009
-          ? entry.settledAt || latestSettledAtMap.get(exactKey) || Date.now()
+          ? entry.settledAt || resolvedLatestTs || Date.now()
           : undefined;
       if (
         Math.abs(nextRemaining - Number(entry.remainingAmount ?? entry.amount)) > 0.009 ||
@@ -133,16 +145,17 @@ export function recalculateAllDebtBalances(transactions: Transaction[]): {
       ) {
         txDirty = true;
       }
+      const { settledAt: _prevSettledAt, ...restEntry } = entry;
       return {
-        ...entry,
+        ...restEntry,
         remainingAmount: nextRemaining <= 0.009 ? 0 : nextRemaining,
-        ...(nextSettledAt ? { settledAt: nextSettledAt } : { settledAt: undefined }),
+        ...(nextSettledAt ? { settledAt: nextSettledAt } : {}),
       };
     });
 
     if (txDirty) {
       fixedCount++;
-      return { ...tx, debtEntries: nextEntries };
+      return { ...tx, debtEntries: nextEntries, updatedAt: Date.now() };
     }
     return tx;
   });

@@ -1186,7 +1186,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
         return t;
       });
-    if (txsToDelete.some((t) => t.isDebtSettlement)) {
+    const touchedDebtIds = new Set<string>();
+    txsToDelete.forEach((t) => {
+      if (t.isDebtSettlement && Array.isArray(t.settlementAllocations)) {
+        t.settlementAllocations.forEach((a) => {
+          if (a?.debtTxId) touchedDebtIds.add(a.debtTxId);
+        });
+      }
+    });
+    if (touchedDebtIds.size > 0) {
       updatedList = recalculateAllDebtBalances(updatedList).transactions;
     }
 
@@ -1199,6 +1207,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const uid = auth.currentUser.uid;
       for (const pTx of updatedParentsToPush) {
         triggerGranularPush(() => writeGranularDelta(uid, 'transactions', pTx, isSyncUnlockedRef.current));
+      }
+      if (touchedDebtIds.size > 0) {
+        updatedList
+          .filter((t) => touchedDebtIds.has(t.id))
+          .forEach((debtTx) => {
+            triggerGranularPush(() => writeGranularDelta(uid, 'transactions', debtTx, isSyncUnlockedRef.current));
+          });
       }
     }
     setSelectedTxIds([]);
@@ -1601,6 +1616,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         if (mig.removedFeeTxs.length > 0) {
           recordTransactionTombstones(mig.removedFeeTxs);
         }
+        return;
+      }
+    }
+    // Reactive debt reconciliation: guarantees DebtsView stays 100% in sync after any sync, import, or edit
+    if (transactions.some((tx) => Boolean(tx?.debtDirection || tx?.isDebtSettlement))) {
+      const debtCheck = recalculateAllDebtBalances(transactions);
+      if (debtCheck.fixedCount > 0) {
+        setTransactions(debtCheck.transactions);
       }
     }
   }, [transactions]);
@@ -4049,6 +4072,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     openAddTxModalWithDraft({
       source: 'debt',
       type: inferredType,
+      amount: preset?.suggestedAmount && preset.suggestedAmount > 0 ? preset.suggestedAmount : undefined,
       debtPreset: {
         enabled: true,
         ...preset,
@@ -4476,7 +4500,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     const prevTxBeforeEdit = transactions.find((t) => t.id === finalTx.id);
-    if (finalTx.isDebtSettlement || prevTxBeforeEdit?.isDebtSettlement || finalTx.debtDirection) {
+    const touchedDebtIds = new Set<string>();
+    if (finalTx.isDebtSettlement && Array.isArray(finalTx.settlementAllocations)) {
+      finalTx.settlementAllocations.forEach((a) => {
+        if (a?.debtTxId) touchedDebtIds.add(a.debtTxId);
+      });
+    }
+    if (prevTxBeforeEdit?.isDebtSettlement && Array.isArray(prevTxBeforeEdit.settlementAllocations)) {
+      prevTxBeforeEdit.settlementAllocations.forEach((a) => {
+        if (a?.debtTxId) touchedDebtIds.add(a.debtTxId);
+      });
+    }
+    if (finalTx.isDebtSettlement || prevTxBeforeEdit?.isDebtSettlement || finalTx.debtDirection || prevTxBeforeEdit?.debtDirection) {
       updatedList = recalculateAllDebtBalances(updatedList).transactions;
       const refreshedFinal = updatedList.find((t) => t.id === finalTx.id);
       if (refreshedFinal) finalTx = refreshedFinal;
@@ -4517,6 +4552,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         triggerGranularPush(() => writeGranularDelta(uid, 'categories', catToPush, isSyncUnlockedRef.current));
       }
       triggerGranularPush(() => writeGranularDelta(uid, 'transactions', finalTx, isSyncUnlockedRef.current));
+      if (touchedDebtIds.size > 0) {
+        updatedList
+          .filter((t) => t.id !== finalTx.id && touchedDebtIds.has(t.id))
+          .forEach((debtTx) => {
+            triggerGranularPush(() => writeGranularDelta(uid, 'transactions', debtTx, isSyncUnlockedRef.current));
+          });
+      }
     }
 
     showToast(t('updatedSuccess'), 'success');
@@ -4552,7 +4594,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     let updatedList = transactions
       .filter((t) => !idsToDelete.has(t.id))
       .map((t) => (clearedParentTx && t.id === clearedParentTx.id ? clearedParentTx : t));
-    if (txToDelete?.isDebtSettlement) {
+    const touchedDebtIds = new Set<string>();
+    if (txToDelete?.isDebtSettlement && Array.isArray(txToDelete.settlementAllocations)) {
+      txToDelete.settlementAllocations.forEach((a) => {
+        if (a?.debtTxId) touchedDebtIds.add(a.debtTxId);
+      });
       updatedList = recalculateAllDebtBalances(updatedList).transactions;
     }
 
@@ -4602,10 +4648,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (linkedFeeTx) txsForTombstone.push(linkedFeeTx);
     recordTransactionTombstones(txsForTombstone, Array.from(idsToDelete));
 
-    if (auth.currentUser && isSyncUnlockedRef.current && clearedParentTx) {
+    if (auth.currentUser && isSyncUnlockedRef.current) {
       const uid = auth.currentUser.uid;
-      const pToPush = clearedParentTx;
-      triggerGranularPush(() => writeGranularDelta(uid, 'transactions', pToPush, isSyncUnlockedRef.current));
+      if (clearedParentTx) {
+        const pToPush = clearedParentTx;
+        triggerGranularPush(() => writeGranularDelta(uid, 'transactions', pToPush, isSyncUnlockedRef.current));
+      }
+      if (touchedDebtIds.size > 0) {
+        updatedList
+          .filter((t) => touchedDebtIds.has(t.id))
+          .forEach((debtTx) => {
+            triggerGranularPush(() => writeGranularDelta(uid, 'transactions', debtTx, isSyncUnlockedRef.current));
+          });
+      }
     }
 
     showToast(t('deletedSuccess'), 'success');

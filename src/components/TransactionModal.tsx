@@ -249,6 +249,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     Array<{ id: string; personName: string; amountStr: string }>
   >([{ id: 'de_0', personName: '', amountStr: '' }]);
   const [selectedSettlementKeys, setSelectedSettlementKeys] = useState<string[]>([]);
+  const [transferSettleDirection, setTransferSettleDirection] = useState<'all' | 'borrowed' | 'lent'>('all');
   const [activePersonSuggestIdx, setActivePersonSuggestIdx] = useState<number | null>(null);
 
   const setKeypadCollapsedSafe = useCallback((next: boolean, immediate = false) => {
@@ -1486,9 +1487,17 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   // Eligible debts for settlement:
   // - Income transaction = receiving money back -> settles 'lent' debts
   // - Expense transaction = paying money back -> settles 'borrowed' debts
+  // - Transfer transaction = can settle either 'borrowed' or 'lent' (or show both)
   const openEligibleDebtsForSettlement = useMemo<OpenDebtEntryView[]>(() => {
-    if (isSharedMode || type === 'transfer') return [];
-    const targetDirection: DebtDirection = type === 'income' ? 'lent' : 'borrowed';
+    if (isSharedMode) return [];
+    const targetDirection: DebtDirection | null =
+      type === 'income'
+        ? 'lent'
+        : type === 'expense'
+        ? 'borrowed'
+        : transferSettleDirection === 'all'
+        ? null
+        : transferSettleDirection;
     const editingAllocMap = new Map<string, number>();
     if (activeEditingTx?.isDebtSettlement && Array.isArray(activeEditingTx.settlementAllocations)) {
       activeEditingTx.settlementAllocations.forEach((a) => {
@@ -1497,7 +1506,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       });
     }
     const items = buildDebtItemViews(transactions)
-      .filter((item) => item.direction === targetDirection && item.debtTxId !== activeEditingTx?.id)
+      .filter(
+        (item) =>
+          (targetDirection === null || item.direction === targetDirection) &&
+          item.debtTxId !== activeEditingTx?.id
+      )
       .map((item) => {
         // Add back any portion previously applied by this same transaction being edited
         const restored = editingAllocMap.get(item.key) || 0;
@@ -1511,10 +1524,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         (item) => item.remainingAmount > 0.009 || selectedSettlementKeys.includes(item.key)
       );
     return items;
-  }, [isSharedMode, type, transactions, activeEditingTx, selectedSettlementKeys]);
+  }, [isSharedMode, type, transferSettleDirection, transactions, activeEditingTx, selectedSettlementKeys]);
 
   const settlementAllocPreview = useMemo(() => {
-    if (!debtEnabled || debtMode !== 'settlement' || type === 'transfer') {
+    if (!debtEnabled || debtMode !== 'settlement') {
       return { allocations: [], totalApplied: 0, unappliedSurplus: 0 };
     }
     const mapByKey = new Map(openEligibleDebtsForSettlement.map((item) => [item.key, item]));
@@ -1527,7 +1540,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         remainingAmount: item.remainingAmount,
       }));
     return allocateSettlementByPriority(orderedTargets, numericAmount);
-  }, [debtEnabled, debtMode, type, openEligibleDebtsForSettlement, selectedSettlementKeys, numericAmount]);
+  }, [debtEnabled, debtMode, openEligibleDebtsForSettlement, selectedSettlementKeys, numericAmount]);
 
   const availableSourceBalance = useMemo(() => {
     if (!selectedAccount) return 0;
@@ -1646,7 +1659,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       // Check Debt / Loan / Settlement changes
       const origDebtEnabled = Boolean(activeEditingTx.debtDirection || activeEditingTx.isDebtSettlement);
       if (origDebtEnabled !== debtEnabled) return true;
-      if (debtEnabled && type !== 'transfer') {
+      if (debtEnabled) {
         const origMode = activeEditingTx.isDebtSettlement
           ? 'settlement'
           : (activeEditingTx.debtDirection || 'lent');
@@ -1864,7 +1877,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         : undefined;
 
     const builtDebtFields: Partial<Transaction> = (() => {
-      if (!debtEnabled || type === 'transfer') {
+      if (!debtEnabled) {
         return {
           debtDirection: undefined,
           debtEntries: undefined,
@@ -4192,8 +4205,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             </div>
           )}
 
-          {/* Optional Debt / Loan / Settlement Section (Income & Expense, Non-Shared) */}
-          {!isSharedMode && (type === 'expense' || type === 'income') && (
+          {/* Optional Debt / Loan / Settlement Section (Expense, Income & Transfer, Non-Shared) */}
+          {!isSharedMode && (
             <div className="pt-1">
               <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 overflow-hidden">
                 {/* Accordion Header with Quick Switch */}
@@ -4249,7 +4262,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                       setDebtEnabled(next);
                       if (next) {
                         setDebtSectionExpanded(true);
-                        if (debtMode !== 'settlement') {
+                        if (type === 'transfer' && !activeEditingTx && openEligibleDebtsForSettlement.length > 0) {
+                          setDebtMode('settlement');
+                        } else if (debtMode !== 'settlement') {
                           setDebtMode(type === 'income' ? 'borrowed' : 'lent');
                         }
                       }
@@ -4280,7 +4295,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                         onClick={() => {
                           setDebtEnabled(true);
                           setDebtMode('lent');
-                          if (type !== 'expense') handleTypeSelect('expense');
+                          if (type === 'income') handleTypeSelect('expense');
                         }}
                         className={`py-2 px-2 rounded-xl border text-[11px] font-bold text-center transition cursor-pointer ${
                           debtEnabled && debtMode === 'lent'
@@ -4295,7 +4310,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                         onClick={() => {
                           setDebtEnabled(true);
                           setDebtMode('borrowed');
-                          if (type !== 'income') handleTypeSelect('income');
+                          if (type === 'expense') handleTypeSelect('income');
                         }}
                         className={`py-2 px-2 rounded-xl border text-[11px] font-bold text-center transition cursor-pointer ${
                           debtEnabled && debtMode === 'borrowed'
@@ -4442,8 +4457,38 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     {/* Settlement Selector & Ordered Priority Allocation */}
                     {debtEnabled && debtMode === 'settlement' && (
                       <div className="space-y-2">
-                        <div className="text-[11px] text-zinc-400 font-medium">
-                          {t('debtSelectDebtsToSettle')}
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="text-[11px] text-zinc-400 font-medium">
+                            {t('debtSelectDebtsToSettle')}
+                          </div>
+                          {type === 'transfer' && (
+                            <div className="inline-flex items-center p-0.5 rounded-xl bg-zinc-950 border border-zinc-800 gap-0.5">
+                              {(['all', 'borrowed', 'lent'] as const).map((dir) => (
+                                <button
+                                  key={dir}
+                                  type="button"
+                                  onClick={() => setTransferSettleDirection(dir)}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                                    transferSettleDirection === dir
+                                      ? 'bg-sky-500/25 text-sky-300'
+                                      : 'text-zinc-400 hover:text-zinc-200'
+                                  }`}
+                                >
+                                  {dir === 'all'
+                                    ? isArabic
+                                      ? 'الكل'
+                                      : 'All'
+                                    : dir === 'borrowed'
+                                    ? isArabic
+                                      ? 'عليّ'
+                                      : 'I owe'
+                                    : isArabic
+                                    ? 'ليا'
+                                    : 'Owed to me'}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
 
                         {openEligibleDebtsForSettlement.length === 0 ? (
@@ -4492,6 +4537,23 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                                         <span dir="auto" className="text-xs font-bold text-white truncate">
                                           {item.displayLabel}
                                         </span>
+                                        {type === 'transfer' && (
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold ${
+                                              item.direction === 'lent'
+                                                ? 'bg-emerald-500/20 text-emerald-300'
+                                                : 'bg-rose-500/20 text-rose-300'
+                                            }`}
+                                          >
+                                            {item.direction === 'lent'
+                                              ? isArabic
+                                                ? 'ليا'
+                                                : 'Owed to me'
+                                              : isArabic
+                                              ? 'عليّ'
+                                              : 'I owe'}
+                                          </span>
+                                        )}
                                         {isSelected && (
                                           <span className="px-1.5 py-0.5 rounded-full bg-sky-500/25 text-sky-300 text-[9px] font-extrabold">
                                             {t('debtPriorityBadge').replace(

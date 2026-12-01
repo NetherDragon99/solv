@@ -130,6 +130,9 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (s.isBillSplitOpen) {
       stack.push(`subview:bill_split:${s.activeBillSplitId || 'draft'}`);
     }
+    if (s.isDebtsViewOpen) {
+      stack.push('subview:debts');
+    }
     if (s.activeLiveBillId) {
       stack.push(`subview:live_bill:${s.activeLiveBillId}`);
     }
@@ -318,6 +321,7 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     app.selectedAccountId,
     app.isBillSplitOpen,
     app.activeBillSplitId,
+    app.isDebtsViewOpen,
     app.activeLiveBillId,
     app.activeSharedId,
     app.activeSharedSnapshot,
@@ -560,6 +564,10 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       if (s.isBillSplitOpen) {
         s.closeBillSplit();
+        return;
+      }
+      if (s.isDebtsViewOpen) {
+        s.setIsDebtsViewOpen(false);
         return;
       }
       if (s.selectedAccountId) {

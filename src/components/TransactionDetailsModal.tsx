@@ -22,6 +22,7 @@ export const TransactionDetailsModal: React.FC = () => {
     showConfirm,
     openShareModal,
     openBillSplit,
+    openAddTxModalWithDebt,
     t,
   } = useApp();
 
@@ -565,6 +566,30 @@ export const TransactionDetailsModal: React.FC = () => {
                               style={{ width: `${pct}%` }}
                             />
                           </div>
+                        )}
+                        {!isSettled && entry.remainingAmount > 0.009 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const debtTxId = viewingTx.id;
+                              const direction = viewingTx.debtDirection!;
+                              const entryId = entry.id;
+                              const rem = entry.remainingAmount;
+                              handleAnimatedClose();
+                              setTimeout(() => {
+                                openAddTxModalWithDebt?.({
+                                  enabled: true,
+                                  direction,
+                                  isSettlement: true,
+                                  suggestedAmount: rem,
+                                  preselectedDebts: [{ debtTxId, debtEntryId: entryId }],
+                                });
+                              }, 190);
+                            }}
+                            className="w-full py-1.5 mt-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 text-[11px] font-bold cursor-pointer active:scale-[0.98] transition"
+                          >
+                            {t('debtModeSettle')} ({formatCurrency(entry.remainingAmount, currencySymbol, settings.language)})
+                          </button>
                         )}
                       </div>
                     );
