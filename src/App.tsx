@@ -59,9 +59,8 @@ const loadAppFeaturesModal = () =>
   import('./components/AppFeaturesModal').then((m) => ({ default: m.AppFeaturesModal }));
 let AppFeaturesModal = React.lazy(loadAppFeaturesModal);
 
-const loadBillSplitPage = () =>
-  import('./components/BillSplitPage').then((m) => ({ default: m.BillSplitPage }));
-let BillSplitPage = React.lazy(loadBillSplitPage);
+import { BillSplitPage } from './components/BillSplitPage';
+import { clearCorruptActiveDraftIfNeeded } from './utils/billSplitStore';
 const BillSplitGuestView = React.lazy(() =>
   import('./components/BillSplitGuestView').then((m) => ({ default: m.BillSplitGuestView }))
 );
@@ -73,9 +72,9 @@ const CameraTransactionScannerModal = React.lazy(() =>
 const DeviceMessagesModal = React.lazy(() =>
   import('./components/DeviceMessagesModal').then((m) => ({ default: m.DeviceMessagesModal }))
 );
-const DebtsView = React.lazy(() =>
-  import('./views/DebtsView').then((m) => ({ default: m.DebtsView }))
-);
+const loadDebtsView = () =>
+  import('./views/DebtsView').then((m) => ({ default: m.DebtsView }));
+let DebtsView = React.lazy(loadDebtsView);
 import { FloatingPendingTransactionsBar } from './components/FloatingPendingTransactionsBar';
 import {
   DeviceSmsMessage,
@@ -97,6 +96,8 @@ interface LazyChunkErrorBoundaryProps {
 
 interface LazyChunkErrorBoundaryState {
   hasError: boolean;
+  isChunkError: boolean;
+  errorMessage?: string;
   retryCount: number;
 }
 
@@ -104,16 +105,38 @@ class LazyChunkErrorBoundary extends React.Component<
   LazyChunkErrorBoundaryProps,
   LazyChunkErrorBoundaryState
 > {
-  state: LazyChunkErrorBoundaryState = { hasError: false, retryCount: 0 };
+  state: LazyChunkErrorBoundaryState = {
+    hasError: false,
+    isChunkError: false,
+    retryCount: 0,
+  };
 
-  static getDerivedStateFromError(): Partial<LazyChunkErrorBoundaryState> {
-    return { hasError: true };
+  static getDerivedStateFromError(error: Error): Partial<LazyChunkErrorBoundaryState> {
+    const msg = String(error?.message || error || '');
+    const isChunkError =
+      /chunk|dynamically imported module|importing a module script|failed to fetch|loading css|network/i.test(
+        msg
+      );
+    return { hasError: true, isChunkError, errorMessage: msg };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('[LazyChunkErrorBoundary] Module load/render error:', error);
   }
 
   handleRetry = () => {
+    if (this.state.isChunkError && (typeof navigator === 'undefined' || navigator.onLine)) {
+      window.location.reload();
+      return;
+    }
     AppFeaturesModal = React.lazy(loadAppFeaturesModal);
-    BillSplitPage = React.lazy(loadBillSplitPage);
-    this.setState((prev) => ({ hasError: false, retryCount: prev.retryCount + 1 }));
+    DebtsView = React.lazy(loadDebtsView);
+    this.setState((prev) => ({
+      hasError: false,
+      isChunkError: false,
+      errorMessage: undefined,
+      retryCount: prev.retryCount + 1,
+    }));
   };
 
   render() {
@@ -134,9 +157,13 @@ class LazyChunkErrorBoundary extends React.Component<
               {isArabic ? 'تعذر تحميل النافذة' : 'Failed to Load Module'}
             </h3>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              {isArabic
-                ? 'تحقق من اتصالك أو اضغط على إعادة المحاولة لتحميل هذا الجزء.'
-                : 'Please check your connection or tap Retry to reload this module.'}
+              {this.state.isChunkError
+                ? isArabic
+                  ? 'يتطلب هذا الجزء تحديث الصفحة أو اتصالاً بالإنترنت لإكمال التحميل.'
+                  : 'This module needs a quick page reload or connection to finish loading.'
+                : isArabic
+                ? 'حدث خطأ غير متوقع أثناء عرض هذه النافذة.'
+                : 'An unexpected error occurred while rendering this module.'}
             </p>
             <div className="flex gap-2 pt-1">
               <button
@@ -149,6 +176,73 @@ class LazyChunkErrorBoundary extends React.Component<
               <button
                 type="button"
                 onClick={this.handleRetry}
+                className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition cursor-pointer"
+              >
+                {isArabic ? 'إعادة المحاولة' : 'Retry'}
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return <React.Fragment key={this.state.retryCount}>{this.props.children}</React.Fragment>;
+  }
+}
+
+class BillsRuntimeErrorBoundary extends React.Component<
+  LazyChunkErrorBoundaryProps,
+  { hasError: boolean; retryCount: number }
+> {
+  state = { hasError: false, retryCount: 0 };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('[BillsRuntimeErrorBoundary] Error rendering Bills:', error);
+  }
+
+  handleResetAndRetry = () => {
+    try {
+      clearCorruptActiveDraftIfNeeded();
+    } catch {}
+    this.setState((prev) => ({ hasError: false, retryCount: prev.retryCount + 1 }));
+  };
+
+  render() {
+    if (this.state.hasError) {
+      if (!this.props.isOpen) return null;
+      const { isArabic, onClose } = this.props;
+      return (
+        <div
+          onClick={onClose}
+          dir={isArabic ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-zinc-950 border border-zinc-800 p-6 text-center space-y-4 shadow-2xl"
+          >
+            <h3 className="text-base font-bold text-white">
+              {isArabic ? 'تعذر فتح الفاتورة الحالية' : 'Could Not Open Current Bill'}
+            </h3>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              {isArabic
+                ? 'تم حفظ جميع فواتيرك بأمان. اضغط لإعادة المحاولة بمسودة جديدة.'
+                : 'Your saved bills are safe. Tap below to retry with a clean draft.'}
+            </p>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-300 transition cursor-pointer"
+              >
+                {isArabic ? 'إغلاق' : 'Close'}
+              </button>
+              <button
+                type="button"
+                onClick={this.handleResetAndRetry}
                 className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition cursor-pointer"
               >
                 {isArabic ? 'إعادة المحاولة' : 'Retry'}
@@ -1002,23 +1096,13 @@ const MainAppContent: React.FC = () => {
 
           {isBillSplitOpen && (
             <div className="fixed inset-0 z-40 bg-[var(--bg-primary)] animate-in slide-in-from-right rtl:slide-in-from-left duration-250 flex flex-col overflow-hidden">
-              <LazyChunkErrorBoundary
+              <BillsRuntimeErrorBoundary
                 isOpen={isBillSplitOpen}
                 isArabic={settings.language === 'ar'}
                 onClose={closeBillSplit}
               >
-                <React.Suspense
-                  fallback={
-                    <div className="w-full h-[100dvh] bg-[var(--bg-primary)] p-6 space-y-4">
-                      <div className="h-12 rounded-2xl bg-[var(--bg-secondary)] animate-pulse" />
-                      <div className="h-24 rounded-2xl bg-[var(--bg-secondary)] animate-pulse" />
-                      <div className="h-44 rounded-2xl bg-[var(--bg-secondary)] animate-pulse" />
-                    </div>
-                  }
-                >
-                  <BillSplitPage />
-                </React.Suspense>
-              </LazyChunkErrorBoundary>
+                <BillSplitPage />
+              </BillsRuntimeErrorBoundary>
             </div>
           )}
 

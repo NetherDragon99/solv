@@ -19,6 +19,27 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.5',
+    isBeta: true,
+    releaseDate: 'December 1, 2026',
+    title: {
+      en: 'Beta v2.3.5: Instant Offline Bills & Consensus Multi-Store Pricing',
+      ar: 'بيتا v2.3.5: فتح الفواتير أوفلاين وأونلاين فوراً وتسعير الإجماع متعدد المصادر',
+    },
+    highlights: {
+      en: [
+        'Instant Offline & Online Bills: Bill Split now loads directly from the core app with zero external chunk dependencies and automatic draft protection, so splitting bills opens reliably anytime with or without internet.',
+        'Multi-Source Consensus Pricing: Smart Camera now compares prices across multiple Egyptian hypermarkets, everyday stores, pharmacies, and authorized brand retailers, filters out promo savings and mismatched sizes, and picks the most repeated consumer price with a source count and range badge.',
+        'Consistent Repeat Scans: Scanning the same product again from a different angle matches your product cleanly by brand, name, and package size and locks the verified price consistently for 24 hours.',
+      ],
+      ar: [
+        'فتح صفحة تقسيم الفواتير (Bills) فوراً أوفلاين وأونلاين: تم دمج الصفحة في قلب التطبيق وحماية المسودات تلقائياً بحيث تفتح معاك دايماً في أي وقت بدون نت أو مع وجود نت بدون أي تعطل.',
+        'مقارنة الأسعار من أكتر من مصدر واختيار السعر الأكثر تكراراً: الكاميرا بقت بتدور في الهايبر ماركت والسوبرماركت والمحلات والصيدليات والبراندات، وتستبعد أرقام الخصومات أو الأحجام المختلفة، وتجيبلك السعر المتكرر بين المصادر مع إظهار عدد المصادر ونطاق السعر.',
+        'ثبات السعر عند إعادة التصوير: تصوير نفس المنتج أكتر من مرة أو من زاوية تانية بيتعرف عليه بالعلامة والحجم ويثبّتلك نفس السعر الدقيق لمدة 24 ساعة.',
+      ],
+    },
+  },
+  {
     version: '2.3.4',
     isBeta: true,
     releaseDate: 'November 30, 2026',

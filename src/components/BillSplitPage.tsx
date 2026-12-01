@@ -31,6 +31,7 @@ import {
   getBillSessionById,
   hydrateBillSplitFromIndexedDB,
   loadBillSplitBundle,
+  normalizeBillSession,
   saveBillSession,
   saveDefaultPaymentInfo,
 } from '../utils/billSplitStore';
@@ -258,11 +259,13 @@ export const BillSplitPage: React.FC = () => {
             mergeCloudClaimsIntoItem(it, patch.claims![it.id])
           );
         }
-        return {
-          ...prev,
-          people: nextPeople,
-          items: nextItems,
-        };
+        return (
+          normalizeBillSession({
+            ...prev,
+            people: nextPeople,
+            items: nextItems,
+          }) || prev
+        );
       });
     });
     return () => unsub();

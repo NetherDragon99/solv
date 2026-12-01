@@ -28,6 +28,7 @@ import {
   allocateNextTemporaryCode,
   analyzeItemPhotoWithAi,
   analyzePhotoItemsWithAi,
+  CONFIRMED_PRICE_REFRESH_TTL_MS,
   enqueueOfflineCameraScan,
   findLocalProductByCode,
   findLocalProductByVisualOrName,
@@ -74,6 +75,9 @@ interface CameraBasketItem {
   aiVerifiedPrintedPrice?: boolean;
   priceSource?: CatalogPriceSource;
   priceSourceLabel?: string;
+  priceRangeMin?: number;
+  priceRangeMax?: number;
+  priceSourceCount?: number;
   visualHash?: string;
   thumbnailDataUrl?: string;
   isNewItem?: boolean;
@@ -506,6 +510,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       aiVerifiedPrintedPrice: it.aiVerifiedPrintedPrice,
       priceSource: it.priceSource,
       priceSourceLabel: it.priceSourceLabel,
+      priceRangeMin: it.priceRangeMin,
+      priceRangeMax: it.priceRangeMax,
+      priceSourceCount: it.priceSourceCount,
       visualHash: it.visualHash,
       thumbnailDataUrl: it.thumbnailDataUrl,
       isNewItem: it.isNewItem,
@@ -589,9 +596,12 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           ? 'server_verified'
           : resolvedEntry.priceSource || 'ai_estimate';
         let resolvedSourceLabel = resolvedEntry.priceSourceLabel;
+        let resolvedRangeMin = resolvedEntry.priceRangeMin;
+        let resolvedRangeMax = resolvedEntry.priceRangeMax;
+        let resolvedSourceCount = resolvedEntry.priceSourceCount;
         let liveMarketPrice: number | undefined = undefined;
 
-        // If unconfirmed legacy guess (or no price yet) while online, refresh via live store search!
+        // If unconfirmed legacy guess (or no price yet) while online, refresh via live multi-store consensus!
         if (isOnline && (!isConfirmedSaved || effectiveSavedPrice <= 0)) {
           const liveHit = await lookupLiveRetailPriceForKnownItem({
             name: resolvedEntry.name,
@@ -605,10 +615,14 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             effectiveSavedPrice = liveHit.price;
             resolvedSource = liveHit.priceSource;
             resolvedSourceLabel = liveHit.priceSourceLabel;
+            resolvedRangeMin = liveHit.priceRangeMin;
+            resolvedRangeMax = liveHit.priceRangeMax;
+            resolvedSourceCount = liveHit.priceSourceCount;
             await persistCatalogProductDecision({
               code: resolvedEntry.code,
               isTemporaryCode: resolvedEntry.isTemporaryCode,
               name: resolvedEntry.name,
+              brand: resolvedEntry.brand,
               price: liveHit.price,
               sizeLabel: resolvedEntry.sizeLabel,
               categoryHint: resolvedEntry.categoryHint,
@@ -616,15 +630,18 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
               userConfirmed: false,
               priceSource: 'live_search',
               priceSourceLabel: liveHit.priceSourceLabel,
+              priceRangeMin: liveHit.priceRangeMin,
+              priceRangeMax: liveHit.priceRangeMax,
+              priceSourceCount: liveHit.priceSourceCount,
               liveReferencePrice: liveHit.price,
             }).catch(() => {});
           }
         } else if (
           isOnline &&
           isConfirmedSaved &&
-          Date.now() - (resolvedEntry.liveVerifiedAt || 0) > 24 * 60 * 60 * 1000
+          Date.now() - (resolvedEntry.liveVerifiedAt || 0) > CONFIRMED_PRICE_REFRESH_TTL_MS
         ) {
-          // For confirmed user prices older than 24h, softly fetch live price comparison without overriding user's price
+          // For confirmed user prices older than 7 days, softly fetch live price comparison without overriding user's price
           const liveHit = await lookupLiveRetailPriceForKnownItem({
             name: resolvedEntry.name,
             barcode: resolvedEntry.isTemporaryCode ? undefined : resolvedEntry.code,
@@ -660,6 +677,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
                 liveMarketPrice,
                 priceSource: resolvedSource,
                 priceSourceLabel: resolvedSourceLabel,
+                priceRangeMin: resolvedRangeMin,
+                priceRangeMax: resolvedRangeMax,
+                priceSourceCount: resolvedSourceCount,
                 visualHash: resolvedEntry.visualHash,
                 thumbnailDataUrl: resolvedEntry.thumbnailDataUrl,
                 isNewItem: false,
@@ -689,6 +709,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             liveMarketPrice,
             priceSource: resolvedSource,
             priceSourceLabel: resolvedSourceLabel,
+            priceRangeMin: resolvedRangeMin,
+            priceRangeMax: resolvedRangeMax,
+            priceSourceCount: resolvedSourceCount,
             visualHash: resolvedEntry.visualHash,
             thumbnailDataUrl: resolvedEntry.thumbnailDataUrl,
             isNewItem: false,
@@ -1009,7 +1032,12 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         const aiRes = aiMulti.items[0];
         const existingMatch =
           (aiRes.detectedCode ? findLocalProductByCode(aiRes.detectedCode) : null) ||
-          findLocalProductByVisualOrName(processed.visualHash, aiRes.name);
+          findLocalProductByVisualOrName(
+            processed.visualHash,
+            aiRes.name,
+            aiRes.brand,
+            aiRes.sizeLabel
+          );
 
         const finalCode =
           aiRes.detectedCode ||
@@ -1022,6 +1050,8 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         if (!isTemp && existingMatch && existingMatch.isTemporaryCode && existingMatch.code !== finalCode) {
           await upgradeTemporaryCodeToRealCode(existingMatch.code, finalCode, {
             name: aiRes.name,
+            brand: aiRes.brand,
+            sizeLabel: aiRes.sizeLabel,
             categoryHint: aiRes.categoryHint,
             localPrice: existingMatch.localPrice || aiRes.unitPrice,
             visualHash: processed.visualHash,
@@ -1061,6 +1091,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           code: finalCode,
           isTemporaryCode: isTemp,
           name: aiRes.name,
+          brand: aiRes.brand,
           sizeLabel: aiRes.sizeLabel,
           price: resolvedUnitPrice,
           categoryHint: aiRes.categoryHint,
@@ -1073,6 +1104,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           aiVerifiedPrintedPrice: aiRes.printedPriceVisible,
           priceSource: resolvedSource,
           priceSourceLabel: aiRes.priceSourceLabel || existingMatch?.priceSourceLabel,
+          priceRangeMin: aiRes.priceRangeMin ?? existingMatch?.priceRangeMin,
+          priceRangeMax: aiRes.priceRangeMax ?? existingMatch?.priceRangeMax,
+          priceSourceCount: aiRes.priceSourceCount ?? existingMatch?.priceSourceCount,
           liveReferencePrice: aiRes.priceSource === 'live_search' ? aiRes.unitPrice : undefined,
         });
 
@@ -1103,6 +1137,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             aiVerifiedPrintedPrice: aiRes.printedPriceVisible,
             priceSource: resolvedSource,
             priceSourceLabel: aiRes.priceSourceLabel || existingMatch?.priceSourceLabel,
+            priceRangeMin: aiRes.priceRangeMin ?? existingMatch?.priceRangeMin,
+            priceRangeMax: aiRes.priceRangeMax ?? existingMatch?.priceRangeMax,
+            priceSourceCount: aiRes.priceSourceCount ?? existingMatch?.priceSourceCount,
             visualHash: processed.visualHash,
             thumbnailDataUrl: processed.thumbnailDataUrl,
             isNewItem: !existingMatch,
@@ -1119,7 +1156,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         const vHashForItem = shareSingleVisualHash ? processed.visualHash : undefined;
         const existingMatch =
           (entry.detectedCode ? findLocalProductByCode(entry.detectedCode) : null) ||
-          findLocalProductByVisualOrName(vHashForItem, entry.name);
+          findLocalProductByVisualOrName(vHashForItem, entry.name, entry.brand, entry.sizeLabel);
 
         const finalCode =
           entry.detectedCode ||
@@ -1131,6 +1168,8 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         if (!isTemp && existingMatch && existingMatch.isTemporaryCode && existingMatch.code !== finalCode) {
           await upgradeTemporaryCodeToRealCode(existingMatch.code, finalCode, {
             name: entry.name,
+            brand: entry.brand,
+            sizeLabel: entry.sizeLabel,
             categoryHint: entry.categoryHint,
             localPrice: existingMatch.localPrice || entry.unitPrice,
             visualHash: vHashForItem,
@@ -1170,6 +1209,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           code: finalCode,
           isTemporaryCode: isTemp,
           name: entry.name,
+          brand: entry.brand,
           sizeLabel: entry.sizeLabel,
           price: effectivePrice,
           categoryHint: entry.categoryHint,
@@ -1182,6 +1222,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           aiVerifiedPrintedPrice: entry.printedPriceVisible,
           priceSource: resolvedSource,
           priceSourceLabel: entry.priceSourceLabel || existingMatch?.priceSourceLabel,
+          priceRangeMin: entry.priceRangeMin ?? existingMatch?.priceRangeMin,
+          priceRangeMax: entry.priceRangeMax ?? existingMatch?.priceRangeMax,
+          priceSourceCount: entry.priceSourceCount ?? existingMatch?.priceSourceCount,
           liveReferencePrice: entry.priceSource === 'live_search' ? entry.unitPrice : undefined,
         });
 
@@ -1209,6 +1252,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           aiVerifiedPrintedPrice: entry.printedPriceVisible,
           priceSource: resolvedSource,
           priceSourceLabel: entry.priceSourceLabel || existingMatch?.priceSourceLabel,
+          priceRangeMin: entry.priceRangeMin ?? existingMatch?.priceRangeMin,
+          priceRangeMax: entry.priceRangeMax ?? existingMatch?.priceRangeMax,
+          priceSourceCount: entry.priceSourceCount ?? existingMatch?.priceSourceCount,
           visualHash: vHashForItem,
           thumbnailDataUrl: shareSingleVisualHash ? processed.thumbnailDataUrl : undefined,
           isNewItem: !existingMatch,
@@ -1862,6 +1908,22 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
                             🟡 {t('camSourceEstimate')}
                           </span>
                         )}
+                        {item.priceSourceCount &&
+                          item.priceSourceCount > 0 &&
+                          item.priceRangeMin &&
+                          item.priceRangeMax && (
+                            <span
+                              dir="auto"
+                              className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-secondary)] tabular-nums"
+                            >
+                              {item.priceSourceCount > 1
+                                ? t('camConsensusBadge')
+                                    .replace('{count}', String(item.priceSourceCount))
+                                    .replace('{min}', String(item.priceRangeMin))
+                                    .replace('{max}', String(item.priceRangeMax))
+                                : t('camConsensusSingleSource').replace('{min}', String(item.priceRangeMin))}
+                            </span>
+                          )}
                         {item.packagingType === 'pack' && (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-300">
                             {item.packCount && item.packCount > 1

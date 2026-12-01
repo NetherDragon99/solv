@@ -178,6 +178,9 @@ export interface PendingTxProductMeta {
   aiVerifiedPrintedPrice?: boolean;
   priceSource?: CatalogPriceSource;
   priceSourceLabel?: string;
+  priceRangeMin?: number;
+  priceRangeMax?: number;
+  priceSourceCount?: number;
   visualHash?: string;
   thumbnailDataUrl?: string;
   isNewItem?: boolean;

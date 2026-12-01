@@ -34,6 +34,80 @@ function notifyUpdated(): void {
   }
 }
 
+export function normalizeBillSession(raw: Partial<BillSession> | null | undefined): BillSession | null {
+  if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id.trim()) {
+    return null;
+  }
+  const now = Date.now();
+  const rawPeople = Array.isArray(raw.people) ? raw.people.filter((p) => p && typeof p.id === 'string') : [];
+  const rawItems = Array.isArray(raw.items) ? raw.items.filter((it) => it && typeof it.id === 'string') : [];
+  const rawExtras = Array.isArray(raw.extras) ? raw.extras.filter((ex) => ex && typeof ex.id === 'string') : [];
+  const rawPayers = Array.isArray(raw.payers) ? raw.payers.filter((p) => p && typeof p.personId === 'string') : [];
+
+  return {
+    ...raw,
+    id: raw.id.trim(),
+    title: typeof raw.title === 'string' ? raw.title : '',
+    icon: typeof raw.icon === 'string' && raw.icon ? raw.icon : '🧾',
+    currency: typeof raw.currency === 'string' && raw.currency ? raw.currency : '£',
+    createdAt: typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : now,
+    status:
+      raw.status === 'open' || raw.status === 'locked' || raw.status === 'settled' || raw.status === 'draft'
+        ? raw.status
+        : 'draft',
+    ownerName: typeof raw.ownerName === 'string' && raw.ownerName ? raw.ownerName : 'Me',
+    people: rawPeople.map((p) => ({
+      ...p,
+      name: typeof p.name === 'string' ? p.name : 'Guest',
+      avatar: typeof p.avatar === 'string' && p.avatar ? p.avatar : '👤',
+      approval: p.approval === 'pending' ? 'pending' : 'approved',
+      role: p.role === 'helper' ? 'helper' : 'participant',
+      paidFlag: Boolean(p.paidFlag),
+    })),
+    items: rawItems.map((it) => ({
+      ...it,
+      name: typeof it.name === 'string' ? it.name : '',
+      unitPriceMinor: Number.isFinite(Number(it.unitPriceMinor)) ? Math.round(Number(it.unitPriceMinor)) : 0,
+      qty: Number.isFinite(Number(it.qty)) && Number(it.qty) > 0 ? Number(it.qty) : 1,
+      mode:
+        it.mode === 'everyone' || it.mode === 'equal_among' || it.mode === 'exact' || it.mode === 'units'
+          ? it.mode
+          : 'everyone',
+      claims: it.claims && typeof it.claims === 'object' ? it.claims : {},
+      equalAmong: Array.isArray(it.equalAmong) ? it.equalAmong : [],
+      exactAmountsMinor: it.exactAmountsMinor && typeof it.exactAmountsMinor === 'object' ? it.exactAmountsMinor : {},
+    })),
+    extras: rawExtras.map((ex) => ({
+      ...ex,
+      exemptPersonIds: Array.isArray(ex.exemptPersonIds) ? ex.exemptPersonIds : [],
+      customAmountsMinor:
+        ex.customAmountsMinor && typeof ex.customAmountsMinor === 'object' ? ex.customAmountsMinor : {},
+    })),
+    rounding:
+      raw.rounding && typeof raw.rounding === 'object'
+        ? {
+            step:
+              raw.rounding.step === 100 || raw.rounding.step === 500 || raw.rounding.step === 1000
+                ? raw.rounding.step
+                : 0,
+            remainderTo: raw.rounding.remainderTo === 'payer' ? 'payer' : 'owner',
+          }
+        : { step: 0, remainderTo: 'owner' },
+    payers: rawPayers,
+    payerMode: raw.payerMode === 'custom' ? 'custom' : 'owner_all',
+    paymentInfo: raw.paymentInfo && typeof raw.paymentInfo === 'object' ? raw.paymentInfo : {},
+    live: raw.live && typeof raw.live === 'object' ? raw.live : undefined,
+  };
+}
+
+export function clearCorruptActiveDraftIfNeeded(): void {
+  const bundle = loadBillSplitBundle();
+  if (bundle.activeDraftId) {
+    saveBillSplitBundle({ ...bundle, activeDraftId: null }, true);
+  }
+}
+
 export function loadBillSplitBundle(): BillSplitStorageBundle {
   if (typeof localStorage === 'undefined') {
     return { ...EMPTY_BUNDLE };
@@ -43,8 +117,13 @@ export function loadBillSplitBundle(): BillSplitStorageBundle {
     if (!raw) return { ...EMPTY_BUNDLE };
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return { ...EMPTY_BUNDLE };
+    const normalizedSessions = Array.isArray(parsed.sessions)
+      ? parsed.sessions
+          .map((s: any) => normalizeBillSession(s))
+          .filter((s: BillSession | null): s is BillSession => Boolean(s))
+      : [];
     return {
-      sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      sessions: normalizedSessions,
       activeDraftId: typeof parsed.activeDraftId === 'string' ? parsed.activeDraftId : null,
       friends: Array.isArray(parsed.friends) ? parsed.friends : [],
       groups: Array.isArray(parsed.groups) ? parsed.groups : [],
@@ -100,7 +179,11 @@ export async function hydrateBillSplitFromIndexedDB(): Promise<BillSplitStorageB
   const idbData = await getItemFromIndexedDB<BillSplitStorageBundle>(IDB_STORE_KEY);
   if (idbData && typeof idbData === 'object') {
     const hydrated: BillSplitStorageBundle = {
-      sessions: Array.isArray(idbData.sessions) ? idbData.sessions : [],
+      sessions: Array.isArray(idbData.sessions)
+        ? idbData.sessions
+            .map((s) => normalizeBillSession(s))
+            .filter((s): s is BillSession => Boolean(s))
+        : [],
       activeDraftId: typeof idbData.activeDraftId === 'string' ? idbData.activeDraftId : null,
       friends: Array.isArray(idbData.friends) ? idbData.friends : [],
       groups: Array.isArray(idbData.groups) ? idbData.groups : [],
@@ -392,7 +475,11 @@ export function importBillSplitBundle(
 ): number {
   if (!incoming || typeof incoming !== 'object') return 0;
   const current = loadBillSplitBundle();
-  const incSessions = Array.isArray(incoming.sessions) ? incoming.sessions : [];
+  const incSessions = Array.isArray(incoming.sessions)
+    ? incoming.sessions
+        .map((s) => normalizeBillSession(s))
+        .filter((s): s is BillSession => Boolean(s))
+    : [];
   const incFriends = Array.isArray(incoming.friends) ? incoming.friends : [];
   const incGroups = Array.isArray(incoming.groups) ? incoming.groups : [];
 

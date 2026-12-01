@@ -2086,6 +2086,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               ? 'printed_label'
               : 'user_confirmed',
           priceSourceLabel: pItem.priceSourceLabel,
+          priceRangeMin: pItem.priceRangeMin,
+          priceRangeMax: pItem.priceRangeMax,
+          priceSourceCount: pItem.priceSourceCount,
           liveReferencePrice:
             pItem.liveMarketPrice ??
             (pItem.priceSource === 'live_search' ? pItem.aiSuggestedPrice : undefined),
@@ -2500,6 +2503,25 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                         <span>{t('camSourceEstimate')}</span>
                       </div>
                     )}
+                    {pendingTxDraft.productItem.priceSourceCount &&
+                      pendingTxDraft.productItem.priceSourceCount > 0 &&
+                      pendingTxDraft.productItem.priceRangeMin &&
+                      pendingTxDraft.productItem.priceRangeMax && (
+                        <div
+                          dir="auto"
+                          className="inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--text-secondary)] tabular-nums"
+                        >
+                          {pendingTxDraft.productItem.priceSourceCount > 1
+                            ? t('camConsensusBadge')
+                                .replace('{count}', String(pendingTxDraft.productItem.priceSourceCount))
+                                .replace('{min}', String(pendingTxDraft.productItem.priceRangeMin))
+                                .replace('{max}', String(pendingTxDraft.productItem.priceRangeMax))
+                            : t('camConsensusSingleSource').replace(
+                                '{min}',
+                                String(pendingTxDraft.productItem.priceRangeMin)
+                              )}
+                        </div>
+                      )}
                     {pendingTxDraft.productItem.liveMarketPrice &&
                       pendingTxDraft.productItem.liveMarketPrice > 0 &&
                       Math.abs(pendingTxDraft.productItem.liveMarketPrice - numericAmount) >= 0.5 && (

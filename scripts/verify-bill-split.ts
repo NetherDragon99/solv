@@ -34,7 +34,9 @@ import {
 import { computeTaxFee, migrateLegacySeparateTransferFees } from '../src/utils/transferFee';
 import {
   allocateNextTemporaryCode,
+  buildCanonicalSkuKey,
   clearUnconfirmedCameraPrices,
+  computeRetailPriceConsensus,
   computeVisualHashDistance,
   evaluateServerPricePromotion,
   findLocalProductByCode,
@@ -44,6 +46,7 @@ import {
   saveProductCatalog,
   sumRecognizedItems,
 } from '../src/utils/cameraCatalog';
+import { normalizeBillSession } from '../src/utils/billSplitStore';
 import {
   isMessageMatchingWatchedRules,
   parseImportedSmsContent,
@@ -1033,6 +1036,53 @@ test('22. Camera pricing fixes EGP symbol ambiguity, keeps outlier user prices l
   const after = loadProductCatalogSync();
   assert.equal(after.itemsByCode['TEST-UNCONFIRMED'].localPrice, 0);
   assert.equal(after.itemsByCode['TEST-CONFIRMED'].localPrice, 45);
+});
+
+// 23. Bill Split Offline Session Normalization Safety
+test('23. normalizeBillSession safely repairs malformed/RTDB-stripped BillSession objects before computeBill', () => {
+  const brokenSession: any = {
+    id: 'bill_broken_rtdb',
+    title: 'Lunch',
+    status: 'open',
+    // Missing people, items, extras, payers, rounding (e.g. RTDB omits empty arrays)
+  };
+  const safe = normalizeBillSession(brokenSession);
+  assert.ok(safe, 'normalizeBillSession should preserve valid id');
+  assert.ok(Array.isArray(safe!.people));
+  assert.ok(Array.isArray(safe!.items));
+  assert.ok(Array.isArray(safe!.extras));
+  assert.ok(Array.isArray(safe!.payers));
+  assert.equal(safe!.rounding.step, 0);
+
+  const result = computeBill(safe!);
+  assert.equal(result.reconcile.computedTotalMinor, 0);
+  assert.equal(normalizeBillSession({}), null);
+});
+
+// 24. Multi-Source Price Consensus Clustering & Canonical SKU Normalization
+test('24. computeRetailPriceConsensus picks most repeated price cluster & buildCanonicalSkuKey locks identical SKUs', () => {
+  const consensus = computeRetailPriceConsensus(
+    [
+      { domain: 'promo-blog.example', tier: 'general', price: 7 }, // outlier discount/mini size
+      { domain: 'carrefouregypt.com', tier: 'official_hypermarket', price: 48 },
+      { domain: 'spinneys-egypt.com', tier: 'official_hypermarket', price: 49 },
+      { domain: 'hyperone.com.eg', tier: 'official_hypermarket', price: 47.95 },
+      { domain: 'breadfast.com', tier: 'marketplace', price: 50 },
+      { domain: 'scalper-store.example', tier: 'marketplace', price: 95 }, // outlier reseller markup
+    ],
+    'ar'
+  );
+  assert.ok(consensus);
+  assert.ok(consensus!.consensusPrice >= 47.5 && consensus!.consensusPrice <= 50, `Expected ~48, got ${consensus!.consensusPrice}`);
+  assert.equal(consensus!.sourceCount, 4);
+  assert.equal(consensus!.minPrice, 47.95);
+  assert.equal(consensus!.maxPrice, 50);
+
+  // Equivalent Arabic/English phrasing & units must produce identical canonical SKU key
+  const k1 = buildCanonicalSkuKey('جهينة', 'حليب جهينة كامل الدسم 1 لتر', '1L');
+  const k2 = buildCanonicalSkuKey('Juhayna', 'زجاجة لبن جهينة 1000 مل', '1000ml');
+  assert.equal(k1, k2);
+  assert.ok(k1.includes('@1l'));
 });
 
 console.log(`\n[solv] ALL ${passed} BILL SPLIT VERIFICATION SUITES PASSED ✓\n`);
