@@ -1,12 +1,14 @@
 /**
- * solv — Free Live Multi-Source Egyptian Retail Price Search Relay (Google Apps Script v3.0.0)
+ * solv — Free Live Multi-Source Egyptian Retail Price Search Relay (Google Apps Script v4.0.0)
  * ---------------------------------------------------------------------------------------------
  * Searches multiple independent Egyptian retail channels per item:
  *  - Direct Product Cards on Amazon.eg & Jumia.com.eg (server-side HTML product cards)
- *  - Official Hypermarkets, Pharmacies & Brand Stores via Bing Egypt (with ck/a target URL decode
+ *  - Official Hypermarkets, Pharmacies & Perfumeries via Bing Egypt (with ck/a target URL decode
  *    + 2nd-hop parallel store page JSON-LD / OpenGraph / price meta extraction)
  *  - Universal Barcode Resolution: UPCitemdb + OpenBeautyFacts + OpenFoodFacts + OpenPrices + Bing
- *  - Decant / Sample / Tester / Clone filtering for full-size perfumes & branded products
+ *  - Strict Unit vs Pack vs Promo Offer separation (excludes multi-pack cartons/bundles & temporary offers
+ *    when looking up a single standalone product)
+ *  - Strict Decant / Sample / Tester / Clone / Body-Mist filtering for full-size perfumes & branded goods
  *  - Context-aware filtering to reject discount/cashback/shipping/installment numbers (e.g. "وفر 7 جنيه").
  *
  * Deployment steps:
@@ -18,20 +20,22 @@
  */
 
 var CACHE_TTL_SECONDS = 3600; // 1 hour cache per canonical query
-var RELAY_VERSION = '3.0.0';
+var RELAY_VERSION = '4.0.0';
 
 function doGet(e) {
   var q = (e && e.parameter && e.parameter.q) ? String(e.parameter.q).trim() : '';
   var barcode = (e && e.parameter && e.parameter.barcode) ? String(e.parameter.barcode).trim() : '';
   var categoryHint = (e && e.parameter && e.parameter.categoryHint) ? String(e.parameter.categoryHint).trim() : '';
   var itemKind = (e && e.parameter && e.parameter.itemKind) ? String(e.parameter.itemKind).trim() : '';
+  var packagingType = (e && e.parameter && e.parameter.packagingType) ? String(e.parameter.packagingType).trim() : 'unit';
   var sizeNum = (e && e.parameter && e.parameter.sizeNum) ? Number(e.parameter.sizeNum) : 0;
+  var forceRefresh = (e && e.parameter && e.parameter.forceRefresh === '1');
   if (!q && !barcode) {
     return jsonResponse({
       ok: true,
       service: 'solv-live-price-relay',
       version: RELAY_VERSION,
-      usage: 'POST JSON (Content-Type: text/plain) with { items: [{ query, barcode, categoryHint, itemKind, sizeNum }] } or GET ?q=...&barcode=...'
+      usage: 'POST JSON (Content-Type: text/plain) with { items: [{ query, altQuery, barcode, categoryHint, itemKind, packagingType, sizeNum, forceRefresh }] } or GET ?q=...&barcode=...'
     });
   }
   var res = searchSingleItemPrices({
@@ -39,7 +43,9 @@ function doGet(e) {
     barcode: barcode,
     categoryHint: categoryHint,
     itemKind: itemKind,
-    sizeNum: sizeNum
+    packagingType: packagingType || 'unit',
+    sizeNum: sizeNum,
+    forceRefresh: forceRefresh
   });
   return jsonResponse({ ok: true, version: RELAY_VERSION, results: [res] });
 }
@@ -56,10 +62,13 @@ function doPost(e) {
     var results = items.map(function (item) {
       return searchSingleItemPrices({
         query: String(item.query || item.name || item.barcode || '').trim(),
+        altQuery: item.altQuery ? String(item.altQuery).trim() : '',
         barcode: item.barcode ? String(item.barcode).trim() : '',
         categoryHint: item.categoryHint ? String(item.categoryHint).trim() : '',
         itemKind: item.itemKind ? String(item.itemKind).trim() : '',
-        sizeNum: typeof item.sizeNum === 'number' ? item.sizeNum : 0
+        packagingType: item.packagingType ? String(item.packagingType).trim() : 'unit',
+        sizeNum: typeof item.sizeNum === 'number' ? item.sizeNum : 0,
+        forceRefresh: Boolean(item.forceRefresh)
       });
     });
 
@@ -113,19 +122,25 @@ function buildBingRequest(searchQuery) {
 
 function searchSingleItemPrices(item) {
   var query = String(item.query || '').trim();
+  var altQuery = String(item.altQuery || '').trim();
   var barcode = String(item.barcode || '').trim();
   var categoryHint = String(item.categoryHint || '').toLowerCase();
   var itemKind = String(item.itemKind || '').toLowerCase();
+  var packagingType = String(item.packagingType || 'unit').toLowerCase();
+  if (packagingType !== 'pack' && packagingType !== 'offer') packagingType = 'unit';
   var sizeNum = Number(item.sizeNum) || 0;
+  var forceRefresh = Boolean(item.forceRefresh);
 
-  var cacheKey = 'p3_' + Utilities.base64EncodeWebSafe((barcode || '') + '|' + categoryHint + '|' + sizeNum + '|' + query.toLowerCase()).slice(0, 175);
+  var cacheKey = 'p4_' + Utilities.base64EncodeWebSafe((barcode || '') + '|' + packagingType + '|' + categoryHint + '|' + sizeNum + '|' + query.toLowerCase()).slice(0, 175);
   var cache = CacheService.getScriptCache();
-  try {
-    var cached = cache.get(cacheKey);
-    if (cached) {
-      return JSON.parse(cached);
-    }
-  } catch (e) {}
+  if (!forceRefresh) {
+    try {
+      var cached = cache.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached);
+      }
+    } catch (e) {}
+  }
 
   var isHealth =
     categoryHint.indexOf('health') !== -1 ||
@@ -142,6 +157,7 @@ function searchSingleItemPrices(item) {
   var jumiaIdx = -1;
   var bingGeneralIdx = -1;
   var bingStoresIdx = -1;
+  var bingAltIdx = -1;
   var bingBarcodeIdx = -1;
   var openPricesIdx = -1;
   var offFoodIdx = -1;
@@ -160,9 +176,14 @@ function searchSingleItemPrices(item) {
 
     var storeHintQuery = isHealth
       ? query + ' سعر مصر site:chefaa.com OR site:dwaprices.com OR site:elezabypharmacy.com OR site:seif-online.com OR site:vezeeta.com'
-      : query + ' سعر مصر site:carrefouregypt.com OR site:seoudi.com OR site:spinneys-egypt.com OR site:hyperone.com.eg OR site:btech.com OR site:mazaya.com.eg OR site:faces.com OR site:kanbkam.com';
+      : query + ' سعر مصر site:carrefouregypt.com OR site:seoudi.com OR site:spinneys-egypt.com OR site:hyperone.com.eg OR site:btech.com OR site:mazaya.com.eg OR site:faces.com OR site:noon.com OR site:kanbkam.com OR site:breadfast.com';
     bingStoresIdx = requests.length;
     requests.push(buildBingRequest(storeHintQuery));
+
+    if (altQuery && altQuery.toLowerCase() !== query.toLowerCase()) {
+      bingAltIdx = requests.length;
+      requests.push(buildBingRequest(altQuery + ' Egypt price EGP'));
+    }
   }
 
   if (barcode && /^\d{8,14}$/.test(barcode)) {
@@ -260,13 +281,13 @@ function searchSingleItemPrices(item) {
       ];
       var followRes = UrlFetchApp.fetchAll(followUpReqs);
       if (followRes[0] && followRes[0].getResponseCode() === 200) {
-        snippets = snippets.concat(parseAmazonEgHtml(followRes[0].getContentText(), effectiveQuery, sizeNum, itemKind));
+        snippets = snippets.concat(parseAmazonEgHtml(followRes[0].getContentText(), effectiveQuery, sizeNum, itemKind, packagingType));
       }
       if (followRes[1] && followRes[1].getResponseCode() === 200) {
-        snippets = snippets.concat(parseJumiaEgHtml(followRes[1].getContentText(), effectiveQuery, sizeNum, itemKind));
+        snippets = snippets.concat(parseJumiaEgHtml(followRes[1].getContentText(), effectiveQuery, sizeNum, itemKind, packagingType));
       }
       if (followRes[2] && followRes[2].getResponseCode() === 200) {
-        var bFollow = parseBingHtml(followRes[2].getContentText(), effectiveQuery, sizeNum, itemKind);
+        var bFollow = parseBingHtml(followRes[2].getContentText(), effectiveQuery, sizeNum, itemKind, packagingType);
         snippets = snippets.concat(bFollow.snippets);
         candidateStoreUrls = candidateStoreUrls.concat(bFollow.targetUrls);
       }
@@ -274,23 +295,28 @@ function searchSingleItemPrices(item) {
   }
 
   if (amazonIdx >= 0 && responses[amazonIdx] && responses[amazonIdx].getResponseCode() === 200) {
-    snippets = snippets.concat(parseAmazonEgHtml(responses[amazonIdx].getContentText(), effectiveQuery, sizeNum, itemKind));
+    snippets = snippets.concat(parseAmazonEgHtml(responses[amazonIdx].getContentText(), effectiveQuery, sizeNum, itemKind, packagingType));
   }
   if (jumiaIdx >= 0 && responses[jumiaIdx] && responses[jumiaIdx].getResponseCode() === 200) {
-    snippets = snippets.concat(parseJumiaEgHtml(responses[jumiaIdx].getContentText(), effectiveQuery, sizeNum, itemKind));
+    snippets = snippets.concat(parseJumiaEgHtml(responses[jumiaIdx].getContentText(), effectiveQuery, sizeNum, itemKind, packagingType));
   }
   if (bingGeneralIdx >= 0 && responses[bingGeneralIdx] && responses[bingGeneralIdx].getResponseCode() === 200) {
-    var bGen = parseBingHtml(responses[bingGeneralIdx].getContentText(), effectiveQuery, sizeNum, itemKind);
+    var bGen = parseBingHtml(responses[bingGeneralIdx].getContentText(), effectiveQuery, sizeNum, itemKind, packagingType);
     snippets = snippets.concat(bGen.snippets);
     candidateStoreUrls = candidateStoreUrls.concat(bGen.targetUrls);
   }
   if (bingStoresIdx >= 0 && responses[bingStoresIdx] && responses[bingStoresIdx].getResponseCode() === 200) {
-    var bStores = parseBingHtml(responses[bingStoresIdx].getContentText(), effectiveQuery, sizeNum, itemKind);
+    var bStores = parseBingHtml(responses[bingStoresIdx].getContentText(), effectiveQuery, sizeNum, itemKind, packagingType);
     snippets = snippets.concat(bStores.snippets);
     candidateStoreUrls = candidateStoreUrls.concat(bStores.targetUrls);
   }
+  if (bingAltIdx >= 0 && responses[bingAltIdx] && responses[bingAltIdx].getResponseCode() === 200) {
+    var bAlt = parseBingHtml(responses[bingAltIdx].getContentText(), effectiveQuery, sizeNum, itemKind, packagingType);
+    snippets = snippets.concat(bAlt.snippets);
+    candidateStoreUrls = candidateStoreUrls.concat(bAlt.targetUrls);
+  }
   if (bingBarcodeIdx >= 0 && responses[bingBarcodeIdx] && responses[bingBarcodeIdx].getResponseCode() === 200) {
-    var bCode = parseBingHtml(responses[bingBarcodeIdx].getContentText(), effectiveQuery || barcode, sizeNum, itemKind);
+    var bCode = parseBingHtml(responses[bingBarcodeIdx].getContentText(), effectiveQuery || barcode, sizeNum, itemKind, packagingType);
     snippets = snippets.concat(bCode.snippets);
     candidateStoreUrls = candidateStoreUrls.concat(bCode.targetUrls);
   }
@@ -332,8 +358,8 @@ function searchSingleItemPrices(item) {
       var hopResponses = UrlFetchApp.fetchAll(hopRequests);
       for (var hIdx = 0; hIdx < hopResponses.length; hIdx++) {
         if (hopResponses[hIdx] && hopResponses[hIdx].getResponseCode() === 200) {
-          var pageSnippet = extractStorePagePrice(hopUrls[hIdx], hopResponses[hIdx].getContentText(), effectiveQuery, sizeNum, itemKind);
-          if (pageSnippet && !isNoiseSnippet(pageSnippet, effectiveQuery, sizeNum, itemKind)) {
+          var pageSnippet = extractStorePagePrice(hopUrls[hIdx], hopResponses[hIdx].getContentText(), effectiveQuery, sizeNum, itemKind, packagingType);
+          if (pageSnippet && !isNoiseSnippet(pageSnippet, effectiveQuery, sizeNum, itemKind, packagingType)) {
             snippets.push(pageSnippet);
           }
         }
@@ -346,7 +372,7 @@ function searchSingleItemPrices(item) {
   var deduped = [];
   for (var i = 0; i < snippets.length; i++) {
     var s = snippets[i];
-    if (!s || isNoiseSnippet(s, effectiveQuery, sizeNum, itemKind)) continue;
+    if (!s || isNoiseSnippet(s, effectiveQuery, sizeNum, itemKind, packagingType)) continue;
     var k = (s.domain + '|' + s.title).toLowerCase().slice(0, 120);
     if (seen[k]) continue;
     seen[k] = true;
@@ -447,21 +473,32 @@ function classifyStoreDomain(urlOrText) {
 
 function isDecantOrCloneNoise(combinedLower, queryLower, sizeNum, itemKind) {
   if (itemKind && itemKind !== 'product') return false;
-  var queryAllowsSample = /(decant|sample|tester|mini|clone|inspired|تقسيم|عينة|تستر|محاكاة|مستوحى|تركيب|كوبي|تقليد|5\s*مل|10\s*مل|\b5ml\b|\b10ml\b)/i.test(queryLower);
+  var queryAllowsSample = /(decant|sample|tester|mini|clone|inspired|splash|mist|تقسيم|عينة|تستر|محاكاة|مستوحى|تركيب|كوبي|تقليد|سبلاش|ميست|5\s*مل|10\s*مل|\b5ml\b|\b10ml\b)/i.test(queryLower);
   if (queryAllowsSample) return false;
 
-  if (/(تقسيم|عينات|عينة|تستر\s*عطر|محاكاة|مستوحى\s*من|تركيب\s*عطر|كوبي|فرست\s*كوبي|هاي\s*كوبي|تقليد|بديل\s*ارخص|decant|vial|sample\s*size|inspired\s*by|high\s*copy)/i.test(combinedLower)) {
+  if (/(تقسيم|عينات|عينة|تستر\s*عطر|تستر\b|محاكاة|مستوحى\s*من|تركيب\s*عطر|كوبي|فرست\s*كوبي|هاي\s*كوبي|سوبر\s*كوبي|اوريجينال\s*كوبي|تقليد|بديل\s*ارخص|نفس\s*الريحة|معطر\s*جسم|بودي\s*سبلاش|بودي\s*ميست|بادي\s*سبلاش|بادي\s*ميست|زيت\s*عطري|decant|vial|sample\s*size|inspired\s*by|high\s*copy|first\s*copy|mirror\s*copy|perfume\s*oil|body\s*mist|body\s*splash|\bclone\b|\bdupe\b)/i.test(combinedLower)) {
     return true;
   }
 
-  // If the product we're pricing is >= 25ml/g, reject tiny 2ml-15ml decant listings
-  if (sizeNum >= 25 && /\b(2|3|5|8|10|12|15)\s*(ml|مل)\b/i.test(combinedLower)) {
+  // If the product we're pricing is >= 25ml/g, reject tiny 2ml-25ml decant/travel listings
+  if (sizeNum >= 25 && /\b(2|3|5|8|10|12|15|20|25)\s*(ml|مل)\b/i.test(combinedLower)) {
     return true;
   }
   return false;
 }
 
-function isNoiseSnippet(snippetObj, query, sizeNum, itemKind) {
+function isMultipackOrOfferNoise(combinedLower, queryLower, packagingType) {
+  if (packagingType && packagingType !== 'unit') return false;
+  var queryAllowsPackOrOffer = /(كرتونة|كرتون|باكتة|باكت|عبوة\s*من|مجموعة|عرض|جملة|pack\s*of|box\s*of|carton|bundle|combo|multipack|offer|\b\d+\s*(?:pcs|pieces|قطع|قطعة)\b|[x×]\s*\d+)/i.test(queryLower);
+  if (queryAllowsPackOrOffer) return false;
+
+  if (/(كرتونة|كرتون\b|باكتة|باكت\b|دستة|دسته|بالجملة|جملة|عبوة\s*من\s*\d+|عبوه\s*من\s*\d+|مجموعة\s*من\s*\d+|عرض\s*(?:خاص|التوفير|مجمع|قطعتين|\d+\s*\+\s*\d+|\d+\s*قطع)|اشتري\s*\d+|\b\d+\s*(?:قطعة|قطع|حبة|حبات|أكياس|علب|عبوات|أكواب|اكواب)\b|\bpack\s*of\s*\d+\b|\bbox\s*of\s*\d+\b|\bcase\s*of\s*\d+\b|\bdisplay\s*box\b|\bcarton\b|\bmultipack\b|\bbundle\b|\bcombo\b|\bwholesale\b|\bflash\s*deal\b|\bbuy\s*\d+\s*get\b|\b\d+\s*(?:pcs|pieces|packs|count|sachets)\b|[x×]\s*(?:[2-9]|\d{2,})\b)/i.test(combinedLower)) {
+    return true;
+  }
+  return false;
+}
+
+function isNoiseSnippet(snippetObj, query, sizeNum, itemKind, packagingType) {
   var combined = (snippetObj.title + ' ' + snippetObj.snippet + ' ' + snippetObj.domain).toLowerCase();
   var qLower = String(query || '').toLowerCase();
 
@@ -480,6 +517,10 @@ function isNoiseSnippet(snippetObj, query, sizeNum, itemKind) {
   }
 
   if (isDecantOrCloneNoise(combined, qLower, Number(sizeNum) || 0, String(itemKind || '').toLowerCase())) {
+    return true;
+  }
+
+  if (isMultipackOrOfferNoise(combined, qLower, String(packagingType || 'unit').toLowerCase())) {
     return true;
   }
 
@@ -596,7 +637,7 @@ function extractEgpNumbers(text, excludeSizeNum) {
   return found;
 }
 
-function parseAmazonEgHtml(html, query, excludeSizeNum, itemKind) {
+function parseAmazonEgHtml(html, query, excludeSizeNum, itemKind, packagingType) {
   var out = [];
   var blocks = String(html || '').split('data-component-type="s-search-result"');
   for (var i = 1; i < blocks.length && out.length < 6; i++) {
@@ -626,7 +667,7 @@ function parseAmazonEgHtml(html, query, excludeSizeNum, itemKind) {
         snippet: 'Amazon Egypt direct listing — ' + prices[0] + ' EGP',
         prices: prices
       };
-      if (!isNoiseSnippet(item, query, excludeSizeNum, itemKind)) {
+      if (!isNoiseSnippet(item, query, excludeSizeNum, itemKind, packagingType)) {
         out.push(item);
       }
     }
@@ -634,7 +675,7 @@ function parseAmazonEgHtml(html, query, excludeSizeNum, itemKind) {
   return out;
 }
 
-function parseJumiaEgHtml(html, query, excludeSizeNum, itemKind) {
+function parseJumiaEgHtml(html, query, excludeSizeNum, itemKind, packagingType) {
   var out = [];
   var blocks = String(html || '').split(/<article class="prd[^>]*>/i);
   for (var i = 1; i < blocks.length && out.length < 6; i++) {
@@ -662,7 +703,7 @@ function parseJumiaEgHtml(html, query, excludeSizeNum, itemKind) {
         snippet: 'Jumia Egypt direct listing — ' + priceText,
         prices: prices
       };
-      if (!isNoiseSnippet(item, query, excludeSizeNum, itemKind)) {
+      if (!isNoiseSnippet(item, query, excludeSizeNum, itemKind, packagingType)) {
         out.push(item);
       }
     }
@@ -670,7 +711,7 @@ function parseJumiaEgHtml(html, query, excludeSizeNum, itemKind) {
   return out;
 }
 
-function parseBingHtml(html, query, excludeSizeNum, itemKind) {
+function parseBingHtml(html, query, excludeSizeNum, itemKind, packagingType) {
   var snippets = [];
   var targetUrls = [];
   var blocks = String(html || '').split(/<li class="b_algo"[^>]*>/i);
@@ -694,7 +735,7 @@ function parseBingHtml(html, query, excludeSizeNum, itemKind) {
       snippet: snippet.slice(0, 280),
       prices: prices
     };
-    if ((title || snippet) && !isNoiseSnippet(item, query, excludeSizeNum, itemKind)) {
+    if ((title || snippet) && !isNoiseSnippet(item, query, excludeSizeNum, itemKind, packagingType)) {
       snippets.push(item);
       if (href && /^https?:\/\//i.test(href) && href.indexOf('bing.com/') === -1) {
         targetUrls.push(href);
@@ -704,7 +745,7 @@ function parseBingHtml(html, query, excludeSizeNum, itemKind) {
   return { snippets: snippets, targetUrls: targetUrls };
 }
 
-function extractStorePagePrice(url, html, query, excludeSizeNum, itemKind) {
+function extractStorePagePrice(url, html, query, excludeSizeNum, itemKind, packagingType) {
   var sHtml = String(html || '');
   if (!sHtml || sHtml.length < 100) return null;
 
@@ -759,7 +800,7 @@ function extractStorePagePrice(url, html, query, excludeSizeNum, itemKind) {
     prices: prices.slice(0, 3)
   };
 
-  if (isNoiseSnippet(out, query, excludeSizeNum, itemKind)) {
+  if (isNoiseSnippet(out, query, excludeSizeNum, itemKind, packagingType)) {
     return null;
   }
   return out;

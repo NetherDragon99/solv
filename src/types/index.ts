@@ -164,10 +164,11 @@ export interface PendingTxProductMeta {
   code: string;
   isTemporaryCode: boolean;
   name: string;
+  brand?: string;
   sizeLabel?: string;
   quantity?: number;
   unitPrice?: number;
-  packagingType?: 'unit' | 'pack';
+  packagingType?: 'unit' | 'pack' | 'offer';
   packCount?: number;
   authenticityNote?: string;
   categoryHint?: string;

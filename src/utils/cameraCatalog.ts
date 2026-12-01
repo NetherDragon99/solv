@@ -18,6 +18,7 @@ export interface CatalogProductEntry {
   brand?: string;
   sizeLabel?: string;
   canonicalKey?: string;
+  packagingType?: 'unit' | 'pack' | 'offer';
   itemKind?: 'product' | 'ticket' | 'device' | 'bill' | 'other';
   categoryHint?: string;
   categoryId?: string;
@@ -68,17 +69,19 @@ export interface ProductCatalogBundle {
 
 const LOCAL_CATALOG_KEY = 'mm_product_catalog_v1';
 const IDB_CATALOG_KEY = 'product_catalog_v1';
+const CATALOG_SANITIZE_STAMP_KEY = 'mm_catalog_price_sanitize_v';
+const CURRENT_CATALOG_SANITIZE_VER = '2.3.8';
 
 const DEFAULT_SCAN_MODELS = [
+  'gemini-2.5-flash',
   'gemini-3-flash-preview',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemini-3.8-flash',
+  'gemini-2.5-flash-lite',
   'gemini-flash-latest',
 ];
 
 let memoryBundle: ProductCatalogBundle | null = null;
 let idbHydrated = false;
+let catalogSanitizedChecked = false;
 
 function emptyBundle(): ProductCatalogBundle {
   return {
@@ -218,6 +221,28 @@ export function buildCanonicalSkuKey(brand?: string, name?: string, sizeLabel?: 
   return sorted.join(' ').trim();
 }
 
+function sanitizeLegacyUnconfirmedEntriesInPlace(bundle: ProductCatalogBundle): boolean {
+  let changed = false;
+  for (const [code, entry] of Object.entries(bundle.itemsByCode)) {
+    if (!entry) continue;
+    if (!entry.priceConfirmed && (entry.localPrice > 0 || entry.serverPrice || entry.priceSource)) {
+      bundle.itemsByCode[code] = {
+        ...entry,
+        localPrice: 0,
+        serverPrice: undefined,
+        priceSource: undefined,
+        priceSourceLabel: undefined,
+        priceRangeMin: undefined,
+        priceRangeMax: undefined,
+        priceSourceCount: undefined,
+        liveVerifiedAt: undefined,
+      };
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 export function loadProductCatalogSync(): ProductCatalogBundle {
   if (memoryBundle) return memoryBundle;
   try {
@@ -231,6 +256,18 @@ export function loadProductCatalogSync(): ProductCatalogBundle {
           nextTempSeq: typeof parsed.nextTempSeq === 'number' && parsed.nextTempSeq >= 1 ? parsed.nextTempSeq : 1,
           offlineQueue: Array.isArray(parsed.offlineQueue) ? parsed.offlineQueue : [],
         };
+        if (!catalogSanitizedChecked) {
+          catalogSanitizedChecked = true;
+          try {
+            if (localStorage.getItem(CATALOG_SANITIZE_STAMP_KEY) !== CURRENT_CATALOG_SANITIZE_VER) {
+              const changed = sanitizeLegacyUnconfirmedEntriesInPlace(memoryBundle);
+              localStorage.setItem(CATALOG_SANITIZE_STAMP_KEY, CURRENT_CATALOG_SANITIZE_VER);
+              if (changed) {
+                localStorage.setItem(LOCAL_CATALOG_KEY, JSON.stringify(memoryBundle));
+              }
+            }
+          } catch {}
+        }
         return memoryBundle;
       }
     }
@@ -293,6 +330,13 @@ export async function hydrateProductCatalogFromIndexedDB(): Promise<ProductCatal
             ? idb.offlineQueue || []
             : local.offlineQueue || [],
       };
+      try {
+        if (localStorage.getItem('mm_catalog_idb_sanitize_v') !== CURRENT_CATALOG_SANITIZE_VER) {
+          sanitizeLegacyUnconfirmedEntriesInPlace(merged);
+          localStorage.setItem('mm_catalog_idb_sanitize_v', CURRENT_CATALOG_SANITIZE_VER);
+          saveItemToIndexedDB(IDB_CATALOG_KEY, merged).catch(() => {});
+        }
+      } catch {}
       memoryBundle = merged;
       return merged;
     }
@@ -668,7 +712,11 @@ export async function lookupProductFromServerAndGlobal(
     const snap = await get(ref(rtdb, `product_catalog/${codeKey}`));
     if (snap.exists() && snap.val()) {
       const sv = snap.val();
-      const serverPrice = typeof sv.price === 'number' && sv.price > 0 ? sv.price : undefined;
+      const rawServerPrice = typeof sv.price === 'number' && sv.price > 0 ? sv.price : undefined;
+      const isVerifiedServer =
+        Boolean(sv.verifiedVersion && Number(sv.verifiedVersion) >= 2) ||
+        Boolean(sv.priceSourceLabel);
+      const serverPrice = isVerifiedServer ? rawServerPrice : undefined;
       const now = Date.now();
       const bundle = loadProductCatalogSync();
       if (effectiveCode !== clean) {
@@ -683,6 +731,7 @@ export async function lookupProductFromServerAndGlobal(
         name: sv.name || prev?.name || effectiveCode,
         brand: sv.brand || prev?.brand,
         sizeLabel: sv.sizeLabel || prev?.sizeLabel,
+        packagingType: sv.packagingType || prev?.packagingType,
         itemKind: sv.itemKind || prev?.itemKind || 'product',
         categoryHint: sv.categoryHint || prev?.categoryHint,
         categoryId: prev?.categoryId,
@@ -892,6 +941,7 @@ export async function persistCatalogProductDecision(params: {
   brand?: string;
   price: number;
   sizeLabel?: string;
+  packagingType?: 'unit' | 'pack' | 'offer';
   categoryId?: string;
   categoryHint?: string;
   visualHash?: string;
@@ -969,6 +1019,7 @@ export async function persistCatalogProductDecision(params: {
     brand: resolvedBrand || existing?.brand,
     sizeLabel: params.sizeLabel || existing?.sizeLabel,
     canonicalKey: resolvedCanonical || existing?.canonicalKey,
+    packagingType: params.packagingType || existing?.packagingType,
     itemKind: existing?.itemKind || 'product',
     categoryId: params.categoryId || existing?.categoryId,
     categoryHint: params.categoryHint || existing?.categoryHint,
@@ -998,13 +1049,12 @@ export async function persistCatalogProductDecision(params: {
   }
 
   // Only propose syncing candidate price to global server catalog if price is meaningful
-  // AND either user confirmed it OR it came from verified live_search / printed_label
+  // AND strictly verified (userConfirmed, printed_label, or live_search consensus — NEVER bare ai_estimate).
   const canProposeToServer =
     params.price > 0 &&
     (Boolean(params.userConfirmed) ||
       Boolean(params.aiVerifiedPrintedPrice) ||
-      params.priceSource === 'live_search' ||
-      !existing);
+      params.priceSource === 'live_search');
 
   if (canProposeToServer) {
     try {
@@ -1014,7 +1064,10 @@ export async function persistCatalogProductDecision(params: {
       const snap = await get(nodeRef);
       const sv = snap.exists() ? snap.val() : null;
       const roundedPrice = Math.round(params.price * 100) / 100;
-      const existingServerPrice = sv && typeof sv.price === 'number' ? sv.price : 0;
+      const existingServerPrice =
+        sv && typeof sv.price === 'number' && (Number(sv.verifiedVersion) >= 2 || Boolean(sv.priceSourceLabel))
+          ? sv.price
+          : 0;
 
       // Run AI/live sanity guard whenever a user submits/edits a price differing >15% from existing serverPrice
       // or when initializing a user-confirmed custom price without liveReferencePrice
@@ -1059,8 +1112,10 @@ export async function persistCatalogProductDecision(params: {
             isTemporaryCode: params.isTemporaryCode,
             name: entry.name,
             sizeLabel: entry.sizeLabel || null,
+            packagingType: entry.packagingType || 'unit',
             categoryHint: entry.categoryHint || null,
             price: decision.nextServerPrice,
+            verifiedVersion: 2,
             priceSourceLabel:
               decision.reason === 'seeded_from_live_ref'
                 ? params.priceSourceLabel || 'Live Retail'
@@ -1104,10 +1159,12 @@ export async function persistCatalogProductDecision(params: {
           isTemporaryCode: params.isTemporaryCode,
           name: entry.name || sv.name,
           sizeLabel: entry.sizeLabel || sv.sizeLabel || null,
+          packagingType: entry.packagingType || sv.packagingType || 'unit',
           categoryHint: entry.categoryHint || sv.categoryHint || null,
           visualHash: entry.visualHash || sv.visualHash || null,
           thumbnailDataUrl: entry.thumbnailDataUrl || sv.thumbnailDataUrl || null,
           price: decision.nextServerPrice,
+          verifiedVersion: 2,
           priceSourceLabel: decision.promote
             ? params.priceSourceLabel || sv.priceSourceLabel || null
             : sv.priceSourceLabel || null,
@@ -1234,7 +1291,17 @@ export async function callGeminiJsonPrompt(
         .join('')
         .trim();
       if (!rawText) throw new Error('Empty response');
-      return extractJsonFromModelText(rawText);
+      const parsed = extractJsonFromModelText(rawText);
+      const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+      if (enableGrounding && Array.isArray(chunks) && parsed && typeof parsed === 'object') {
+        parsed._groundingSources = chunks
+          .map((c: any) => ({
+            title: typeof c?.web?.title === 'string' ? c.web.title : '',
+            uri: typeof c?.web?.uri === 'string' ? c.web.uri : '',
+          }))
+          .filter((x: any) => x.title || x.uri);
+      }
+      return parsed;
     } finally {
       clearTimeout(timer);
     }
@@ -1302,10 +1369,13 @@ export interface LivePriceSnippet {
 
 export interface LiveSearchQueryItem {
   query: string;
+  altQuery?: string;
   barcode?: string;
   categoryHint?: string;
   itemKind?: string;
+  packagingType?: 'unit' | 'pack' | 'offer';
   sizeNum?: number;
+  forceRefresh?: boolean;
 }
 
 export interface PriceConsensusCandidate {
@@ -1496,7 +1566,7 @@ export interface AiRecognizedObjectResult {
   priceRangeMin?: number;
   priceRangeMax?: number;
   priceSourceCount?: number;
-  packagingType?: 'unit' | 'pack';
+  packagingType?: 'unit' | 'pack' | 'offer';
   packCount?: number;
   authenticityStatus?: 'original' | 'suspected_fake' | 'has_counterfeits' | null;
   authenticityNote?: string;
@@ -1510,6 +1580,7 @@ export interface AiRecognizedMultiItem {
   brand?: string;
   sizeLabel?: string;
   searchQuery?: string;
+  searchQueryEn?: string;
   quantity: number;
   unitPrice: number;
   printedPriceVisible: boolean;
@@ -1518,7 +1589,7 @@ export interface AiRecognizedMultiItem {
   priceRangeMin?: number;
   priceRangeMax?: number;
   priceSourceCount?: number;
-  packagingType?: 'unit' | 'pack';
+  packagingType?: 'unit' | 'pack' | 'offer';
   packCount?: number;
   authenticityStatus?: 'original' | 'suspected_fake' | 'has_counterfeits' | null;
   authenticityNote?: string;
@@ -1620,14 +1691,15 @@ async function fetchLiveRetailSnippetsBatch(
       [...(openLists[idx] || []), ...(relayLists[idx] || [])],
       queries[idx]?.query,
       queries[idx]?.sizeNum,
-      queries[idx]?.itemKind
+      queries[idx]?.itemKind,
+      queries[idx]?.packagingType || 'unit'
     )
   );
 }
 
 /**
  * Returns true if a retail listing title/snippet describes a perfume decant, sample, tester,
- * or inspired clone rather than an authentic full-size retail bottle.
+ * or inspired clone/body mist rather than an authentic full-size retail bottle.
  */
 export function isDecantOrCloneText(
   text: string,
@@ -1637,28 +1709,52 @@ export function isDecantOrCloneText(
 ): boolean {
   if (itemKind && itemKind !== 'product') return false;
   const qLower = String(targetQuery || '').toLowerCase();
-  if (/(decant|sample|tester|mini|clone|inspired|تقسيم|عينة|تستر|محاكاة|مستوحى|تركيب|كوبي|تقليد|\b5\s*ml\b|\b10\s*ml\b|5\s*مل|10\s*مل)/i.test(qLower)) {
+  if (/(decant|sample|tester|mini|clone|inspired|splash|mist|تقسيم|عينة|تستر|محاكاة|مستوحى|تركيب|كوبي|تقليد|سبلاش|ميست|\b5\s*ml\b|\b10\s*ml\b|5\s*مل|10\s*مل)/i.test(qLower)) {
     return false;
   }
   const combined = String(text || '').toLowerCase();
-  if (/(تقسيم|عينات|عينة|تستر\s*عطر|محاكاة|مستوحى\s*من|تركيب\s*عطر|كوبي|فرست\s*كوبي|هاي\s*كوبي|تقليد|بديل\s*ارخص|decant|vial|sample\s*size|inspired\s*by|high\s*copy)/i.test(combined)) {
+  if (/(تقسيم|عينات|عينة|تستر\s*عطر|تستر\b|محاكاة|مستوحى\s*من|تركيب\s*عطر|كوبي|فرست\s*كوبي|هاي\s*كوبي|سوبر\s*كوبي|اوريجينال\s*كوبي|تقليد|بديل\s*ارخص|نفس\s*الريحة|معطر\s*جسم|بودي\s*سبلاش|بودي\s*ميست|بادي\s*سبلاش|بادي\s*ميست|زيت\s*عطري|decant|vial|sample\s*size|inspired\s*by|high\s*copy|first\s*copy|mirror\s*copy|perfume\s*oil|body\s*mist|body\s*splash|\bclone\b|\bdupe\b)/i.test(combined)) {
     return true;
   }
-  if ((sizeNum || 0) >= 25 && /\b(2|3|5|8|10|12|15)\s*(ml|مل)\b/i.test(combined)) {
+  if ((sizeNum || 0) >= 25 && /\b(2|3|5|8|10|12|15|20|25)\s*(ml|مل)\b/i.test(combined)) {
     return true;
   }
   return false;
+}
+
+/**
+ * Returns true if a listing title/snippet describes a multi-unit carton, box, bundle, or limited-time
+ * promotional offer rather than a single standalone item in normal retail conditions.
+ */
+export function isMultipackOrOfferText(
+  text: string,
+  targetQuery?: string,
+  packagingType: 'unit' | 'pack' | 'offer' = 'unit'
+): boolean {
+  if (packagingType !== 'unit') return false;
+  const qLower = String(targetQuery || '').toLowerCase();
+  if (/(كرتونة|كرتون|باكتة|باكت|عبوة\s*من|مجموعة|عرض|جملة|pack\s*of|box\s*of|carton|bundle|combo|multipack|offer|\b\d+\s*(?:pcs|pieces|قطع|قطعة)\b|[x×]\s*\d+)/i.test(qLower)) {
+    return false;
+  }
+  const combined = String(text || '').toLowerCase();
+  return /(كرتونة|كرتون\b|باكتة|باكت\b|دستة|دسته|بالجملة|جملة|عبوة\s*من\s*\d+|عبوه\s*من\s*\d+|مجموعة\s*من\s*\d+|عرض\s*(?:خاص|التوفير|مجمع|قطعتين|\d+\s*\+\s*\d+|\d+\s*قطع)|اشتري\s*\d+|\b\d+\s*(?:قطعة|قطع|حبة|حبات|أكياس|علب|عبوات|أكواب|اكواب)\b|\bpack\s*of\s*\d+\b|\bbox\s*of\s*\d+\b|\bcase\s*of\s*\d+\b|\bdisplay\s*box\b|\bcarton\b|\bmultipack\b|\bbundle\b|\bcombo\b|\bwholesale\b|\bflash\s*deal\b|\bbuy\s*\d+\s*get\b|\b\d+\s*(?:pcs|pieces|packs|count|sachets)\b|[x×]\s*(?:[2-9]|\d{2,})\b)/i.test(
+    combined
+  );
 }
 
 export function filterValidPriceSnippets(
   snippets: LivePriceSnippet[],
   targetQuery?: string,
   sizeNum?: number,
-  itemKind?: string
+  itemKind?: string,
+  packagingType: 'unit' | 'pack' | 'offer' = 'unit'
 ): LivePriceSnippet[] {
-  return snippets.filter(
-    (s) => !isDecantOrCloneText(`${s.title} ${s.snippet} ${s.domain}`, targetQuery, sizeNum, itemKind)
-  );
+  return snippets.filter((s) => {
+    const combined = `${s.title} ${s.snippet} ${s.domain}`;
+    if (isDecantOrCloneText(combined, targetQuery, sizeNum, itemKind)) return false;
+    if (isMultipackOrOfferText(combined, targetQuery, packagingType)) return false;
+    return true;
+  });
 }
 
 async function fetchOffFamilyMeta(
@@ -1861,11 +1957,106 @@ Rules:
   }
 }
 
+function extractAndFilterObservations(
+  rawObs: any[],
+  opts: {
+    targetName?: string;
+    sizeNum?: number;
+    itemKind?: string;
+    packagingType?: 'unit' | 'pack' | 'offer';
+  }
+): PriceConsensusCandidate[] {
+  const pkg = opts.packagingType || 'unit';
+  return rawObs
+    .map((o) => ({
+      price: sanitizePositivePrice(o?.price),
+      domain: typeof o?.domain === 'string' ? o.domain : undefined,
+      tier: typeof o?.tier === 'string' ? o.tier : undefined,
+      storeName: typeof o?.storeName === 'string' ? o.storeName : undefined,
+      title: typeof o?.title === 'string' ? o.title : '',
+    }))
+    .filter((c) => {
+      if (c.price <= 0) return false;
+      const text = `${c.title} ${c.storeName || ''} ${c.domain || ''}`;
+      if (isDecantOrCloneText(text, opts.targetName, opts.sizeNum, opts.itemKind)) {
+        return false;
+      }
+      if (isMultipackOrOfferText(text, opts.targetName, pkg)) {
+        return false;
+      }
+      return true;
+    })
+    .map(({ price, domain, tier, storeName }) => ({ price, domain, tier, storeName }));
+}
+
+async function verifyPricesWithGeminiGrounding(params: {
+  name: string;
+  brand?: string;
+  sizeLabel?: string;
+  searchQuery?: string;
+  searchQueryEn?: string;
+  packagingType?: 'unit' | 'pack' | 'offer';
+  packCount?: number;
+  categoryHint?: string;
+  itemKind?: string;
+  language: 'ar' | 'en';
+  currencySymbol: string;
+}): Promise<PriceConsensusCandidate[]> {
+  if (groundingRejectedForKey) return [];
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const pkg = params.packagingType || 'unit';
+  const currencyLabel = resolvePromptCurrencyLabel(params.currencySymbol);
+  const pkgRule =
+    pkg === 'unit'
+      ? 'STRICT SINGLE-UNIT NORMAL PRICE: Find the NORMAL, EVERYDAY regular retail price for ONE single piece ONLY (السعر الطبيعي العادي لقطعة واحدة). EXCLUDE multi-packs, cartons, display boxes (like Box of 10/12 at 400 EGP for a 40 EGP snack!), bundles, and temporary flash promo offers.'
+      : pkg === 'pack'
+      ? `FULL PACK / CARTON PRICE: User scanned a sealed multi-item pack/carton (${params.packCount || 'multi'} pieces). Find the retail price for that EXACT full pack/carton.`
+      : 'PROMO OFFER / BUNDLE PRICE: User scanned an explicit promotional offer bundle. Find that exact offer price.';
+
+  const queryNames = [params.searchQuery, params.searchQueryEn, params.name, params.sizeLabel]
+    .filter(Boolean)
+    .join(' | ');
+
+  const prompt = `Date: ${todayIso}. Use Google Search to check live current consumer retail prices in Egypt (${currencyLabel}) across MULTIPLE Egyptian retail websites right now.
+Product: "${params.name}"${params.brand ? ` | Brand: "${params.brand}"` : ''}${params.sizeLabel ? ` | Exact Size: "${params.sizeLabel}"` : ''}
+Search terms: ${queryNames}
+${pkgRule}
+AUTHENTICITY & VARIANT RULES:
+- Match the EXACT brand, product variant, and exact volume/weight (${params.sizeLabel || 'exact size shown'}).
+- For branded perfumes/cosmetics/electronics (>= 35ml): check official/authorized retailers (Mazaya, Faces, Sephora, B.TECH, 2B, Tradeline, Amazon.eg official, Noon, Carrefour, Spinneys, HyperOne, Seoudi, Chefaa, DwaPrices, El Ezaby, Kanbkam). STRICTLY EXCLUDE decants (تقسيم/5ml/10ml), clones/copies (كوبي/محاكاة/تركيب/inspired), testers, and body splashes/mists!
+Return ONLY valid JSON:
+{
+  "observations": [
+    { "domain": "carrefouregypt.com", "tier": "official_hypermarket", "storeName": "كارفور", "title": "Exact matched product listing title", "price": 40 }
+  ]
+}`;
+
+  try {
+    const res = await callGeminiJsonPrompt(prompt, undefined, 'image/jpeg', { useGrounding: true });
+    const rawObs: any[] = Array.isArray(res?.observations) ? res.observations : [];
+    const targetSizeNum = extractSizeNumeric(params.sizeLabel || params.name);
+    return extractAndFilterObservations(rawObs, {
+      targetName: `${params.name} ${params.searchQuery || ''}`,
+      sizeNum: targetSizeNum,
+      itemKind: params.itemKind || 'product',
+      packagingType: pkg,
+    });
+  } catch {
+    return [];
+  }
+}
+
 export async function lookupLiveRetailPriceForKnownItem(params: {
   name: string;
+  brand?: string;
+  altQuery?: string;
   barcode?: string;
   sizeLabel?: string;
+  packagingType?: 'unit' | 'pack' | 'offer';
+  packCount?: number;
   categoryHint?: string;
+  forceRefresh?: boolean;
   language: 'ar' | 'en';
   currencySymbol: string;
 }): Promise<{
@@ -1880,87 +2071,115 @@ export async function lookupLiveRetailPriceForKnownItem(params: {
   const cleanName = String(params.name || '').trim();
   if (!cleanName && !params.barcode) return null;
 
+  const pkg = params.packagingType || 'unit';
+  const targetSizeNum = extractSizeNumeric(params.sizeLabel || cleanName);
+  const queryStr = [cleanName, params.sizeLabel].filter(Boolean).join(' ');
   const snippetLists = await fetchLiveRetailSnippetsBatch([
     {
-      query: [cleanName, params.sizeLabel].filter(Boolean).join(' '),
+      query: queryStr,
+      altQuery: params.altQuery,
       barcode: params.barcode,
       categoryHint: params.categoryHint,
-      sizeNum: extractSizeNumeric(params.sizeLabel || cleanName),
+      itemKind: 'product',
+      packagingType: pkg,
+      sizeNum: targetSizeNum,
+      forceRefresh: params.forceRefresh,
     },
   ]);
   const snippets = snippetLists[0] || [];
-  if (snippets.length === 0) return null;
-
   const currencyLabel = resolvePromptCurrencyLabel(params.currencySymbol);
-  const snippetText = snippets
-    .slice(0, 12)
-    .map((s) => `[${s.tier}] ${s.domain}: ${s.title} | ${s.snippet} | nums: [${s.prices.join(', ')}]`)
-    .join('\n');
+  let candidates: PriceConsensusCandidate[] = [];
+  let fallbackPrice = 0;
+  let fallbackLabel: string | undefined;
 
-  try {
-    const prompt = `Extract all matching OFFICIAL & DIRECT consumer retail prices in ${currencyLabel} for this exact item from the live Egyptian store search results below.
-Product: "${cleanName}"${params.sizeLabel ? ` | Exact Size: "${params.sizeLabel}"` : ''}${params.barcode ? ` | Barcode: ${params.barcode}` : ''}
+  if (snippets.length > 0) {
+    const snippetText = snippets
+      .slice(0, 12)
+      .map((s) => `[${s.tier}] ${s.domain}: ${s.title} | ${s.snippet} | nums: [${s.prices.join(', ')}]`)
+      .join('\n');
+
+    try {
+      const pkgRule =
+        pkg === 'unit'
+          ? 'ONLY single-unit normal non-promo retail price (reject cartons, box-of-N, packs, bundles, or temporary combo deals).'
+          : pkg === 'pack'
+          ? 'ONLY full pack/carton listing prices matching this pack.'
+          : 'Match this exact promotional offer/bundle.';
+      const prompt = `Extract all matching OFFICIAL & DIRECT consumer retail prices in ${currencyLabel} for this exact item from the live Egyptian store search results below.
+Product: "${cleanName}"${params.sizeLabel ? ` | Exact Size: "${params.sizeLabel}"` : ''}${params.barcode ? ` | Barcode: ${params.barcode}` : ''} | Packaging: ${pkg}
 Live search results:
 ${snippetText}
 Rules:
-- ONLY include a price observation if the snippet actually matches the EXACT product brand, model, AND exact size/weight (for example, NEVER pick a 200ml mini carton price or "save 7 EGP" discount number for a 1L bottle!).
-- Ignore discount savings ("وفر X ج"), cashback, delivery fees, monthly installments, wholesale cartons (unless Product is a pack/carton), and obvious clone/tester perfume prices.
-- Collect matching prices across hypermarkets (Carrefour, HyperOne, Spinneys, Kazyon, Bim, Seoudi), local retail/kiosk pricing, pharmacies (DwaPrices, Chefaa, El Ezaby), authorized retailers (B.TECH, 2B, Tradeline, Mazaya, Faces), and marketplaces (Amazon, Noon, Jumia, Breadfast, Talabat).
+- ${pkgRule}
+- ONLY include a price observation if the snippet actually matches the EXACT product brand, model, AND exact size/weight (for example, NEVER pick a 200ml mini carton price, a 10-pack 400 EGP carton for one 40 EGP item, or "save 7 EGP" discount number!).
+- Ignore discount savings ("وفر X ج"), cashback, delivery fees, monthly installments, and obvious clone/tester/body-mist perfume prices.
 Return ONLY valid JSON:
 {
   "observations": [
-    { "domain": "carrefouregypt.com", "tier": "official_hypermarket", "storeName": "كارفور", "price": 48 }
+    { "domain": "carrefouregypt.com", "tier": "official_hypermarket", "storeName": "كارفور", "title": "Exact listing title", "price": 40 }
   ],
   "fallbackPrice": 0,
   "sourceLabel": "${params.language === 'ar' ? 'كارفور مصر' : 'Carrefour Egypt'}"
 }`;
-    const res = await callGeminiJsonPrompt(prompt);
-    const rawObs: any[] = Array.isArray(res?.observations) ? res.observations : [];
-    const targetSizeNum = extractSizeNumeric(params.sizeLabel || cleanName);
-    const candidates: PriceConsensusCandidate[] = rawObs
-      .map((o) => ({
-        price: sanitizePositivePrice(o?.price),
-        domain: typeof o?.domain === 'string' ? o.domain : undefined,
-        tier: typeof o?.tier === 'string' ? o.tier : undefined,
-        storeName: typeof o?.storeName === 'string' ? o.storeName : undefined,
-      }))
-      .filter(
-        (c) =>
-          c.price > 0 &&
-          !isDecantOrCloneText(
-            `${c.storeName || ''} ${c.domain || ''}`,
-            cleanName,
-            targetSizeNum,
-            'product'
-          )
-      );
+      const res = await callGeminiJsonPrompt(prompt);
+      const rawObs: any[] = Array.isArray(res?.observations) ? res.observations : [];
+      candidates = extractAndFilterObservations(rawObs, {
+        targetName: cleanName,
+        sizeNum: targetSizeNum,
+        itemKind: 'product',
+        packagingType: pkg,
+      });
+      fallbackPrice = sanitizePositivePrice(res?.fallbackPrice ?? res?.verifiedPrice);
+      fallbackLabel =
+        typeof res?.sourceLabel === 'string' && res.sourceLabel.trim()
+          ? res.sourceLabel.trim()
+          : undefined;
+    } catch {}
+  }
 
-    const consensus = computeRetailPriceConsensus(candidates, params.language);
-    if (consensus && consensus.consensusPrice > 0) {
-      return {
-        price: consensus.consensusPrice,
-        priceSource: 'live_search',
-        priceSourceLabel: consensus.sourceLabel,
-        priceRangeMin: consensus.minPrice,
-        priceRangeMax: consensus.maxPrice,
-        priceSourceCount: consensus.sourceCount,
-      };
+  // If Relay had fewer than 2 valid store sources, run Google Search Grounding directly as backup/verification
+  if (candidates.length < 2 && !groundingRejectedForKey) {
+    const groundedCandidates = await verifyPricesWithGeminiGrounding({
+      name: cleanName,
+      brand: params.brand,
+      sizeLabel: params.sizeLabel,
+      searchQuery: queryStr,
+      searchQueryEn: params.altQuery,
+      packagingType: pkg,
+      packCount: params.packCount,
+      categoryHint: params.categoryHint,
+      itemKind: 'product',
+      language: params.language,
+      currencySymbol: params.currencySymbol,
+    });
+    if (groundedCandidates.length > 0) {
+      candidates = [...candidates, ...groundedCandidates];
     }
+  }
 
-    const fallback = sanitizePositivePrice(res?.fallbackPrice ?? res?.verifiedPrice);
-    if (fallback <= 0) return null;
-    const label = typeof res?.sourceLabel === 'string' && res.sourceLabel.trim() ? res.sourceLabel.trim() : undefined;
+  const consensus = computeRetailPriceConsensus(candidates, params.language);
+  if (consensus && consensus.consensusPrice > 0) {
     return {
-      price: fallback,
+      price: consensus.consensusPrice,
       priceSource: 'live_search',
-      priceSourceLabel: label,
-      priceRangeMin: fallback,
-      priceRangeMax: fallback,
+      priceSourceLabel: consensus.sourceLabel,
+      priceRangeMin: consensus.minPrice,
+      priceRangeMax: consensus.maxPrice,
+      priceSourceCount: consensus.sourceCount,
+    };
+  }
+
+  if (fallbackPrice > 0) {
+    return {
+      price: fallbackPrice,
+      priceSource: 'live_search',
+      priceSourceLabel: fallbackLabel,
+      priceRangeMin: fallbackPrice,
+      priceRangeMax: fallbackPrice,
       priceSourceCount: 1,
     };
-  } catch {
-    return null;
   }
+  return null;
 }
 
 export function formatMultiItemsDescription(
@@ -2022,16 +2241,20 @@ export async function analyzePhotoItemsWithAi(params: {
     }
   }
 
-  const stage1Prompt = `You are a visual product identifier & Egyptian retail pricer for a personal finance app.
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const stage1Prompt = `You are a visual product identifier & Egyptian retail pricer for a personal finance app. Today's date is ${todayIso}.
 Target Currency: ${currencyLabel}.
 Identify ALL distinct items shown in this photo — whether ONE item or MULTIPLE groceries, snacks, drinks, dishes, boxes, perfumes, medicines, electronics, or tickets!
 ${params.knownBarcode ? `Barcode/QR scanned: "${params.knownBarcode}".` : ''}
 ${preResolvedBarcodeHint ? `${preResolvedBarcodeHint}\n` : ''}Language for "name": ${params.language === 'ar' ? 'Clear concise Arabic including exact weight/volume if visible (e.g. "لبن جهينة 1 لتر" or "شيبسي طماطم 70 جم")' : 'Clear concise English with size if visible'}.
 STRICT IDENTIFICATION & PRICING RULES:
-1. COMBINE IDENTICAL REPEATED ITEMS: If 2+ identical units appear together, emit ONE entry with "quantity": <count> and "unitPrice" for ONE single unit.
-2. EXACT SIZE & SEARCH QUERY: Put visible weight/volume/ml in "sizeLabel" (e.g. "1L", "1.5L", "330ml", "100ml", "70g"). Put a clean product search string (Brand + Product + Exact Size in Arabic or English, NO filler words) in "searchQuery" for multi-store search.
-3. REALISTIC CURRENT EGYPT CONSUMER RETAIL PRICE (NEVER TINY MINI-PACK OR PERFUME DECANT/CLONE PRICES): For "unitPrice", return the normal, official authentic retail price in Egypt (سعر البيع الرسمي للمنتج الأصلي بالحجم الكامل في مصر في السوبرماركت الكبيرة أو الصيدلية أو التوكيل الرسمي — NEVER decant 5ml/10ml تقسيم عطر prices, tester dumps, or cheap clone/كوبي/محاكاة prices!). Double-check container size carefully: for instance, a 1L or 1.5L milk bottle/carton in Egypt costs around 42–60 EGP (NEVER 7–15 EGP which is a tiny mini pack); an original full-size imported or Lattafa/designer EDP perfume (50ml-100ml) costs realistic retail EGP (often 900–6000+ EGP), NEVER 100–250 EGP decants!
-4. FULL PACK vs SINGLE UNIT: ONLY set "packagingType": "pack" if it is a bulk multi-item box/carton/bundle containing multiple retail pieces sold together as one carton (e.g. باكتة 6 علب، كرتونة مياه). Single normal consumer items packaged in a single box (toothpaste box, medicine box, perfume box, 1L bottle) are "unit".
+1. COMBINE IDENTICAL REPEATED ITEMS: If 2+ identical units appear together (e.g. 2 loose cups), emit ONE entry with "quantity": <count> and "unitPrice" for ONE single unit.
+2. EXACT SIZE & BILINGUAL SEARCH QUERIES: Put visible weight/volume/ml in "sizeLabel" (e.g. "1L", "100ml", "70g"). Put clean product search strings (Brand + Product + Exact Size, NO filler words): Arabic/local in "searchQuery" and English/Latin in "searchQueryEn" (so both local & English Egyptian stores match).
+3. PACKAGING TYPE ("unit" vs "pack" vs "offer") — FOLLOW STRICTLY:
+   - "unit": User photographed a SINGLE normal consumer product (e.g. 1 biscuit cup, 1 bottle, 1 perfume box, 1 toothpaste box, 1 medicine box). Price strictly ONE SINGLE PIECE in NORMAL EVERYDAY retail conditions! NEVER return wholesale carton / box-of-10 / bundle prices (for example: 1 single biscuit cup / snack tub costs ~15–65 EGP, NEVER 400 EGP; 1L milk ~42–60 EGP, NEVER 7–15 EGP mini pack!).
+   - "pack": User literally photographed a sealed multi-item display carton / shrink-wrapped multipack / outer box containing N pieces sold together (e.g. كرتونة 12 علبة، باكتة 6 زجاجات). Set "packCount": <N> and return the full pack price.
+   - "offer": User literally photographed an explicit promotional offer bundle / multi-unit combo deal (e.g. "عرض 2+1 مجاناً", "عرض التوفير"). Return that offer price.
+4. AUTHENTIC FULL-SIZE PRICING (NO PERFUME CLONES OR DECANTS): For branded perfumes/cosmetics/electronics (>= 35ml): price ONLY the genuine authentic full bottle in official/authorized Egyptian retail (e.g. authentic 50–100ml Lattafa/designer perfume = ~900–6500+ EGP, NEVER 100–250 EGP decant 5ml/10ml تقسيم or counterfeit كوبي/محاكاة/body mist!).
 5. PRINTED PRICE TAG ONLY: Set "printedPriceVisible": true ONLY when an actual retail currency price (e.g. "15 ج.م", "EGP 45") or ticket fare is clearly printed in the image; NEVER treat weights, barcodes, dates, or ml volumes as printedPriceVisible.
 6. AUTHENTICITY NOTE (CONDITIONAL): ONLY for commonly counterfeited categories (designer perfumes, branded electronics/earbuds/chargers, luxury watches/shoes, luxury cosmetics), set "authenticityStatus" ("original" | "has_counterfeits" | "suspected_fake") and "authenticityNote" in ${authLangNote}. For food, snacks, drinks, medicines, groceries, tickets, ALWAYS set null.
 7. "categoryHint" from: "Food & Dining", "Transportation", "Shopping", "Bills & Utilities", "Health & Medical", "Entertainment", "Education", "Electronics".
@@ -2042,7 +2265,8 @@ Return ONLY valid JSON:
       "name": "Item name",
       "brand": "Optional brand",
       "sizeLabel": "e.g. 1L",
-      "searchQuery": "Brand Product Size",
+      "searchQuery": "Brand Product Size Arabic",
+      "searchQueryEn": "Brand Product Size English",
       "quantity": 1,
       "unitPrice": 48,
       "printedPriceVisible": false,
@@ -2082,7 +2306,12 @@ Return ONLY valid JSON:
     const kind = VALID_ITEM_KINDS.has(entry?.itemKind) ? entry.itemKind : 'product';
     const rawCode = typeof entry?.detectedCode === 'string' && entry.detectedCode.trim() ? entry.detectedCode.trim() : undefined;
     const rawPackCount = Number(entry?.packCount);
-    const packagingType: 'unit' | 'pack' = entry?.packagingType === 'pack' ? 'pack' : 'unit';
+    const packagingType: 'unit' | 'pack' | 'offer' =
+      entry?.packagingType === 'pack'
+        ? 'pack'
+        : entry?.packagingType === 'offer'
+        ? 'offer'
+        : 'unit';
     const packCount =
       packagingType === 'pack' && Number.isFinite(rawPackCount) && rawPackCount > 1
         ? Math.min(999, Math.round(rawPackCount))
@@ -2102,11 +2331,16 @@ Return ONLY valid JSON:
       typeof entry?.searchQuery === 'string' && entry.searchQuery.trim()
         ? entry.searchQuery.trim()
         : undefined;
+    const searchQueryEn =
+      typeof entry?.searchQueryEn === 'string' && entry.searchQueryEn.trim()
+        ? entry.searchQueryEn.trim()
+        : undefined;
     return {
       name: String(entry?.name || fallbackName).trim(),
       brand: typeof entry?.brand === 'string' && entry.brand.trim() ? entry.brand.trim() : undefined,
       sizeLabel,
       searchQuery,
+      searchQueryEn,
       quantity,
       unitPrice,
       printedPriceVisible,
@@ -2158,7 +2392,7 @@ Return ONLY valid JSON:
     }
   }
 
-  // Stage 2: Check 24-hour canonical cache lock first; otherwise run Multi-Source Search + Consensus Engine
+  // Stage 2: Check 24-hour canonical cache lock first (respecting packagingType match); otherwise run Multi-Source Search + Consensus Engine
   const now = Date.now();
   const needsLiveIndices: number[] = [];
 
@@ -2171,7 +2405,10 @@ Return ONLY valid JSON:
       (it.detectedCode ? findLocalProductByCode(it.detectedCode) : null) ||
       findLocalProductByVisualOrName(undefined, it.name, it.brand, it.sizeLabel);
 
-    if (matchedCatalog && matchedCatalog.localPrice > 0) {
+    const samePackaging =
+      !matchedCatalog?.packagingType || matchedCatalog.packagingType === (it.packagingType || 'unit');
+
+    if (matchedCatalog && matchedCatalog.localPrice > 0 && samePackaging) {
       const hasFreshLiveLock =
         matchedCatalog.priceSource === 'live_search' &&
         matchedCatalog.liveVerifiedAt &&
@@ -2194,6 +2431,7 @@ Return ONLY valid JSON:
   }
 
   if (needsLiveIndices.length > 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
+    const candidatesByIdx = new Map<number, PriceConsensusCandidate[]>();
     try {
       const queries: LiveSearchQueryItem[] = needsLiveIndices.map((idx) => {
         const it = normalizedItems[idx];
@@ -2201,9 +2439,11 @@ Return ONLY valid JSON:
           it.searchQuery || [it.brand, it.name, it.sizeLabel].filter(Boolean).join(' ');
         return {
           query: queryText,
+          altQuery: it.searchQueryEn,
           barcode: it.detectedCode,
           categoryHint: it.categoryHint,
           itemKind: it.itemKind,
+          packagingType: it.packagingType || 'unit',
           sizeNum: extractSizeNumeric(it.sizeLabel || it.name),
         };
       });
@@ -2230,11 +2470,15 @@ Return ONLY valid JSON:
           })
           .join('\n\n');
 
-        const stage2Prompt = `Extract ALL valid consumer retail price observations in ${currencyLabel} matching the EXACT product and size from the live Egyptian store snippets below.
+        const stage2Prompt = `Date: ${todayIso}. Extract ALL valid consumer retail price observations in ${currencyLabel} matching the EXACT product, size, and packaging type from the live Egyptian store snippets below.
 CRITICAL RULES:
-- ONLY include an observation if the snippet actually matches that ITEM's exact brand, product, AND size/volume (${/* unit vs pack */ ''}single unit vs multi-item carton/pack). NEVER match a mini 125ml/200ml price to a 1L bottle, and NEVER extract discount/cashback/delivery numbers ("وفر 7 ج", "خصم 7 ج").
+- STRICT UNIT VS PACK VS OFFER:
+  * If packaging=unit: ONLY accept NORMAL EVERYDAY prices of ONE single piece! Reject multi-item cartons/boxes/packs (e.g. a 400 EGP Box-of-10 carton when scanning a single 40 EGP biscuit cup!) AND reject limited-time bundle/combo flash offers!
+  * If packaging=pack: Match the full pack/carton price (NOT a single loose piece).
+  * If packaging=offer: Match the promotional bundle/offer price.
+- Match EXACT product brand, model, AND exact volume/weight (${/* unit vs pack */ ''}never pick 200ml mini pack price for 1L bottle, never pick discount/cashback "وفر X ج" or delivery fees).
 - Compare across hypermarkets (Carrefour, HyperOne, Spinneys, Kazyon, Bim, Seoudi), local/everyday pricing, pharmacies (DwaPrices, Chefaa, El Ezaby), authorized brand stores (B.TECH, 2B, Tradeline, Mazaya, Faces), and marketplaces (Amazon, Noon, Jumia, Breadfast, Talabat, Kanbkam).
-- Exclude obvious fake/clone/tester prices for designer perfumes or electronics.
+- Strictly exclude obvious fake/clone/decant/tester/body-mist prices for designer perfumes or electronics.
 
 ${dossier}
 
@@ -2244,8 +2488,7 @@ Return ONLY valid JSON:
     {
       "index": 0,
       "observations": [
-        { "domain": "carrefouregypt.com", "tier": "official_hypermarket", "storeName": "كارفور", "price": 48 },
-        { "domain": "spinneys-egypt.com", "tier": "official_hypermarket", "storeName": "سبينيز", "price": 49 }
+        { "domain": "carrefouregypt.com", "tier": "official_hypermarket", "storeName": "كارفور", "title": "Exact matched product listing title", "price": 48 }
       ],
       "fallbackPrice": 0,
       "sourceLabel": "${params.language === 'ar' ? 'كارفور مصر' : 'Carrefour Egypt'}",
@@ -2262,23 +2505,15 @@ Return ONLY valid JSON:
           const rawObs: any[] = Array.isArray(r?.observations) ? r.observations : [];
           const targetItem = normalizedItems[idx];
           const targetSizeNum = extractSizeNumeric(targetItem?.sizeLabel || targetItem?.name);
-          const candidates: PriceConsensusCandidate[] = rawObs
-            .map((o) => ({
-              price: sanitizePositivePrice(o?.price),
-              domain: typeof o?.domain === 'string' ? o.domain : undefined,
-              tier: typeof o?.tier === 'string' ? o.tier : undefined,
-              storeName: typeof o?.storeName === 'string' ? o.storeName : undefined,
-            }))
-            .filter(
-              (c) =>
-                c.price > 0 &&
-                !isDecantOrCloneText(
-                  `${c.storeName || ''} ${c.domain || ''}`,
-                  targetItem?.name,
-                  targetSizeNum,
-                  targetItem?.itemKind
-                )
-            );
+          const candidates = extractAndFilterObservations(rawObs, {
+            targetName: `${targetItem?.name || ''} ${targetItem?.searchQuery || ''}`,
+            sizeNum: targetSizeNum,
+            itemKind: targetItem?.itemKind,
+            packagingType: targetItem?.packagingType || 'unit',
+          });
+          if (candidates.length > 0) {
+            candidatesByIdx.set(idx, candidates);
+          }
 
           const consensus = computeRetailPriceConsensus(candidates, params.language);
           if (consensus && consensus.consensusPrice > 0) {
@@ -2314,6 +2549,54 @@ Return ONLY valid JSON:
           if (typeof r?.sizeLabel === 'string' && r.sizeLabel.trim() && !normalizedItems[idx].sizeLabel) {
             normalizedItems[idx].sizeLabel = r.sizeLabel.trim();
           }
+        }
+      }
+
+      // Direct Google Search Grounding fallback for any item that still lacks >= 2 verified sources
+      if (!groundingRejectedForKey) {
+        const needGroundingIndices = needsLiveIndices
+          .filter((idx) => {
+            const it = normalizedItems[idx];
+            return it.priceSource !== 'live_search' || (it.priceSourceCount || 0) < 2;
+          })
+          .slice(0, 3);
+
+        if (needGroundingIndices.length > 0) {
+          const groundedResults = await Promise.all(
+            needGroundingIndices.map((idx) => {
+              const it = normalizedItems[idx];
+              return verifyPricesWithGeminiGrounding({
+                name: it.name,
+                brand: it.brand,
+                sizeLabel: it.sizeLabel,
+                searchQuery: it.searchQuery,
+                searchQueryEn: it.searchQueryEn,
+                packagingType: it.packagingType || 'unit',
+                packCount: it.packCount,
+                categoryHint: it.categoryHint,
+                itemKind: it.itemKind,
+                language: params.language,
+                currencySymbol: params.currencySymbol,
+              });
+            })
+          );
+
+          needGroundingIndices.forEach((origIdx, gIdx) => {
+            const grounded = groundedResults[gIdx] || [];
+            if (grounded.length === 0) return;
+            const merged = [...(candidatesByIdx.get(origIdx) || []), ...grounded];
+            const consensus = computeRetailPriceConsensus(merged, params.language);
+            if (consensus && consensus.consensusPrice > 0) {
+              normalizedItems[origIdx].unitPrice = consensus.consensusPrice;
+              normalizedItems[origIdx].priceSource = 'live_search';
+              normalizedItems[origIdx].priceSourceLabel =
+                consensus.sourceLabel ||
+                (params.language === 'ar' ? 'بحث السوق الحي' : 'Live Market');
+              normalizedItems[origIdx].priceRangeMin = consensus.minPrice;
+              normalizedItems[origIdx].priceRangeMax = consensus.maxPrice;
+              normalizedItems[origIdx].priceSourceCount = consensus.sourceCount;
+            }
+          });
         }
       }
     } catch {

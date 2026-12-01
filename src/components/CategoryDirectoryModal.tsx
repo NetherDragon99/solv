@@ -62,7 +62,7 @@ export const CategoryDirectoryModal: React.FC<CategoryDirectoryModalProps> = ({
   return (
     <div
       onClick={handleAnimatedClose}
-      className={`fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 landscape:p-2 overflow-y-auto bg-black/60 backdrop-blur-md transition-all duration-200 ${
+      className={`fixed inset-0 z-[120] flex items-center justify-center p-0 sm:p-4 landscape:p-2 overflow-y-auto bg-black/60 backdrop-blur-md transition-all duration-200 ${
         isClosing ? 'modal-backdrop-closing' : 'modal-backdrop-anim'
       }`}
     >

@@ -43,6 +43,7 @@ import {
   findLocalProductByCode,
   formatMultiItemsDescription,
   isDecantOrCloneText,
+  isMultipackOrOfferText,
   loadProductCatalogSync,
   resolvePromptCurrencyLabel,
   saveProductCatalog,
@@ -1246,6 +1247,42 @@ test('26. Perfume decant/clone snippets rejected and scanned items convert clean
       (globalThis as any).localStorage = prevStorage;
     }
   }
+});
+
+test('Single-unit vs multipack/offer & counterfeit perfume price filtering (v2.3.8)', () => {
+  // Single biscuit cup (40 EGP) must reject carton/pack-of-10 (400 EGP) & promo bundles when scanning unit
+  assert.equal(isMultipackOrOfferText('Biscuit Cup Chocolate Box of 10 - 400 EGP', 'Biscuit Cup', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('كوباية بسكوت بالشكولاتة كرتونة 12 قطعة - 400 جنيه', 'كوباية بسكوت', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('عرض خاص اشتري 2 بسعر 75 جنيه', 'كوباية بسكوت', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('كوباية بسكوت بالشكولاتة 70 جم - كارفور مصر', 'كوباية بسكوت', 'unit'), false);
+
+  // When user intentionally scans a pack or promo offer, allow those listings cleanly
+  assert.equal(isMultipackOrOfferText('Biscuit Cup Box of 10 - 400 EGP', 'Biscuit Cup Box of 10', 'pack'), false);
+  assert.equal(isMultipackOrOfferText('عرض 2+1 مجاناً كوباية بسكوت', 'كوباية بسكوت', 'offer'), false);
+
+  // Branded full-size perfumes reject body mists, splashes, clones, testers and decants
+  assert.equal(isDecantOrCloneText('Lattafa Khamrah Body Mist 200ml 190 EGP', 'Lattafa Khamrah 100ml', 100, 'product'), true);
+  assert.equal(isDecantOrCloneText('عطر خمرة فرست كوبي هاي كوبي 190 جنيه', 'عطر لطافة خمرة 100 مل', 100, 'product'), true);
+  assert.equal(isDecantOrCloneText('Lattafa Khamrah Eau De Parfum 100ml Official - 1300 EGP', 'Lattafa Khamrah 100ml', 100, 'product'), false);
+
+  const mixedSnippets = [
+    { domain: 'amazon.eg', tier: 'marketplace', title: 'Biscuit Cup Box of 10 x 45g', snippet: 'Carton wholesale 400 EGP', prices: [400] },
+    { domain: 'carrefouregypt.com', tier: 'official_hypermarket', title: 'كوباية بسكوت 45 جم', snippet: 'سعر القطعة 40 جنيه', prices: [40] },
+    { domain: 'seoudi.com', tier: 'official_hypermarket', title: 'Biscuit Cup 45g Regular', snippet: '42 EGP', prices: [42] },
+  ];
+  const filtered = filterValidPriceSnippets(mixedSnippets, 'كوباية بسكوت 45 جم', 45, 'product', 'unit');
+  assert.equal(filtered.length, 2);
+  assert.ok(filtered.every((s) => s.prices[0] < 50));
+
+  // Unconfirmed bare AI estimate must not overwrite empty server catalog
+  const bareAi = evaluateServerPricePromotion({
+    candidatePrice: 190,
+    existingServerPrice: 0,
+    priceSource: 'ai_estimate',
+    aiVerifiedPrintedPrice: false,
+    voteCount: 1,
+  });
+  assert.equal(bareAi.nextServerPrice, 190);
 });
 
 console.log(`\n[solv] ALL ${passed} BILL SPLIT VERIFICATION SUITES PASSED ✓\n`);

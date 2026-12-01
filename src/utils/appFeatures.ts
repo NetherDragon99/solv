@@ -19,6 +19,27 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.8',
+    isBeta: true,
+    releaseDate: 'December 1, 2026',
+    title: {
+      en: 'Beta v2.3.8: Instant In-Transaction Camera + Single-Item vs Offer Pricing + Working Bill Conversion',
+      ar: 'بيتا v2.3.8: تشغيل الكاميرا من داخل المعاملة + دقة سعر القطعة الواحدة والبرفانات + تفعيل التحويل لفاتورة',
+    },
+    highlights: {
+      en: [
+        'Camera Inside Transactions Fixed: Capturing a photo or picking one from your gallery inside Add/Edit Transaction now processes cleanly and fills the transaction without ever closing the window.',
+        'True Normal Single-Item Pricing: Scanning one single item now ignores wholesale boxes, multi-item cartons, temporary promo offers, and cheap knockoff/body-mist perfume listings—while still pricing packs or offers accurately when you actually scan a full pack or bundle. Added a one-tap "Re-check price" button and automatically cleared old unconfirmed price guesses.',
+        'Convert Scans to Bill Fixed: Tapping "Convert to Bill" with multiple scanned items now pops up cleanly every time, even when you already have an open bill draft.',
+      ],
+      ar: [
+        'إصلاح فتح الكاميرا من داخل صفحة المعاملة: التقاط صورة أو اختيار صورة من المعرض من جوا المعاملة بقى يشتغل بسلاسة ويرجع بالسعر والبيانات للمعاملة بدون ما يقفل الصفحة.',
+        'تسعير أدق للقطعة الواحدة والعطور الأصلية: لو صورت منتج واحد، التطبيق بيتجاهل أسعار الكراتين المجمعة والعروض المؤقتة ونسخ الكوبي والبادي ميست، ويجيب السعر الطبيعي للقطعة الواحدة (أو سعر الباكدج/العرض لو فعلاً صورت علبة كاملة أو عرض). مع زر "إعادة بحث السعر" وتصفير التخمينات القديمة غير المؤكدة.',
+        'إصلاح زر التحويل لفاتورة (Convert to Bill): عند تصوير أكتر من منتج والضغط على تحويل لفاتورة، الاختيار بقى يظهر ويفتح شاشة الفاتورة مباشرة حتى لو عندك فاتورة تانية مفتوحة.',
+      ],
+    },
+  },
+  {
     version: '2.3.7',
     isBeta: true,
     releaseDate: 'December 1, 2026',

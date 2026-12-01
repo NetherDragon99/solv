@@ -65,10 +65,12 @@ interface CameraBasketItem {
   code: string;
   isTemporaryCode: boolean;
   name: string;
+  brand?: string;
   sizeLabel?: string;
+  searchQuery?: string;
   quantity: number;
   unitPrice: number;
-  packagingType?: 'unit' | 'pack';
+  packagingType?: 'unit' | 'pack' | 'offer';
   packCount?: number;
   authenticityNote?: string;
   categoryHint?: string;
@@ -151,6 +153,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
   const [basketItems, setBasketItems] = useState<CameraBasketItem[]>([]);
   const [showBasketReview, setShowBasketReview] = useState<boolean>(false);
   const [basketTxType, setBasketTxType] = useState<'expense' | 'income'>('expense');
+  const [refreshingBasketUid, setRefreshingBasketUid] = useState<string | null>(null);
   const [pendingBillModeChoice, setPendingBillModeChoice] = useState<{
     draftTitle: string;
     itemsCount: number;
@@ -527,6 +530,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       code: it.code,
       isTemporaryCode: it.isTemporaryCode,
       name: it.name.trim() || it.code,
+      brand: it.brand,
       sizeLabel: it.sizeLabel,
       quantity: it.quantity,
       unitPrice: it.unitPrice,
@@ -578,7 +582,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       const realFb = getRealCurrentUser();
       const savedSession = createOrAppendBillFromScannedItems({
         items: basketItems.map((it) => ({
-          name: it.name.trim() || it.code,
+          name: it.name.trim() || it.code || (isArabic ? 'منتج' : 'Item'),
           unitPrice: it.unitPrice,
           quantity: it.quantity,
           code: it.code,
@@ -625,6 +629,78 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     }
     finalizeBillConversion('new');
   }, [basketItems.length, finalizeBillConversion, isArabic]);
+
+  const handleRefreshBasketItemPrice = useCallback(
+    async (item: CameraBasketItem) => {
+      if (!isOnline || refreshingBasketUid) return;
+      setRefreshingBasketUid(item.uid);
+      try {
+        const hit = await lookupLiveRetailPriceForKnownItem({
+          name: item.name,
+          brand: item.brand,
+          altQuery: item.searchQuery,
+          barcode: item.isTemporaryCode ? undefined : item.code,
+          sizeLabel: item.sizeLabel,
+          packagingType: item.packagingType || 'unit',
+          packCount: item.packCount,
+          categoryHint: item.categoryHint,
+          forceRefresh: true,
+          language: settings.language,
+          currencySymbol,
+        });
+        if (hit && hit.price > 0) {
+          setBasketItems((prev) =>
+            prev.map((x) =>
+              x.uid === item.uid
+                ? {
+                    ...x,
+                    unitPrice: hit.price,
+                    liveMarketPrice: hit.price,
+                    priceSource: hit.priceSource,
+                    priceSourceLabel: hit.priceSourceLabel,
+                    priceRangeMin: hit.priceRangeMin,
+                    priceRangeMax: hit.priceRangeMax,
+                    priceSourceCount: hit.priceSourceCount,
+                  }
+                : x
+            )
+          );
+          await persistCatalogProductDecision({
+            code: item.code,
+            isTemporaryCode: item.isTemporaryCode,
+            name: item.name,
+            brand: item.brand,
+            price: hit.price,
+            sizeLabel: item.sizeLabel,
+            packagingType: item.packagingType || 'unit',
+            categoryHint: item.categoryHint,
+            updateSavedPrice: !item.savedPrice,
+            userConfirmed: false,
+            priceSource: 'live_search',
+            priceSourceLabel: hit.priceSourceLabel,
+            priceRangeMin: hit.priceRangeMin,
+            priceRangeMax: hit.priceRangeMax,
+            priceSourceCount: hit.priceSourceCount,
+            liveReferencePrice: hit.price,
+          }).catch(() => {});
+          showToast(
+            t('camPriceRefreshedToast').replace(
+              '{price}',
+              formatCurrency(hit.price, currencySymbol, settings.language)
+            ),
+            'success'
+          );
+        } else {
+          showToast(t('camPriceRefreshNoResultToast'), 'info');
+        }
+      } catch {
+        showToast(t('camPriceRefreshNoResultToast'), 'info');
+      } finally {
+        setRefreshingBasketUid(null);
+      }
+    },
+    [currencySymbol, isOnline, refreshingBasketUid, settings.language, showToast, t]
+  );
 
   // Handler 1: User taps "Use Code" for a detected Barcode / QR (or manual code)
   const handleUseDetectedCode = async (rawCodeToUse: string) => {
@@ -690,8 +766,10 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         if (isOnline && (!isConfirmedSaved || effectiveSavedPrice <= 0)) {
           const liveHit = await lookupLiveRetailPriceForKnownItem({
             name: resolvedEntry.name,
+            brand: resolvedEntry.brand,
             barcode: resolvedEntry.isTemporaryCode ? undefined : resolvedEntry.code,
             sizeLabel: resolvedEntry.sizeLabel,
+            packagingType: resolvedEntry.packagingType || 'unit',
             categoryHint: resolvedEntry.categoryHint,
             language: settings.language,
             currencySymbol,
@@ -710,6 +788,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
               brand: resolvedEntry.brand,
               price: liveHit.price,
               sizeLabel: resolvedEntry.sizeLabel,
+              packagingType: resolvedEntry.packagingType || 'unit',
               categoryHint: resolvedEntry.categoryHint,
               updateSavedPrice: true,
               userConfirmed: false,
@@ -729,8 +808,10 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           // For confirmed user prices older than 7 days, softly fetch live price comparison without overriding user's price
           const liveHit = await lookupLiveRetailPriceForKnownItem({
             name: resolvedEntry.name,
+            brand: resolvedEntry.brand,
             barcode: resolvedEntry.isTemporaryCode ? undefined : resolvedEntry.code,
             sizeLabel: resolvedEntry.sizeLabel,
+            packagingType: resolvedEntry.packagingType || 'unit',
             categoryHint: resolvedEntry.categoryHint,
             language: settings.language,
             currencySymbol,
@@ -1178,6 +1259,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           name: aiRes.name,
           brand: aiRes.brand,
           sizeLabel: aiRes.sizeLabel,
+          packagingType: aiRes.packagingType,
           price: resolvedUnitPrice,
           categoryHint: aiRes.categoryHint,
           visualHash: processed.visualHash,
@@ -1208,6 +1290,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             code: saved.code,
             isTemporaryCode: saved.isTemporaryCode,
             name: aiRes.name,
+            brand: aiRes.brand || existingMatch?.brand,
             sizeLabel: aiRes.sizeLabel || existingMatch?.sizeLabel,
             packagingType: aiRes.packagingType,
             packCount: aiRes.packCount,
@@ -1296,6 +1379,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           name: entry.name,
           brand: entry.brand,
           sizeLabel: entry.sizeLabel,
+          packagingType: entry.packagingType,
           price: effectivePrice,
           categoryHint: entry.categoryHint,
           visualHash: vHashForItem,
@@ -1319,7 +1403,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           code: saved.code,
           isTemporaryCode: saved.isTemporaryCode,
           name: entry.name,
+          brand: entry.brand || existingMatch?.brand,
           sizeLabel: entry.sizeLabel || existingMatch?.sizeLabel,
+          searchQuery: entry.searchQueryEn || entry.searchQuery,
           quantity: entry.quantity || 1,
           unitPrice: effectivePrice,
           packagingType: entry.packagingType,
@@ -1369,6 +1455,8 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       aria-modal="true"
       data-fullscreen="true"
       dir={isArabic ? 'rtl' : 'ltr'}
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
       className="fixed inset-0 h-[100dvh] max-h-[100dvh] w-full z-[300] bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col overflow-hidden"
     >
       {/* Top Camera Header */}
@@ -1676,7 +1764,8 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           ref={fileInputRef}
           type="file"
           accept="image/*"
-          className="hidden"
+          className="sr-only"
+          onClick={(e) => e.stopPropagation()}
           onChange={(e) => {
             const f = e.target.files?.[0];
             e.target.value = '';
@@ -2018,6 +2107,26 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
                               : 'Full Pack'}
                           </span>
                         )}
+                        {item.packagingType === 'offer' && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-pink-500/15 border border-pink-500/30 text-pink-300">
+                            {isArabic ? '🎁 عرض خاص' : '🎁 Promo Offer'}
+                          </span>
+                        )}
+                        {isOnline && (
+                          <button
+                            type="button"
+                            disabled={Boolean(refreshingBasketUid)}
+                            onClick={() => handleRefreshBasketItemPrice(item)}
+                            title={t('camRefreshPriceBtn')}
+                            aria-label={t('camRefreshPriceBtn')}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-[var(--bg-tertiary)] hover:bg-[var(--accent-soft)] border border-[var(--border-subtle)] text-[var(--accent-primary)] cursor-pointer active:scale-[0.95] disabled:opacity-45"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${refreshingBasketUid === item.uid ? 'animate-spin' : ''}`}
+                            />
+                            <span>{t('camRefreshPriceBtn')}</span>
+                          </button>
+                        )}
                         {item.authenticityNote && (
                           <span dir="auto" className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300">
                             {item.authenticityNote}
@@ -2180,11 +2289,18 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
 
       {pendingBillModeChoice && (
         <div
-          className="fixed inset-0 z-[320] flex items-end sm:items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-[340] flex items-end sm:items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            setPendingBillModeChoice(null);
+          }}
         >
-          <div className="w-full max-w-sm rounded-[22px] bg-[var(--bg-secondary)] border border-[var(--border-subtle)] shadow-2xl p-4 space-y-3">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-[22px] bg-[var(--bg-secondary)] border border-[var(--border-subtle)] shadow-2xl p-4 space-y-3"
+          >
             <div className="flex items-start gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-primary)] flex items-center justify-center shrink-0">
                 <Receipt className="w-5 h-5" />

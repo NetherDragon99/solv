@@ -16,7 +16,7 @@ import { CategoryDirectoryModal } from './CategoryDirectoryModal';
 import { CameraTransactionScannerModal } from './CameraTransactionScannerModal';
 import { getLocalizedCurrencySymbol } from '../utils/currencies';
 import { ShareFolder } from '../utils/shareFolders';
-import { persistCatalogProductDecision } from '../utils/cameraCatalog';
+import { lookupLiveRetailPriceForKnownItem, persistCatalogProductDecision } from '../utils/cameraCatalog';
 import { markSmsMessageAccepted } from '../utils/smsInboxStore';
 import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 import {
@@ -237,6 +237,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [isInlineCameraOpen, setIsInlineCameraOpen] = useState<boolean>(false);
   const [inlineScanDraft, setInlineScanDraft] = useState<PendingTxPrefillDraft | null>(null);
   const [pendingInModalScanConflict, setPendingInModalScanConflict] = useState<PendingTxPrefillDraft | null>(null);
+  const [isRefreshingScanPrice, setIsRefreshingScanPrice] = useState<boolean>(false);
 
   const effectiveProductDraft = !isSharedMode ? (inlineScanDraft ?? pendingTxDraft) : null;
 
@@ -1570,6 +1571,87 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     settings.language
   );
 
+  const handleRefreshInlineProductPrice = useCallback(async () => {
+    const product = effectiveProductDraft?.productItem;
+    if (!product || isRefreshingScanPrice) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast(t('camSubtitleOffline'), 'info');
+      return;
+    }
+    setIsRefreshingScanPrice(true);
+    try {
+      const hit = await lookupLiveRetailPriceForKnownItem({
+        name: product.name,
+        brand: product.brand,
+        barcode: product.isTemporaryCode ? undefined : product.code,
+        sizeLabel: product.sizeLabel,
+        packagingType: product.packagingType || 'unit',
+        packCount: product.packCount,
+        categoryHint: product.categoryHint,
+        forceRefresh: true,
+        language: settings.language,
+        currencySymbol,
+      });
+      if (hit && hit.price > 0) {
+        const updatedProduct = {
+          ...product,
+          liveMarketPrice: hit.price,
+          priceSource: hit.priceSource,
+          priceSourceLabel: hit.priceSourceLabel,
+          priceRangeMin: hit.priceRangeMin,
+          priceRangeMax: hit.priceRangeMax,
+          priceSourceCount: hit.priceSourceCount,
+        };
+        setInlineScanDraft((prev) => ({
+          ...(prev ?? effectiveProductDraft!),
+          amount: hit.price,
+          productItem: updatedProduct,
+        }));
+        setAmountStr(String(hit.price));
+        setIsFreshKeypadValue(true);
+        setPriceUpdateMode('update');
+        await persistCatalogProductDecision({
+          code: product.code,
+          isTemporaryCode: product.isTemporaryCode,
+          name: product.name,
+          brand: product.brand,
+          price: hit.price,
+          sizeLabel: product.sizeLabel,
+          packagingType: product.packagingType || 'unit',
+          categoryHint: product.categoryHint,
+          updateSavedPrice: !product.savedPrice,
+          userConfirmed: false,
+          priceSource: 'live_search',
+          priceSourceLabel: hit.priceSourceLabel,
+          priceRangeMin: hit.priceRangeMin,
+          priceRangeMax: hit.priceRangeMax,
+          priceSourceCount: hit.priceSourceCount,
+          liveReferencePrice: hit.price,
+        }).catch(() => {});
+        showToast(
+          t('camPriceRefreshedToast').replace(
+            '{price}',
+            formatCurrency(hit.price, currencySymbol, settings.language)
+          ),
+          'success'
+        );
+      } else {
+        showToast(t('camPriceRefreshNoResultToast'), 'info');
+      }
+    } catch {
+      showToast(t('camPriceRefreshNoResultToast'), 'info');
+    } finally {
+      setIsRefreshingScanPrice(false);
+    }
+  }, [
+    currencySymbol,
+    effectiveProductDraft,
+    isRefreshingScanPrice,
+    settings.language,
+    showToast,
+    t,
+  ]);
+
   const feeConfig = useMemo(
     () => resolveTransferFeeSettings(settings.transferFeeSettings),
     [settings.transferFeeSettings]
@@ -2341,6 +2423,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     : 0;
 
   return (
+    <>
     <div
       onClick={handleAnimatedClose}
       onTouchMove={(e) => e.stopPropagation()}
@@ -2704,6 +2787,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                         </span>
                       </div>
                     )}
+                    {effectiveProductDraft.productItem.packagingType === 'offer' && (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-pink-500/15 border border-pink-500/35 text-[11px] font-bold text-pink-300">
+                        <span>{isArabic ? '🎁 عرض خاص' : '🎁 Promo Offer'}</span>
+                      </div>
+                    )}
                     {effectiveProductDraft.productItem.authenticityNote && (
                       <div
                         dir="auto"
@@ -2713,6 +2801,17 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                         <span>{effectiveProductDraft.productItem.authenticityNote}</span>
                       </div>
                     )}
+                    <button
+                      type="button"
+                      disabled={isRefreshingScanPrice}
+                      onClick={handleRefreshInlineProductPrice}
+                      title={t('camRefreshPriceBtn')}
+                      aria-label={t('camRefreshPriceBtn')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] hover:bg-[var(--accent-soft)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--accent-primary)] cursor-pointer active:scale-[0.97] disabled:opacity-45"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isRefreshingScanPrice ? 'animate-spin' : ''}`} />
+                      <span>{t('camRefreshPriceBtn')}</span>
+                    </button>
                   </div>
 
                   {effectiveProductDraft.productItem.savedPrice !== undefined &&
@@ -5197,8 +5296,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           </div>
         </div>
       )}
+    </div>
 
-      {/* Full-Screen Category Directory Modal with Search & Create */}
+      {/* Full-Screen Category Directory Modal with Search & Create (rendered outside backdrop to prevent event bubbling) */}
       <CategoryDirectoryModal
         isOpen={showCategoryDirectory}
         onClose={() => setShowCategoryDirectory(false)}
@@ -5295,6 +5395,6 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };
