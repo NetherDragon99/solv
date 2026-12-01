@@ -1,4 +1,5 @@
 import {
+  BillItem,
   BillPaymentInfo,
   BillPerson,
   BillSession,
@@ -6,7 +7,7 @@ import {
   SavedBillFriend,
   SavedBillGroup,
 } from '../types';
-import { generateBillId } from './billSplitEngine';
+import { generateBillId, toMinor } from './billSplitEngine';
 import { getItemFromIndexedDB, saveItemToIndexedDB } from './indexedDB';
 import { debouncedPersist, flushOfflineQueue } from './persistQueue';
 import { loadDeduplicatedContacts } from './shareFolders';
@@ -319,6 +320,85 @@ export function duplicateBillSession(id: string): BillSession | null {
     paidAmountMinor: undefined,
   }));
   return saveBillSession(copy, { asActiveDraft: true, immediate: true });
+}
+
+export interface ScannedBillLineInput {
+  name: string;
+  unitPrice: number;
+  quantity?: number;
+  code?: string;
+  sizeLabel?: string;
+}
+
+/**
+ * Converts camera-scanned basket items into a new BillSession OR appends them
+ * into the active open bill draft while preserving previous drafts in history.
+ */
+export function createOrAppendBillFromScannedItems(params: {
+  items: ScannedBillLineInput[];
+  mode: 'new' | 'append';
+  ownerName: string;
+  ownerAvatar?: string;
+  ownerPhotoURL?: string;
+  ownerUid?: string;
+  ownerNumericId?: string;
+  currency: string;
+  title?: string;
+}): BillSession {
+  const mappedItems: BillItem[] = params.items
+    .map((raw): BillItem | null => {
+      const cleanName = String(raw.name || '').trim();
+      if (!cleanName) return null;
+      const sizeStr = String(raw.sizeLabel || '').trim();
+      const displayName =
+        sizeStr && !cleanName.toLowerCase().includes(sizeStr.toLowerCase())
+          ? `${cleanName} ${sizeStr}`.trim()
+          : cleanName;
+      const qty = Math.max(1, Math.round(Number(raw.quantity) || 1));
+      const unitMinor = Math.max(0, toMinor(Number(raw.unitPrice) || 0));
+      const cleanCode = String(raw.code || '').trim();
+      const note = cleanCode && !cleanCode.startsWith('TMP-') ? cleanCode : undefined;
+      return {
+        id: `item_${generateBillId().slice(0, 10)}`,
+        name: displayName,
+        unitPriceMinor: unitMinor,
+        qty,
+        mode: 'everyone',
+        claims: {},
+        ...(note ? { note } : {}),
+      };
+    })
+    .filter((it): it is BillItem => it !== null);
+
+  if (params.mode === 'append') {
+    const activeDraft = getActiveBillDraft();
+    if (activeDraft) {
+      const merged: BillSession = {
+        ...activeDraft,
+        items: [...activeDraft.items, ...mappedItems],
+        updatedAt: Date.now(),
+      };
+      return saveBillSession(merged, { asActiveDraft: true, immediate: true });
+    }
+  }
+
+  const bundle = loadBillSplitBundle();
+  const baseSession = createNewBillSession({
+    ownerName: params.ownerName,
+    ownerAvatar: params.ownerAvatar,
+    ownerPhotoURL: params.ownerPhotoURL,
+    ownerUid: params.ownerUid,
+    ownerNumericId: params.ownerNumericId,
+    currency: params.currency,
+    title: params.title || '',
+    defaultPaymentInfo: bundle.defaultPaymentInfo,
+  });
+
+  const populated: BillSession = {
+    ...baseSession,
+    items: mappedItems,
+  };
+  return saveBillSession(populated, { asActiveDraft: true, immediate: true });
 }
 
 export function getUnpaidSummaryFromSessions(

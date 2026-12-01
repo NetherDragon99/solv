@@ -708,60 +708,77 @@ export async function lookupProductFromServerAndGlobal(
     }
   } catch {}
 
-  // Global barcode lookup via OpenFoodFacts for numeric 8-14 digit EAN/UPC codes
+  // Global barcode lookup: OpenFoodFacts + OpenBeautyFacts + Relay (UPCitemdb + Amazon.eg + Jumia + Bing)
   if (/^\d{8,14}$/.test(clean)) {
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const res = await fetch(
-        `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(clean)}.json?fields=product_name,product_name_ar,brands,categories,quantity`,
-        { signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (res.ok) {
-        const data = await res.json();
-        const p = data?.product;
-        const foundName = String(p?.product_name_ar || p?.product_name || '').trim();
-        if (foundName) {
-          const brand = String(p?.brands || '').split(',')[0]?.trim();
-          const qtyStr = String(p?.quantity || '').trim();
-          let fullName = brand && !foundName.toLowerCase().includes(brand.toLowerCase())
-            ? `${foundName} (${brand})`
-            : foundName;
-          if (qtyStr && !fullName.toLowerCase().includes(qtyStr.toLowerCase())) {
-            fullName = `${fullName} ${qtyStr}`.trim();
-          }
-          const now = Date.now();
-          // Check if we had a temporary code with the same product name so we auto-upgrade it!
-          const tempMatch = findLocalProductByVisualOrName(undefined, fullName);
-          if (tempMatch && tempMatch.isTemporaryCode) {
-            const upgraded = await upgradeTemporaryCodeToRealCode(tempMatch.code, clean, {
-              name: fullName,
-              brand: brand || undefined,
-              categoryHint: 'Food & Dining',
-            });
-            if (upgraded) return upgraded;
-          }
-
-          const entry: CatalogProductEntry = {
-            id: `prod_${now}`,
-            code: clean,
-            isTemporaryCode: false,
-            name: fullName,
-            brand: brand || undefined,
-            itemKind: 'product',
-            categoryHint: 'Food & Dining',
-            localPrice: localExisting?.localPrice || 0,
-            serverPrice: localExisting?.serverPrice,
-            usageCount: 1,
-            createdAt: now,
-            updatedAt: now,
-          };
-          const bundle = loadProductCatalogSync();
-          bundle.itemsByCode[clean] = entry;
-          saveProductCatalog(bundle);
-          return entry;
+      const resolved = await resolveBarcodeGlobalAndRelay(clean);
+      if (resolved && resolved.name) {
+        const now = Date.now();
+        // Check if we had a temporary code with the same product name so we auto-upgrade it!
+        const tempMatch = findLocalProductByVisualOrName(undefined, resolved.name, resolved.brand, resolved.sizeLabel);
+        if (tempMatch && tempMatch.isTemporaryCode) {
+          const upgraded = await upgradeTemporaryCodeToRealCode(tempMatch.code, clean, {
+            name: resolved.name,
+            brand: resolved.brand || undefined,
+            sizeLabel: resolved.sizeLabel || undefined,
+            categoryHint: resolved.categoryHint || 'Shopping',
+            ...(resolved.consensusPrice && resolved.consensusPrice > 0
+              ? {
+                  localPrice: resolved.consensusPrice,
+                  priceSource: 'live_search',
+                  priceSourceLabel: resolved.priceSourceLabel,
+                  priceRangeMin: resolved.priceRangeMin,
+                  priceRangeMax: resolved.priceRangeMax,
+                  priceSourceCount: resolved.priceSourceCount,
+                  liveVerifiedAt: now,
+                }
+              : {}),
+          });
+          if (upgraded) return upgraded;
         }
+
+        const hasLivePrice = Boolean(resolved.consensusPrice && resolved.consensusPrice > 0);
+        const entry: CatalogProductEntry = {
+          id: localExisting?.id || `prod_${now}`,
+          code: clean,
+          isTemporaryCode: false,
+          name: resolved.name,
+          brand: resolved.brand || localExisting?.brand,
+          sizeLabel: resolved.sizeLabel || localExisting?.sizeLabel,
+          canonicalKey: buildCanonicalSkuKey(resolved.name, resolved.brand, resolved.sizeLabel),
+          itemKind: 'product',
+          categoryHint: resolved.categoryHint || localExisting?.categoryHint || 'Shopping',
+          categoryId: localExisting?.categoryId,
+          localPrice:
+            localExisting?.priceConfirmed && localExisting.localPrice > 0
+              ? localExisting.localPrice
+              : hasLivePrice
+              ? resolved.consensusPrice!
+              : localExisting?.localPrice || 0,
+          priceConfirmed: localExisting?.priceConfirmed,
+          priceSource: localExisting?.priceConfirmed
+            ? localExisting.priceSource
+            : hasLivePrice
+            ? 'live_search'
+            : localExisting?.priceSource,
+          priceSourceLabel: localExisting?.priceConfirmed
+            ? localExisting.priceSourceLabel
+            : hasLivePrice
+            ? resolved.priceSourceLabel
+            : localExisting?.priceSourceLabel,
+          priceRangeMin: hasLivePrice ? resolved.priceRangeMin : localExisting?.priceRangeMin,
+          priceRangeMax: hasLivePrice ? resolved.priceRangeMax : localExisting?.priceRangeMax,
+          priceSourceCount: hasLivePrice ? resolved.priceSourceCount : localExisting?.priceSourceCount,
+          liveVerifiedAt: hasLivePrice ? now : localExisting?.liveVerifiedAt,
+          serverPrice: localExisting?.serverPrice,
+          usageCount: (localExisting?.usageCount || 0) + 1,
+          createdAt: localExisting?.createdAt || now,
+          updatedAt: now,
+        };
+        const bundle = loadProductCatalogSync();
+        bundle.itemsByCode[clean] = entry;
+        saveProductCatalog(bundle);
+        return entry;
       }
     } catch {}
   }
@@ -1598,7 +1615,201 @@ async function fetchLiveRetailSnippetsBatch(
     : Promise.resolve(queries.map(() => []));
 
   const [openLists, relayLists] = await Promise.all([openPricesPromise, relayPromise]);
-  return queries.map((_, idx) => [...(openLists[idx] || []), ...(relayLists[idx] || [])]);
+  return queries.map((_, idx) =>
+    filterValidPriceSnippets(
+      [...(openLists[idx] || []), ...(relayLists[idx] || [])],
+      queries[idx]?.query,
+      queries[idx]?.sizeNum,
+      queries[idx]?.itemKind
+    )
+  );
+}
+
+/**
+ * Returns true if a retail listing title/snippet describes a perfume decant, sample, tester,
+ * or inspired clone rather than an authentic full-size retail bottle.
+ */
+export function isDecantOrCloneText(
+  text: string,
+  targetQuery?: string,
+  sizeNum?: number,
+  itemKind?: string
+): boolean {
+  if (itemKind && itemKind !== 'product') return false;
+  const qLower = String(targetQuery || '').toLowerCase();
+  if (/(decant|sample|tester|mini|clone|inspired|تقسيم|عينة|تستر|محاكاة|مستوحى|تركيب|كوبي|تقليد|\b5\s*ml\b|\b10\s*ml\b|5\s*مل|10\s*مل)/i.test(qLower)) {
+    return false;
+  }
+  const combined = String(text || '').toLowerCase();
+  if (/(تقسيم|عينات|عينة|تستر\s*عطر|محاكاة|مستوحى\s*من|تركيب\s*عطر|كوبي|فرست\s*كوبي|هاي\s*كوبي|تقليد|بديل\s*ارخص|decant|vial|sample\s*size|inspired\s*by|high\s*copy)/i.test(combined)) {
+    return true;
+  }
+  if ((sizeNum || 0) >= 25 && /\b(2|3|5|8|10|12|15)\s*(ml|مل)\b/i.test(combined)) {
+    return true;
+  }
+  return false;
+}
+
+export function filterValidPriceSnippets(
+  snippets: LivePriceSnippet[],
+  targetQuery?: string,
+  sizeNum?: number,
+  itemKind?: string
+): LivePriceSnippet[] {
+  return snippets.filter(
+    (s) => !isDecantOrCloneText(`${s.title} ${s.snippet} ${s.domain}`, targetQuery, sizeNum, itemKind)
+  );
+}
+
+async function fetchOffFamilyMeta(
+  baseHost: 'world.openfoodfacts.org' | 'world.openbeautyfacts.org',
+  barcode: string
+): Promise<{ name: string; brand?: string; sizeLabel?: string } | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(
+      `https://${baseHost}/api/v2/product/${encodeURIComponent(barcode)}.json?fields=product_name,product_name_ar,brands,quantity`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const p = data?.product;
+    const foundName = String(p?.product_name_ar || p?.product_name || '').trim();
+    if (!foundName) return null;
+    const brand = String(p?.brands || '').split(',')[0]?.trim() || undefined;
+    const qtyStr = String(p?.quantity || '').trim() || undefined;
+    let fullName =
+      brand && !foundName.toLowerCase().includes(brand.toLowerCase())
+        ? `${foundName} (${brand})`
+        : foundName;
+    if (qtyStr && !fullName.toLowerCase().includes(qtyStr.toLowerCase())) {
+      fullName = `${fullName} ${qtyStr}`.trim();
+    }
+    return { name: fullName, brand, sizeLabel: qtyStr };
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveBarcodeGlobalAndRelay(barcode: string): Promise<{
+  name: string;
+  brand?: string;
+  sizeLabel?: string;
+  categoryHint?: string;
+  consensusPrice?: number;
+  priceSourceLabel?: string;
+  priceRangeMin?: number;
+  priceRangeMax?: number;
+  priceSourceCount?: number;
+} | null> {
+  const clean = String(barcode || '').trim();
+  if (!/^\d{8,14}$/.test(clean)) return null;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+
+  const cfg = await fetchCameraAiConfigInMemory();
+  const relayUrl = cfg.priceSearchUrl;
+
+  const [foodMeta, beautyMeta, directOpenPrices, relayRow] = await Promise.all([
+    fetchOffFamilyMeta('world.openfoodfacts.org', clean),
+    fetchOffFamilyMeta('world.openbeautyfacts.org', clean),
+    fetchDirectOpenPrices(clean),
+    relayUrl
+      ? (async (): Promise<any | null> => {
+          try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 11500);
+            const res = await fetch(relayUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ items: [{ query: '', barcode: clean }] }),
+              signal: controller.signal,
+            });
+            clearTimeout(timer);
+            if (!res.ok) return null;
+            const data = await res.json();
+            return Array.isArray(data?.results) ? data.results[0] || null : null;
+          } catch {
+            return null;
+          }
+        })()
+      : Promise.resolve(null),
+  ]);
+
+  const relayInfo = relayRow?.barcodeProductInfo;
+  let name = '';
+  let brand: string | undefined;
+  let sizeLabel: string | undefined;
+  let categoryHint = 'Shopping';
+
+  if (foodMeta?.name) {
+    name = foodMeta.name;
+    brand = foodMeta.brand;
+    sizeLabel = foodMeta.sizeLabel;
+    categoryHint = 'Food & Dining';
+  } else if (beautyMeta?.name) {
+    name = beautyMeta.name;
+    brand = beautyMeta.brand;
+    sizeLabel = beautyMeta.sizeLabel;
+    categoryHint = 'Shopping';
+  } else if (relayInfo && typeof relayInfo.name === 'string' && relayInfo.name.trim()) {
+    const rName = relayInfo.name.trim();
+    const rBrand = typeof relayInfo.brand === 'string' ? relayInfo.brand.trim() : undefined;
+    const rQty = typeof relayInfo.quantity === 'string' ? relayInfo.quantity.trim() : undefined;
+    brand = rBrand || undefined;
+    sizeLabel = rQty || undefined;
+    name = rBrand && !rName.toLowerCase().includes(rBrand.toLowerCase()) ? `${rBrand} ${rName}` : rName;
+    if (rQty && !name.toLowerCase().includes(rQty.toLowerCase())) {
+      name = `${name} ${rQty}`.trim();
+    }
+  }
+
+  if (!name) return null;
+
+  const sizeNum = extractSizeNumeric(sizeLabel || name);
+  const allSnippets = filterValidPriceSnippets(
+    [
+      ...directOpenPrices,
+      ...(Array.isArray(relayRow?.snippets) ? (relayRow.snippets as LivePriceSnippet[]) : []),
+    ],
+    name,
+    sizeNum,
+    'product'
+  );
+
+  // Extract consensus price directly from verified OpenPrices or token-matched store cards
+  const matchTokens = [brand, ...name.split(/[\s\-(),/]+/)]
+    .map((t) => String(t || '').trim().toLowerCase())
+    .filter((t) => t.length >= 3);
+
+  const candidates: PriceConsensusCandidate[] = [];
+  for (const s of allSnippets) {
+    if (!Array.isArray(s.prices) || s.prices.length === 0) continue;
+    const hay = `${s.title} ${s.snippet}`.toLowerCase();
+    const isOpenPrice = s.tier === 'open_prices';
+    const hasTokenOverlap = matchTokens.some((tok) => hay.includes(tok));
+    if (!isOpenPrice && matchTokens.length > 0 && !hasTokenOverlap) continue;
+    candidates.push({
+      price: s.prices[0],
+      domain: s.domain,
+      tier: s.tier,
+      storeName: s.domain,
+    });
+  }
+
+  const consensus = computeRetailPriceConsensus(candidates, 'ar');
+  return {
+    name,
+    brand,
+    sizeLabel,
+    categoryHint,
+    consensusPrice: consensus?.consensusPrice,
+    priceSourceLabel: consensus?.sourceLabel,
+    priceRangeMin: consensus?.minPrice,
+    priceRangeMax: consensus?.maxPrice,
+    priceSourceCount: consensus?.sourceCount,
+  };
 }
 
 async function verifyOfficialRangeBeforeServerSync(params: {
@@ -1705,6 +1916,7 @@ Return ONLY valid JSON:
 }`;
     const res = await callGeminiJsonPrompt(prompt);
     const rawObs: any[] = Array.isArray(res?.observations) ? res.observations : [];
+    const targetSizeNum = extractSizeNumeric(params.sizeLabel || cleanName);
     const candidates: PriceConsensusCandidate[] = rawObs
       .map((o) => ({
         price: sanitizePositivePrice(o?.price),
@@ -1712,7 +1924,16 @@ Return ONLY valid JSON:
         tier: typeof o?.tier === 'string' ? o.tier : undefined,
         storeName: typeof o?.storeName === 'string' ? o.storeName : undefined,
       }))
-      .filter((c) => c.price > 0);
+      .filter(
+        (c) =>
+          c.price > 0 &&
+          !isDecantOrCloneText(
+            `${c.storeName || ''} ${c.domain || ''}`,
+            cleanName,
+            targetSizeNum,
+            'product'
+          )
+      );
 
     const consensus = computeRetailPriceConsensus(candidates, params.language);
     if (consensus && consensus.consensusPrice > 0) {
@@ -1783,15 +2004,33 @@ export async function analyzePhotoItemsWithAi(params: {
       ? 'Short natural Arabic (e.g. "أصلي — قد توجد نسخ مقلدة ~X ج" or "أصلي")'
       : 'Short English (e.g. "Original — counterfeits exist ~X")';
 
+  // Pre-resolve barcode identity (UPCitemdb / OpenBeautyFacts / OpenFoodFacts) BEFORE Stage 1 photo prompt
+  // so barcode close-ups never fall back to guessing wrong prices or clone/decant sizes.
+  let preResolvedBarcodeHint = '';
+  if (params.knownBarcode && /^\d{8,14}$/.test(params.knownBarcode.trim())) {
+    const cleanBarcode = params.knownBarcode.trim();
+    const localHit = findLocalProductByCode(cleanBarcode);
+    if (localHit?.name && localHit.name !== cleanBarcode) {
+      preResolvedBarcodeHint = `VERIFIED BARCODE PRODUCT (${cleanBarcode}): Name="${localHit.name}"${localHit.brand ? `, Brand="${localHit.brand}"` : ''}${localHit.sizeLabel ? `, Size="${localHit.sizeLabel}"` : ''}. Match this EXACT product & full size!`;
+    } else if (typeof navigator === 'undefined' || navigator.onLine) {
+      try {
+        const meta = await resolveBarcodeGlobalAndRelay(cleanBarcode);
+        if (meta?.name) {
+          preResolvedBarcodeHint = `VERIFIED BARCODE PRODUCT (${cleanBarcode}): Name="${meta.name}"${meta.brand ? `, Brand="${meta.brand}"` : ''}${meta.sizeLabel ? `, Size="${meta.sizeLabel}"` : ''}${meta.consensusPrice ? `, VerifiedMarketPrice~=${meta.consensusPrice} ${currencyLabel}` : ''}. Match this EXACT product & full size!`;
+        }
+      } catch {}
+    }
+  }
+
   const stage1Prompt = `You are a visual product identifier & Egyptian retail pricer for a personal finance app.
 Target Currency: ${currencyLabel}.
 Identify ALL distinct items shown in this photo — whether ONE item or MULTIPLE groceries, snacks, drinks, dishes, boxes, perfumes, medicines, electronics, or tickets!
 ${params.knownBarcode ? `Barcode/QR scanned: "${params.knownBarcode}".` : ''}
-Language for "name": ${params.language === 'ar' ? 'Clear concise Arabic including exact weight/volume if visible (e.g. "لبن جهينة 1 لتر" or "شيبسي طماطم 70 جم")' : 'Clear concise English with size if visible'}.
+${preResolvedBarcodeHint ? `${preResolvedBarcodeHint}\n` : ''}Language for "name": ${params.language === 'ar' ? 'Clear concise Arabic including exact weight/volume if visible (e.g. "لبن جهينة 1 لتر" or "شيبسي طماطم 70 جم")' : 'Clear concise English with size if visible'}.
 STRICT IDENTIFICATION & PRICING RULES:
 1. COMBINE IDENTICAL REPEATED ITEMS: If 2+ identical units appear together, emit ONE entry with "quantity": <count> and "unitPrice" for ONE single unit.
 2. EXACT SIZE & SEARCH QUERY: Put visible weight/volume/ml in "sizeLabel" (e.g. "1L", "1.5L", "330ml", "100ml", "70g"). Put a clean product search string (Brand + Product + Exact Size in Arabic or English, NO filler words) in "searchQuery" for multi-store search.
-3. REALISTIC CURRENT EGYPT CONSUMER RETAIL PRICE (NEVER TINY MINI-PACK PRICES FOR LARGE ITEMS): For "unitPrice", return the normal, official public retail price in Egypt (سعر البيع الرسمي المعتاد للمواطن في السوبرماركت الكبيرة مثل كارفور/كازيون/بيم أو الأكشاك الرسمية، أو تسعيرة الدواء الرسمية بالصيدلية، أو التوكيل الرسمي للبراند). Double-check container size carefully: for instance, a 1L or 1.5L milk bottle/carton in Egypt costs around 42–60 EGP (NEVER 7–15 EGP which is only a tiny 125ml/200ml mini pack!).
+3. REALISTIC CURRENT EGYPT CONSUMER RETAIL PRICE (NEVER TINY MINI-PACK OR PERFUME DECANT/CLONE PRICES): For "unitPrice", return the normal, official authentic retail price in Egypt (سعر البيع الرسمي للمنتج الأصلي بالحجم الكامل في مصر في السوبرماركت الكبيرة أو الصيدلية أو التوكيل الرسمي — NEVER decant 5ml/10ml تقسيم عطر prices, tester dumps, or cheap clone/كوبي/محاكاة prices!). Double-check container size carefully: for instance, a 1L or 1.5L milk bottle/carton in Egypt costs around 42–60 EGP (NEVER 7–15 EGP which is a tiny mini pack); an original full-size imported or Lattafa/designer EDP perfume (50ml-100ml) costs realistic retail EGP (often 900–6000+ EGP), NEVER 100–250 EGP decants!
 4. FULL PACK vs SINGLE UNIT: ONLY set "packagingType": "pack" if it is a bulk multi-item box/carton/bundle containing multiple retail pieces sold together as one carton (e.g. باكتة 6 علب، كرتونة مياه). Single normal consumer items packaged in a single box (toothpaste box, medicine box, perfume box, 1L bottle) are "unit".
 5. PRINTED PRICE TAG ONLY: Set "printedPriceVisible": true ONLY when an actual retail currency price (e.g. "15 ج.م", "EGP 45") or ticket fare is clearly printed in the image; NEVER treat weights, barcodes, dates, or ml volumes as printedPriceVisible.
 6. AUTHENTICITY NOTE (CONDITIONAL): ONLY for commonly counterfeited categories (designer perfumes, branded electronics/earbuds/chargers, luxury watches/shoes, luxury cosmetics), set "authenticityStatus" ("original" | "has_counterfeits" | "suspected_fake") and "authenticityNote" in ${authLangNote}. For food, snacks, drinks, medicines, groceries, tickets, ALWAYS set null.
@@ -2021,6 +2260,8 @@ Return ONLY valid JSON:
           if (!Number.isInteger(idx) || idx < 0 || idx >= normalizedItems.length) continue;
 
           const rawObs: any[] = Array.isArray(r?.observations) ? r.observations : [];
+          const targetItem = normalizedItems[idx];
+          const targetSizeNum = extractSizeNumeric(targetItem?.sizeLabel || targetItem?.name);
           const candidates: PriceConsensusCandidate[] = rawObs
             .map((o) => ({
               price: sanitizePositivePrice(o?.price),
@@ -2028,7 +2269,16 @@ Return ONLY valid JSON:
               tier: typeof o?.tier === 'string' ? o.tier : undefined,
               storeName: typeof o?.storeName === 'string' ? o.storeName : undefined,
             }))
-            .filter((c) => c.price > 0);
+            .filter(
+              (c) =>
+                c.price > 0 &&
+                !isDecantOrCloneText(
+                  `${c.storeName || ''} ${c.domain || ''}`,
+                  targetItem?.name,
+                  targetSizeNum,
+                  targetItem?.itemKind
+                )
+            );
 
           const consensus = computeRetailPriceConsensus(candidates, params.language);
           if (consensus && consensus.consensusPrice > 0) {

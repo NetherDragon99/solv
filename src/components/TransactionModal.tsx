@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { useBackInterceptor } from '../context/NavigationContext';
-import { X, ArrowDown, ArrowUp, ArrowLeftRight, Calendar, Clock, Plus, ChevronDown, ChevronUp, LayoutGrid, RefreshCw, Trash2, CheckCircle2, AlertTriangle, AlertCircle, Check, PiggyBank, ShieldAlert, Wallet, Zap, Coins, TrendingUp, Sparkles, ReceiptText, HandCoins, ArrowUpDown, UserPlus } from 'lucide-react';
-import { TransactionType, RecurringFrequency, RecurringTransaction, AdvancedScheduleConfig, Transaction, SavingsWithdrawalChoice, TaxFeeMode, TransferFeeMode, ManualFeeInputType, ExpenseBudgetPool, DebtDirection, DebtPersonEntry, DebtSettlementAllocation } from '../types';
+import { X, ArrowDown, ArrowUp, ArrowLeftRight, Calendar, Camera, Clock, Plus, ChevronDown, ChevronUp, LayoutGrid, RefreshCw, Trash2, CheckCircle2, AlertTriangle, AlertCircle, Check, PiggyBank, ShieldAlert, Wallet, Zap, Coins, TrendingUp, Sparkles, ReceiptText, HandCoins, ArrowUpDown, UserPlus } from 'lucide-react';
+import { TransactionType, RecurringFrequency, RecurringTransaction, AdvancedScheduleConfig, Transaction, SavingsWithdrawalChoice, TaxFeeMode, TransferFeeMode, ManualFeeInputType, ExpenseBudgetPool, DebtDirection, DebtPersonEntry, DebtSettlementAllocation, PendingTxPrefillDraft } from '../types';
 import { formatDateToYYYYMMDD, formatTimeToHHMM, formatCurrency, formatDisplayNumber } from '../utils/dateCycle';
 import { calculateNextDueDate, getScheduleSummaryText, migrateRecurringRule, normalizeHHMM, normalizeTimesList, getNextNOccurrences, OccurrencePreviewItem } from '../utils/recurring';
 import { evaluateSmartBudget, SmartBudgetEvaluation, parseLocalDate, normalizeExpenseBudgetPool, canSendSmartBudgetNotificationToday, markSmartBudgetNotificationSentToday } from '../utils/smartBudgetEngine';
@@ -13,6 +13,7 @@ import { AdvancedTaxFeeInput } from './AdvancedTaxFeeInput';
 import { Numpad } from './Numpad';
 import { MiniDateTimePicker } from './MiniDateTimePicker';
 import { CategoryDirectoryModal } from './CategoryDirectoryModal';
+import { CameraTransactionScannerModal } from './CameraTransactionScannerModal';
 import { getLocalizedCurrencySymbol } from '../utils/currencies';
 import { ShareFolder } from '../utils/shareFolders';
 import { persistCatalogProductDecision } from '../utils/cameraCatalog';
@@ -233,6 +234,122 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [manualFeeStr, setManualFeeStr] = useState<string>('0');
   const [transferFeeBudgetPool, setTransferFeeBudgetPool] = useState<ExpenseBudgetPool>('daily');
   const [activeKeypadTarget, setActiveKeypadTarget] = useState<'amount' | 'fee'>('amount');
+  const [isInlineCameraOpen, setIsInlineCameraOpen] = useState<boolean>(false);
+  const [inlineScanDraft, setInlineScanDraft] = useState<PendingTxPrefillDraft | null>(null);
+  const [pendingInModalScanConflict, setPendingInModalScanConflict] = useState<PendingTxPrefillDraft | null>(null);
+
+  const effectiveProductDraft = !isSharedMode ? (inlineScanDraft ?? pendingTxDraft) : null;
+
+  useBackInterceptor(
+    'tx_inline_camera',
+    effectiveIsOpen && isInlineCameraOpen,
+    () => setIsInlineCameraOpen(false)
+  );
+  useBackInterceptor(
+    'tx_cam_conflict',
+    effectiveIsOpen && Boolean(pendingInModalScanConflict),
+    () => setPendingInModalScanConflict(null)
+  );
+
+  useEffect(() => {
+    if (!effectiveIsOpen) {
+      setIsInlineCameraOpen(false);
+      setInlineScanDraft(null);
+      setPendingInModalScanConflict(null);
+    }
+  }, [effectiveIsOpen]);
+
+  const applyInlineCameraDraft = useCallback(
+    (draft: PendingTxPrefillDraft, mode: 'replace' | 'amount_only') => {
+      if (mode === 'amount_only') {
+        if (draft.amount && draft.amount > 0) {
+          setAmountStr(draft.amount.toString());
+        } else {
+          showToast(
+            isArabic
+              ? 'لم يتم العثور على سعر تلقائي — تم ربط بيانات المنتج فقط'
+              : 'No price detected — linked product details only',
+            'info'
+          );
+        }
+        setInlineScanDraft(draft);
+        return;
+      }
+
+      const nextType: TransactionType =
+        !editingRecurring && (draft.type === 'income' || draft.type === 'expense')
+          ? draft.type
+          : type;
+      if (!editingRecurring && (draft.type === 'income' || draft.type === 'expense') && draft.type !== type) {
+        setType(draft.type);
+      }
+
+      if (draft.amount && draft.amount > 0) {
+        setAmountStr(draft.amount.toString());
+      }
+      if (draft.description && draft.description.trim()) {
+        setDescription(draft.description.trim());
+      }
+
+      const targetCats = categories.filter((c) => c.type === (nextType === 'income' ? 'income' : 'expense'));
+      let matchedCat = draft.categoryId ? targetCats.find((c) => c.id === draft.categoryId) : undefined;
+      if (!matchedCat && draft.categoryHint) {
+        const hint = draft.categoryHint.toLowerCase();
+        matchedCat = targetCats.find(
+          (c) =>
+            c.name.toLowerCase().includes(hint) ||
+            hint.includes(c.name.toLowerCase()) ||
+            (hint.includes('food') && (c.name.includes('طعام') || c.name.includes('أكل') || c.name.toLowerCase().includes('food'))) ||
+            (hint.includes('transport') && (c.name.includes('مواصلات') || c.name.toLowerCase().includes('transport'))) ||
+            (hint.includes('shop') && (c.name.includes('تسوق') || c.name.toLowerCase().includes('shop'))) ||
+            (hint.includes('bill') && (c.name.includes('فواتير') || c.name.toLowerCase().includes('bill')))
+        );
+      }
+      if (matchedCat) {
+        setCategoryId(matchedCat.id);
+        if (
+          nextType === 'expense' &&
+          !userManuallyPickedPoolRef.current &&
+          matchedCat.smartBudgetLinked &&
+          matchedCat.smartBudgetPool
+        ) {
+          setBudgetPool(normalizeExpenseBudgetPool(matchedCat.smartBudgetPool, true));
+        }
+      }
+      setInlineScanDraft(draft);
+    },
+    [categories, editingRecurring, isArabic, showToast, type]
+  );
+
+  const handleInlineCameraScanResult = useCallback(
+    (draft: PendingTxPrefillDraft) => {
+      setIsInlineCameraOpen(false);
+      const currAmount = parseFloat(amountStr) || 0;
+      const hasPreExistingData = Boolean(
+        activeEditingTx ||
+        editingRecurring ||
+        currAmount > 0 ||
+        description.trim().length > 0 ||
+        inlineScanDraft ||
+        (!isSharedMode && pendingTxDraft)
+      );
+      if (!hasPreExistingData) {
+        applyInlineCameraDraft(draft, 'replace');
+        return;
+      }
+      setPendingInModalScanConflict(draft);
+    },
+    [
+      activeEditingTx,
+      amountStr,
+      applyInlineCameraDraft,
+      description,
+      editingRecurring,
+      inlineScanDraft,
+      isSharedMode,
+      pendingTxDraft,
+    ]
+  );
   const [isFreshKeypadValue, setIsFreshKeypadValue] = useState<boolean>(true);
   const [isKeypadCollapsedOnScroll, setIsKeypadCollapsedOnScroll] = useState<boolean>(false);
   const keypadCollapsedRef = useRef<boolean>(false);
@@ -1950,8 +2067,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       transferFeeBudgetPool:
         type === 'transfer' && calculatedTransferFee > 0 ? transferFeeBudgetPool : undefined,
       scannedProductCode:
-        pendingTxDraft?.productItem?.code ||
-        pendingTxDraft?.productItems?.[0]?.code ||
+        effectiveProductDraft?.productItem?.code ||
+        effectiveProductDraft?.productItems?.[0]?.code ||
         editingTx?.scannedProductCode,
       sourceSmsId: pendingTxDraft?.smsMessageId || editingTx?.sourceSmsId,
       ...builtDebtFields,
@@ -2002,6 +2119,58 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       });
       return;
     }
+
+    const persistDraftProducts = (sourceDraft: PendingTxPrefillDraft | null | undefined) => {
+      const itemsToSave =
+        !isSharedMode && sourceDraft?.productItems && sourceDraft.productItems.length > 0
+          ? sourceDraft.productItems
+          : !isSharedMode && sourceDraft?.productItem
+          ? [sourceDraft.productItem]
+          : [];
+      for (const pItem of itemsToSave) {
+        const itemPrice =
+          pItem.unitPrice !== undefined && pItem.unitPrice > 0 ? pItem.unitPrice : numericAmount;
+        if (itemPrice <= 0 && !pItem.isNewItem) continue;
+        persistCatalogProductDecision({
+          code: pItem.code,
+          isTemporaryCode: pItem.isTemporaryCode,
+          name:
+            itemsToSave.length === 1
+              ? description.trim() || pItem.name || pItem.code
+              : pItem.name || pItem.code,
+          sizeLabel: pItem.sizeLabel,
+          price: itemPrice,
+          categoryId: selectedCategory?.id,
+          categoryHint: pItem.categoryHint || sourceDraft?.categoryHint || selectedCategory?.name,
+          visualHash: pItem.visualHash,
+          thumbnailDataUrl: pItem.thumbnailDataUrl,
+          updateSavedPrice:
+            itemsToSave.length > 1 ||
+            pItem.isNewItem ||
+            !pItem.savedPrice ||
+            priceUpdateMode === 'update',
+          userConfirmed:
+            priceUpdateMode === 'update' ||
+            itemsToSave.length > 1 ||
+            pItem.isNewItem ||
+            !pItem.savedPrice,
+          aiVerifiedPrintedPrice: pItem.aiVerifiedPrintedPrice,
+          priceSource:
+            pItem.aiVerifiedPrintedPrice &&
+            pItem.aiSuggestedPrice &&
+            Math.abs(itemPrice - pItem.aiSuggestedPrice) < 0.01
+              ? 'printed_label'
+              : 'user_confirmed',
+          priceSourceLabel: pItem.priceSourceLabel,
+          priceRangeMin: pItem.priceRangeMin,
+          priceRangeMax: pItem.priceRangeMax,
+          priceSourceCount: pItem.priceSourceCount,
+          liveReferencePrice:
+            pItem.liveMarketPrice ??
+            (pItem.priceSource === 'live_search' ? pItem.aiSuggestedPrice : undefined),
+        }).catch(() => {});
+      }
+    };
 
     if (editingTx) {
       const updatedTxObj: Transaction = {
@@ -2054,59 +2223,12 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       } else {
         updateTransaction(updatedTxObj);
       }
+      if (inlineScanDraft) {
+        persistDraftProducts(inlineScanDraft);
+      }
     } else {
       const createdTxId = addTransaction(payload);
-      const itemsToSave =
-        !isSharedMode && pendingTxDraft?.productItems && pendingTxDraft.productItems.length > 0
-          ? pendingTxDraft.productItems
-          : !isSharedMode && pendingTxDraft?.productItem
-          ? [pendingTxDraft.productItem]
-          : [];
-      for (const pItem of itemsToSave) {
-        const itemPrice =
-          pItem.unitPrice !== undefined && pItem.unitPrice > 0
-            ? pItem.unitPrice
-            : numericAmount;
-        if (itemPrice <= 0 && !pItem.isNewItem) continue;
-        persistCatalogProductDecision({
-          code: pItem.code,
-          isTemporaryCode: pItem.isTemporaryCode,
-          name:
-            itemsToSave.length === 1
-              ? description.trim() || pItem.name || pItem.code
-              : pItem.name || pItem.code,
-          sizeLabel: pItem.sizeLabel,
-          price: itemPrice,
-          categoryId: selectedCategory?.id,
-          categoryHint: pItem.categoryHint || pendingTxDraft?.categoryHint || selectedCategory?.name,
-          visualHash: pItem.visualHash,
-          thumbnailDataUrl: pItem.thumbnailDataUrl,
-          updateSavedPrice:
-            itemsToSave.length > 1 ||
-            pItem.isNewItem ||
-            !pItem.savedPrice ||
-            priceUpdateMode === 'update',
-          userConfirmed:
-            priceUpdateMode === 'update' ||
-            itemsToSave.length > 1 ||
-            pItem.isNewItem ||
-            !pItem.savedPrice,
-          aiVerifiedPrintedPrice: pItem.aiVerifiedPrintedPrice,
-          priceSource:
-            pItem.aiVerifiedPrintedPrice &&
-            pItem.aiSuggestedPrice &&
-            Math.abs(itemPrice - pItem.aiSuggestedPrice) < 0.01
-              ? 'printed_label'
-              : 'user_confirmed',
-          priceSourceLabel: pItem.priceSourceLabel,
-          priceRangeMin: pItem.priceRangeMin,
-          priceRangeMax: pItem.priceRangeMax,
-          priceSourceCount: pItem.priceSourceCount,
-          liveReferencePrice:
-            pItem.liveMarketPrice ??
-            (pItem.priceSource === 'live_search' ? pItem.aiSuggestedPrice : undefined),
-        }).catch(() => {});
-      }
+      persistDraftProducts(effectiveProductDraft);
       if (!isSharedMode && pendingTxDraft?.smsMessageId) {
         markSmsMessageAccepted(pendingTxDraft.smsMessageId, createdTxId);
       }
@@ -2306,7 +2428,19 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             </button>
           </div>
 
-          <div className="w-9" /> {/* Spacer */}
+          {!isSharedMode ? (
+            <button
+              type="button"
+              onClick={() => setIsInlineCameraOpen(true)}
+              title={t('txOpenCameraBtn')}
+              aria-label={t('txOpenCameraBtn')}
+              className="min-w-[44px] min-h-[44px] -my-1.5 flex items-center justify-center rounded-full text-zinc-300 hover:text-white hover:bg-zinc-800/80 transition cursor-pointer active:scale-95"
+            >
+              <Camera className="w-5 h-5" />
+            </button>
+          ) : (
+            <div className="w-9" />
+          )}
         </div>
 
         {/* Scrollable Upper Section — Gesture-driven Keypad Collapse Across All 3 Tabs (Income, Expense & Transfer) */}
@@ -2444,24 +2578,24 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               )}
 
               {/* Scanned Product Code(s) Badge + Inline Price-Difference Prompt Directly Below Price */}
-              {!isSharedMode && pendingTxDraft?.productItems && pendingTxDraft.productItems.length > 1 ? (
+              {!isSharedMode && effectiveProductDraft?.productItems && effectiveProductDraft.productItems.length > 1 ? (
                 <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-primary)]/40 text-[11px] font-bold text-[var(--accent-primary)]">
                     <span>
                       {t('txScannedItemsBadge').replace(
                         '{count}',
-                        String(pendingTxDraft.productItems.length)
+                        String(effectiveProductDraft.productItems.length)
                       )}
                     </span>
                   </div>
-                  {pendingTxDraft.productItems.some((p) => p.packagingType === 'pack') && (
+                  {effectiveProductDraft.productItems.some((p) => p.packagingType === 'pack') && (
                     <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold text-amber-300">
                       <span>📦</span>
                       <span>
                         {t('camPackBadge').replace(
                           '{count}',
                           String(
-                            pendingTxDraft.productItems.find((p) => p.packagingType === 'pack')
+                            effectiveProductDraft.productItems.find((p) => p.packagingType === 'pack')
                               ?.packCount || 1
                           )
                         )}
@@ -2469,46 +2603,46 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     </div>
                   )}
                 </div>
-              ) : !isSharedMode && !pendingTxDraft?.productItem && editingTx?.scannedProductCode ? (
+              ) : !isSharedMode && !effectiveProductDraft?.productItem && editingTx?.scannedProductCode ? (
                 <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]">
                   <span>{t('txScannedCodeBadge')}</span>
                   <span dir="ltr" className="font-bold text-[var(--accent-primary)]">
                     {editingTx.scannedProductCode}
                   </span>
                 </div>
-              ) : !isSharedMode && pendingTxDraft?.productItem && (
+              ) : !isSharedMode && effectiveProductDraft?.productItem && (
                 <div className="mt-2 w-full max-w-md mx-auto space-y-2">
                   <div className="flex flex-wrap items-center justify-center gap-1.5">
                     <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]">
                       <span>{t('txScannedCodeBadge')}</span>
                       <span dir="ltr" className="font-bold text-[var(--accent-primary)]">
-                        {pendingTxDraft.productItem.code}
+                        {effectiveProductDraft.productItem.code}
                       </span>
                     </div>
-                    {pendingTxDraft.productItem.sizeLabel && (
+                    {effectiveProductDraft.productItem.sizeLabel && (
                       <div dir="ltr" className="inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--text-secondary)]">
-                        {pendingTxDraft.productItem.sizeLabel}
+                        {effectiveProductDraft.productItem.sizeLabel}
                       </div>
                     )}
-                    {pendingTxDraft.productItem.priceSource === 'live_search' ? (
+                    {effectiveProductDraft.productItem.priceSource === 'live_search' ? (
                       <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-bold text-emerald-300">
                         <span>🟢</span>
-                        <span>{pendingTxDraft.productItem.priceSourceLabel || t('camSourceLive')}</span>
+                        <span>{effectiveProductDraft.productItem.priceSourceLabel || t('camSourceLive')}</span>
                       </div>
-                    ) : pendingTxDraft.productItem.priceSource === 'printed_label' ? (
+                    ) : effectiveProductDraft.productItem.priceSource === 'printed_label' ? (
                       <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/15 border border-sky-500/35 text-[11px] font-bold text-sky-300">
                         <span>🏷️</span>
                         <span>{t('camSourcePrinted')}</span>
                       </div>
-                    ) : pendingTxDraft.productItem.priceSource === 'user_confirmed' ? (
+                    ) : effectiveProductDraft.productItem.priceSource === 'user_confirmed' ? (
                       <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-500/15 border border-blue-500/35 text-[11px] font-bold text-blue-300">
                         <span>🔵</span>
                         <span>{t('camSourceSaved')}</span>
                       </div>
-                    ) : pendingTxDraft.productItem.priceSource === 'server_verified' ? (
+                    ) : effectiveProductDraft.productItem.priceSource === 'server_verified' ? (
                       <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-teal-500/15 border border-teal-500/35 text-[11px] font-bold text-teal-300">
                         <span>✓</span>
-                        <span>{pendingTxDraft.productItem.priceSourceLabel || t('camSourceServer')}</span>
+                        <span>{effectiveProductDraft.productItem.priceSourceLabel || t('camSourceServer')}</span>
                       </div>
                     ) : (
                       <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-bold text-amber-300">
@@ -2516,32 +2650,32 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                         <span>{t('camSourceEstimate')}</span>
                       </div>
                     )}
-                    {pendingTxDraft.productItem.priceSourceCount &&
-                      pendingTxDraft.productItem.priceSourceCount > 0 &&
-                      pendingTxDraft.productItem.priceRangeMin &&
-                      pendingTxDraft.productItem.priceRangeMax && (
+                    {effectiveProductDraft.productItem.priceSourceCount &&
+                      effectiveProductDraft.productItem.priceSourceCount > 0 &&
+                      effectiveProductDraft.productItem.priceRangeMin &&
+                      effectiveProductDraft.productItem.priceRangeMax && (
                         <div
                           dir="auto"
                           className="inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--text-secondary)] tabular-nums"
                         >
-                          {pendingTxDraft.productItem.priceSourceCount > 1
+                          {effectiveProductDraft.productItem.priceSourceCount > 1
                             ? t('camConsensusBadge')
-                                .replace('{count}', String(pendingTxDraft.productItem.priceSourceCount))
-                                .replace('{min}', String(pendingTxDraft.productItem.priceRangeMin))
-                                .replace('{max}', String(pendingTxDraft.productItem.priceRangeMax))
+                                .replace('{count}', String(effectiveProductDraft.productItem.priceSourceCount))
+                                .replace('{min}', String(effectiveProductDraft.productItem.priceRangeMin))
+                                .replace('{max}', String(effectiveProductDraft.productItem.priceRangeMax))
                             : t('camConsensusSingleSource').replace(
                                 '{min}',
-                                String(pendingTxDraft.productItem.priceRangeMin)
+                                String(effectiveProductDraft.productItem.priceRangeMin)
                               )}
                         </div>
                       )}
-                    {pendingTxDraft.productItem.liveMarketPrice &&
-                      pendingTxDraft.productItem.liveMarketPrice > 0 &&
-                      Math.abs(pendingTxDraft.productItem.liveMarketPrice - numericAmount) >= 0.5 && (
+                    {effectiveProductDraft.productItem.liveMarketPrice &&
+                      effectiveProductDraft.productItem.liveMarketPrice > 0 &&
+                      Math.abs(effectiveProductDraft.productItem.liveMarketPrice - numericAmount) >= 0.5 && (
                         <button
                           type="button"
                           onClick={() => {
-                            setAmountStr(String(pendingTxDraft.productItem!.liveMarketPrice));
+                            setAmountStr(String(effectiveProductDraft.productItem!.liveMarketPrice));
                             setIsFreshKeypadValue(true);
                             setPriceUpdateMode('update');
                           }}
@@ -2551,7 +2685,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                             {t('camUseLivePriceBtn').replace(
                               '{price}',
                               formatCurrency(
-                                pendingTxDraft.productItem.liveMarketPrice,
+                                effectiveProductDraft.productItem.liveMarketPrice,
                                 currencySymbol,
                                 settings.language
                               )
@@ -2559,38 +2693,38 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                           </span>
                         </button>
                       )}
-                    {pendingTxDraft.productItem.packagingType === 'pack' && (
+                    {effectiveProductDraft.productItem.packagingType === 'pack' && (
                       <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-bold text-amber-300">
                         <span>📦</span>
                         <span>
                           {t('camPackBadge').replace(
                             '{count}',
-                            String(pendingTxDraft.productItem.packCount || 1)
+                            String(effectiveProductDraft.productItem.packCount || 1)
                           )}
                         </span>
                       </div>
                     )}
-                    {pendingTxDraft.productItem.authenticityNote && (
+                    {effectiveProductDraft.productItem.authenticityNote && (
                       <div
                         dir="auto"
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-semibold text-emerald-300"
                       >
                         <span>✨</span>
-                        <span>{pendingTxDraft.productItem.authenticityNote}</span>
+                        <span>{effectiveProductDraft.productItem.authenticityNote}</span>
                       </div>
                     )}
                   </div>
 
-                  {pendingTxDraft.productItem.savedPrice !== undefined &&
-                    pendingTxDraft.productItem.savedPrice > 0 &&
+                  {effectiveProductDraft.productItem.savedPrice !== undefined &&
+                    effectiveProductDraft.productItem.savedPrice > 0 &&
                     numericAmount > 0 &&
-                    Math.abs(numericAmount - pendingTxDraft.productItem.savedPrice) >= 0.01 && (
+                    Math.abs(numericAmount - effectiveProductDraft.productItem.savedPrice) >= 0.01 && (
                       <div className="p-3 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--status-warning)] text-start space-y-2 shadow-lg">
                         <div className="text-xs font-bold text-[var(--status-warning)]">
                           {t('txPriceDiffPromptTitle').replace(
                             '{oldPrice}',
                             formatCurrency(
-                              pendingTxDraft.productItem.savedPrice,
+                              effectiveProductDraft.productItem.savedPrice,
                               currencySymbol,
                               settings.language
                             )
@@ -5081,6 +5215,86 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           setShowCategoryDirectory(false);
         }}
       />
+
+      {/* In-Modal Camera Scanner Overlay */}
+      {!isSharedMode && (
+        <CameraTransactionScannerModal
+          isOpen={isInlineCameraOpen}
+          onClose={() => setIsInlineCameraOpen(false)}
+          onOpenPrefilledTransaction={() => {}}
+          onReturnScanResult={handleInlineCameraScanResult}
+        />
+      )}
+
+      {/* Existing Transaction Data Conflict Prompt after In-Modal Scan */}
+      {pendingInModalScanConflict && (
+        <div
+          className="fixed inset-0 z-[320] flex items-end sm:items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="w-full max-w-sm rounded-[22px] bg-[var(--bg-secondary)] border border-[var(--border-subtle)] shadow-2xl p-4 space-y-3 text-[var(--text-primary)]">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-primary)] flex items-center justify-center shrink-0">
+                <Camera className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h4 className="text-sm font-extrabold">
+                  {t('txCamConflictTitle')}
+                </h4>
+                <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
+                  {isArabic
+                    ? `تم التعرف على: "${pendingInModalScanConflict.description || (pendingInModalScanConflict.productItem?.name || '')}"${pendingInModalScanConflict.amount && pendingInModalScanConflict.amount > 0 ? ` — ${formatCurrency(pendingInModalScanConflict.amount, currencySymbol, settings.language)}` : ''}.`
+                    : `Scanned: "${pendingInModalScanConflict.description || (pendingInModalScanConflict.productItem?.name || '')}"${pendingInModalScanConflict.amount && pendingInModalScanConflict.amount > 0 ? ` — ${formatCurrency(pendingInModalScanConflict.amount, currencySymbol, settings.language)}` : ''}.`}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  applyInlineCameraDraft(pendingInModalScanConflict, 'replace');
+                  setPendingInModalScanConflict(null);
+                }}
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[var(--accent-primary)] text-[var(--text-on-accent)] text-xs font-extrabold text-start cursor-pointer active:scale-[0.98]"
+              >
+                <div>{t('txCamReplaceAllBtn')}</div>
+                <div className="text-[10px] font-medium opacity-85 mt-0.5">
+                  {isArabic
+                    ? 'تحديث السعر واسم المنتج والفئة بالبيانات الجديدة'
+                    : 'Replace amount, product name, and matched category'}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  applyInlineCameraDraft(pendingInModalScanConflict, 'amount_only');
+                  setPendingInModalScanConflict(null);
+                }}
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-extrabold text-start cursor-pointer active:scale-[0.98]"
+              >
+                <div>{t('txCamAmountOnlyBtn')}</div>
+                <div className="text-[10px] text-[var(--text-secondary)] font-medium mt-0.5">
+                  {isArabic
+                    ? 'تحديث المبلغ فقط مع الإبقاء على الوصف والفئة والحساب الحالي'
+                    : 'Update amount only while keeping current description, category, and accounts'}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPendingInModalScanConflict(null)}
+                className="w-full min-h-[44px] rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] cursor-pointer"
+              >
+                {t('cancel')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

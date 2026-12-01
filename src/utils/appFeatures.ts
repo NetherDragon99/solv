@@ -19,6 +19,27 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.7',
+    isBeta: true,
+    releaseDate: 'December 1, 2026',
+    title: {
+      en: 'Beta v2.3.7: Consistent Perfume & Barcode Pricing + Camera in Transactions + Convert Scans to Bills',
+      ar: 'بيتا v2.3.7: توحيد أسعار الكاميرا والباركود + كاميرا جوا صفحة المعاملات + تحويل المسح لفاتورة',
+    },
+    highlights: {
+      en: [
+        'Accurate Barcode & Perfume Pricing: Scanning a product photo or barcode now identifies the exact full-size original product first and compares real Egyptian store listings while excluding tiny decants, samples, and cheap clones.',
+        'Camera Shortcut Inside Transactions: A new Camera icon inside the Add/Edit Transaction window lets you snap a product anytime—if fields already have data, it asks whether to replace the details or update just the amount.',
+        'Regular Transaction or Split Bill: When scanning multiple products with the camera, you can now choose directly between saving a Regular Transaction or converting the items into a Split Bill (starting a new bill or adding to an open bill).',
+      ],
+      ar: [
+        'تطابق ودقة أسعار التصوير والباركود (خصوصاً البرفانات والمنتجات الأصلية): عند تصوير المنتج أو مسح الباركود، التطبيق بيتعرف على المنتج الأصلي وحجمه الحقيقي الأول وبيقارن الأسعار الحقيقية في المتاجر المصرية مع استبعاد عينات التقسيم والتستر والكوبي.',
+        'أيقونة الكاميرا جوا صفحة المعاملة: تقدر دلوقتي تفتح الكاميرا من داخل شاشة إضافة أو تعديل المعاملة مباشرة، ولو الشاشة فيها بيانات مكتوبة التطبيق هيسألك لو حابب تستبدل كل البيانات ولا تحدث المبلغ فقط.',
+        'تحويل المسح لفاتورة أو معاملة عادية: لما تصور أكتر من منتج بالكاميرا، هتلاقي اختيار واضح بين حفظها كـ (معاملة عادية) أو (تحويل لفاتورة) مع إمكانية فتح فاتورة جديدة أو إضافتها لفاتورة مفتوحة.',
+      ],
+    },
+  },
+  {
     version: '2.3.6',
     isBeta: true,
     releaseDate: 'December 1, 2026',

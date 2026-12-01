@@ -39,14 +39,22 @@ import {
   computeRetailPriceConsensus,
   computeVisualHashDistance,
   evaluateServerPricePromotion,
+  filterValidPriceSnippets,
   findLocalProductByCode,
   formatMultiItemsDescription,
+  isDecantOrCloneText,
   loadProductCatalogSync,
   resolvePromptCurrencyLabel,
   saveProductCatalog,
   sumRecognizedItems,
 } from '../src/utils/cameraCatalog';
-import { normalizeBillSession } from '../src/utils/billSplitStore';
+import {
+  BILL_SPLIT_STORAGE_KEY,
+  createOrAppendBillFromScannedItems,
+  getActiveBillDraft,
+  loadBillSplitBundle,
+  normalizeBillSession,
+} from '../src/utils/billSplitStore';
 import {
   isMessageMatchingWatchedRules,
   parseImportedSmsContent,
@@ -1131,6 +1139,113 @@ test('25. Transfer settlement deducts principal only (excluding fee) & recalcula
   const revertedDebt = revertedRes.transactions.find((t) => t.id === 'tx_debt_no_arr')!;
   assert.equal(revertedDebt.debtEntries![0].remainingAmount, 500);
   assert.equal('settledAt' in revertedDebt.debtEntries![0], false);
+});
+
+// 26. Perfume Decant/Clone Rejection & Multi-Item Camera Scan to Bill Conversion
+test('26. Perfume decant/clone snippets rejected and scanned items convert cleanly to new or appended bills', () => {
+  // Decants / clones must be rejected for full-size 100ml perfume while authentic full bottle passes
+  assert.equal(
+    isDecantOrCloneText('تقسيم عطر ديور سوفاج 10 مل - 130 جنيه', 'Dior Sauvage 100ml', 100, 'product'),
+    true
+  );
+  assert.equal(
+    isDecantOrCloneText('برفان محاكاة هاي كوبي مستوحى من', 'Dior Sauvage 100ml', 100, 'product'),
+    true
+  );
+  assert.equal(
+    isDecantOrCloneText('عطر أصلي Dior Sauvage EDP 100ml - سعر 2250 جنيه', 'Dior Sauvage 100ml', 100, 'product'),
+    false
+  );
+
+  const filteredSnippets = filterValidPriceSnippets(
+    [
+      {
+        domain: 'shop1.eg',
+        tier: 'marketplace',
+        title: 'تقسيم عطر 5ml decant',
+        snippet: '130 EGP',
+        prices: [130],
+      },
+      {
+        domain: 'mazaya.com.eg',
+        tier: 'authorized_retail',
+        title: 'Lattafa Khamrah EDP 100ml Original',
+        snippet: '1400 EGP',
+        prices: [1400],
+      },
+    ],
+    'Lattafa Khamrah 100ml',
+    100,
+    'product'
+  );
+  assert.equal(filteredSnippets.length, 1);
+  assert.equal(filteredSnippets[0].domain, 'mazaya.com.eg');
+
+  // Polyfill localStorage if running under pure Node
+  const memStore = new Map<string, string>();
+  const hadStorage = typeof (globalThis as any).localStorage !== 'undefined';
+  const prevStorage = (globalThis as any).localStorage;
+  if (!hadStorage) {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => memStore.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        memStore.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        memStore.delete(k);
+      },
+      clear: () => memStore.clear(),
+    };
+  }
+  try {
+    (globalThis as any).localStorage.removeItem(BILL_SPLIT_STORAGE_KEY);
+    const firstBill = createOrAppendBillFromScannedItems({
+      items: [
+        { name: 'بيبسي كانز', sizeLabel: '330ml', unitPrice: 15, quantity: 2, code: '62210001' },
+        { name: 'شيبسي طماطم', unitPrice: 10.5, quantity: 1 },
+      ],
+      mode: 'new',
+      ownerName: 'Omar',
+      currency: 'EGP',
+      title: 'Supermarket Run',
+    });
+    assert.equal(firstBill.items.length, 2);
+    assert.equal(firstBill.items[0].unitPriceMinor, 1500);
+    assert.equal(firstBill.items[0].qty, 2);
+    assert.equal(firstBill.items[0].note, '62210001');
+    assert.equal(firstBill.items[1].unitPriceMinor, 1050);
+    assert.equal(getActiveBillDraft()?.id, firstBill.id);
+
+    // Append mode must add items to active draft
+    const appendedBill = createOrAppendBillFromScannedItems({
+      items: [{ name: 'لبن 1 لتر', unitPrice: 48, quantity: 1 }],
+      mode: 'append',
+      ownerName: 'Omar',
+      currency: 'EGP',
+    });
+    assert.equal(appendedBill.id, firstBill.id);
+    assert.equal(appendedBill.items.length, 3);
+    assert.equal(appendedBill.items[2].unitPriceMinor, 4800);
+
+    // New mode must preserve firstBill in bundle.sessions while switching activeDraftId to secondBill
+    const secondBill = createOrAppendBillFromScannedItems({
+      items: [{ name: 'قهوة', unitPrice: 65, quantity: 1 }],
+      mode: 'new',
+      ownerName: 'Omar',
+      currency: 'EGP',
+    });
+    assert.notEqual(secondBill.id, firstBill.id);
+    assert.equal(getActiveBillDraft()?.id, secondBill.id);
+    const bundle = loadBillSplitBundle();
+    assert.ok(bundle.sessions.some((s) => s.id === firstBill.id && s.items.length === 3));
+    assert.ok(bundle.sessions.some((s) => s.id === secondBill.id && s.items.length === 1));
+  } finally {
+    if (!hadStorage) {
+      delete (globalThis as any).localStorage;
+    } else {
+      (globalThis as any).localStorage = prevStorage;
+    }
+  }
 });
 
 console.log(`\n[solv] ALL ${passed} BILL SPLIT VERIFICATION SUITES PASSED ✓\n`);

@@ -9,6 +9,7 @@ import {
   Minus,
   Plus,
   QrCode,
+  Receipt,
   RefreshCw,
   ScanLine,
   Sparkles,
@@ -24,6 +25,8 @@ import { CatalogPriceSource, PendingTxPrefillDraft, PendingTxProductMeta } from 
 import { formatCurrency } from '../utils/dateCycle';
 import { getLocalizedCurrencySymbol } from '../utils/currencies';
 import { selectNumericInputOnFocus } from '../utils/formatters';
+import { createOrAppendBillFromScannedItems, getActiveBillDraft } from '../utils/billSplitStore';
+import { getRealCurrentUser } from '../utils/firebase';
 import {
   allocateNextTemporaryCode,
   analyzeItemPhotoWithAi,
@@ -52,6 +55,8 @@ interface CameraTransactionScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenPrefilledTransaction: (draft: PendingTxPrefillDraft) => void;
+  /** When launched from inside TransactionModal, delivers scanned draft inline instead of opening a new modal. */
+  onReturnScanResult?: (draft: PendingTxPrefillDraft) => void;
 }
 
 interface CameraBasketItem {
@@ -106,8 +111,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
   isOpen,
   onClose,
   onOpenPrefilledTransaction,
+  onReturnScanResult,
 }) => {
-  const { settings, categories, showToast, t } = useApp();
+  const { settings, categories, openBillSplit, showToast, t } = useApp();
   const isArabic = settings.language === 'ar';
   const currencySymbol = getLocalizedCurrencySymbol(settings.currencySymbol || '£', settings.language);
 
@@ -145,6 +151,31 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
   const [basketItems, setBasketItems] = useState<CameraBasketItem[]>([]);
   const [showBasketReview, setShowBasketReview] = useState<boolean>(false);
   const [basketTxType, setBasketTxType] = useState<'expense' | 'income'>('expense');
+  const [pendingBillModeChoice, setPendingBillModeChoice] = useState<{
+    draftTitle: string;
+    itemsCount: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) setPendingBillModeChoice(null);
+  }, [isOpen]);
+
+  const dispatchCameraResult = useCallback(
+    (draft: PendingTxPrefillDraft) => {
+      if (onReturnScanResult) {
+        onReturnScanResult(draft);
+        return;
+      }
+      onOpenPrefilledTransaction(draft);
+    },
+    [onOpenPrefilledTransaction, onReturnScanResult]
+  );
+
+  useBackInterceptor(
+    'cam_bill_mode_choice',
+    isOpen && Boolean(pendingBillModeChoice),
+    () => setPendingBillModeChoice(null)
+  );
 
   useBackInterceptor('cam_guide', isOpen && showGuide, () => setShowGuide(false));
   useBackInterceptor(
@@ -521,7 +552,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     setShowBasketReview(false);
     stopCamera();
     onClose();
-    onOpenPrefilledTransaction({
+    dispatchCameraResult({
       source: 'camera',
       type: basketTxType,
       amount: totalAmount > 0 ? totalAmount : undefined,
@@ -535,11 +566,65 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     basketItems,
     basketTxType,
     currencySymbol,
+    dispatchCameraResult,
     matchCategoryId,
     onClose,
-    onOpenPrefilledTransaction,
     stopCamera,
   ]);
+
+  const finalizeBillConversion = useCallback(
+    (mode: 'new' | 'append') => {
+      if (basketItems.length === 0) return;
+      const realFb = getRealCurrentUser();
+      const savedSession = createOrAppendBillFromScannedItems({
+        items: basketItems.map((it) => ({
+          name: it.name.trim() || it.code,
+          unitPrice: it.unitPrice,
+          quantity: it.quantity,
+          code: it.code,
+          sizeLabel: it.sizeLabel,
+        })),
+        mode,
+        ownerName: settings.userProfile?.name || (isArabic ? 'أنا' : 'Me'),
+        ownerAvatar: settings.userProfile?.avatarEmoji || '👤',
+        ownerPhotoURL: settings.userProfile?.customAvatarUrl || realFb?.photoURL || undefined,
+        ownerUid: realFb?.uid || settings.userProfile?.uid,
+        ownerNumericId: settings.userProfile?.numericId,
+        currency: settings.currencySymbol || '£',
+      });
+      setPendingBillModeChoice(null);
+      setShowBasketReview(false);
+      stopCamera();
+      onClose();
+      openBillSplit(savedSession.id);
+    },
+    [
+      basketItems,
+      isArabic,
+      onClose,
+      openBillSplit,
+      settings.currencySymbol,
+      settings.userProfile?.avatarEmoji,
+      settings.userProfile?.customAvatarUrl,
+      settings.userProfile?.name,
+      settings.userProfile?.numericId,
+      settings.userProfile?.uid,
+      stopCamera,
+    ]
+  );
+
+  const handleConvertBasketToBillClick = useCallback(() => {
+    if (basketItems.length === 0) return;
+    const existingDraft = getActiveBillDraft();
+    if (existingDraft && existingDraft.items.length > 0) {
+      setPendingBillModeChoice({
+        draftTitle: existingDraft.title?.trim() || (isArabic ? 'فاتورة مفتوحة' : 'Open Bill Draft'),
+        itemsCount: existingDraft.items.length,
+      });
+      return;
+    }
+    finalizeBillConversion('new');
+  }, [basketItems.length, finalizeBillConversion, isArabic]);
 
   // Handler 1: User taps "Use Code" for a detected Barcode / QR (or manual code)
   const handleUseDetectedCode = async (rawCodeToUse: string) => {
@@ -691,7 +776,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         }
 
         onClose();
-        onOpenPrefilledTransaction({
+        dispatchCameraResult({
           source: 'camera',
           type: 'expense',
           amount: effectiveSavedPrice > 0 ? effectiveSavedPrice : undefined,
@@ -753,7 +838,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         }
         // Offline without video frame: open TransactionModal directly with code attached
         onClose();
-        onOpenPrefilledTransaction({
+        dispatchCameraResult({
           source: 'camera',
           type: 'expense',
           description: '',
@@ -846,7 +931,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         }
 
         onClose();
-        onOpenPrefilledTransaction({
+        dispatchCameraResult({
           source: 'camera',
           type: aiRes.transactionType,
           amount:
@@ -897,7 +982,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         return;
       }
       onClose();
-      onOpenPrefilledTransaction({
+      dispatchCameraResult({
         source: 'camera',
         type: 'expense',
         description: cleanCode,
@@ -986,7 +1071,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             return;
           }
           onClose();
-          onOpenPrefilledTransaction({
+          dispatchCameraResult({
             source: 'camera',
             type: 'expense',
             amount: visualHit.localPrice > 0 ? visualHit.localPrice : undefined,
@@ -1111,7 +1196,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         });
 
         onClose();
-        onOpenPrefilledTransaction({
+        dispatchCameraResult({
           source: 'camera',
           type: aiMulti.transactionType,
           amount: resolvedUnitPrice > 0 ? resolvedUnitPrice : undefined,
@@ -1711,7 +1796,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
                   setOfflineCapturePendingChoice(null);
                   stopCamera();
                   onClose();
-                  onOpenPrefilledTransaction({
+                  dispatchCameraResult({
                     source: 'camera',
                     type: 'expense',
                     description: '',
@@ -2026,30 +2111,130 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
                 </p>
               )}
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsMultiBasketMode(true);
-                    setShowBasketReview(false);
-                    setFrozenFrameUrl(null);
-                    setCameraRestartTick((k) => k + 1);
-                  }}
-                  className="min-h-[46px] px-3 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.97]"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>{t('camBasketAddMoreBtn')}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={basketItems.length === 0}
-                  onClick={handleConfirmBasketToTransaction}
-                  className="min-h-[46px] px-3 rounded-xl bg-[var(--accent-primary)] text-[var(--text-on-accent)] text-xs font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer active:scale-[0.97]"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>{t('camBasketConfirmBtn')}</span>
-                </button>
+              {onReturnScanResult ? (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMultiBasketMode(true);
+                      setShowBasketReview(false);
+                      setFrozenFrameUrl(null);
+                      setCameraRestartTick((k) => k + 1);
+                    }}
+                    className="min-h-[46px] px-3 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.97]"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{t('camBasketAddMoreBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={basketItems.length === 0}
+                    onClick={handleConfirmBasketToTransaction}
+                    className="min-h-[46px] px-3 rounded-xl bg-[var(--accent-primary)] text-[var(--text-on-accent)] text-xs font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer active:scale-[0.97]"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{t('camBasketConfirmBtn')}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMultiBasketMode(true);
+                      setShowBasketReview(false);
+                      setFrozenFrameUrl(null);
+                      setCameraRestartTick((k) => k + 1);
+                    }}
+                    className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.97]"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{t('camBasketAddMoreBtn')}</span>
+                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={basketItems.length === 0}
+                      onClick={handleConfirmBasketToTransaction}
+                      className="min-h-[46px] px-2.5 rounded-xl bg-[var(--accent-primary)] text-[var(--text-on-accent)] text-xs font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer active:scale-[0.97]"
+                    >
+                      <Check className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{t('camToTxBtn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={basketItems.length === 0}
+                      onClick={handleConvertBasketToBillClick}
+                      className="min-h-[46px] px-2.5 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-primary)]/40 text-[var(--accent-primary)] text-xs font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer active:scale-[0.97]"
+                    >
+                      <Receipt className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{t('camToBillBtn')}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingBillModeChoice && (
+        <div
+          className="fixed inset-0 z-[320] flex items-end sm:items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm rounded-[22px] bg-[var(--bg-secondary)] border border-[var(--border-subtle)] shadow-2xl p-4 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-primary)] flex items-center justify-center shrink-0">
+                <Receipt className="w-5 h-5" />
               </div>
+              <div className="min-w-0 flex-1">
+                <h4 className="text-sm font-extrabold text-[var(--text-primary)]">
+                  {t('camBillChoiceTitle')}
+                </h4>
+                <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
+                  {isArabic
+                    ? `يوجد فاتورة مفتوحة حالياً (${pendingBillModeChoice.draftTitle} — ${pendingBillModeChoice.itemsCount} عناصر).`
+                    : `An unsettled bill draft is open (${pendingBillModeChoice.draftTitle} — ${pendingBillModeChoice.itemsCount} items).`}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={() => finalizeBillConversion('new')}
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[var(--accent-primary)] text-[var(--text-on-accent)] text-xs font-extrabold text-start cursor-pointer active:scale-[0.98]"
+              >
+                <div>{t('camBillNewOption')}</div>
+                <div className="text-[10px] font-medium opacity-85 mt-0.5">
+                  {isArabic
+                    ? 'يفتح فاتورة جديدة مع حفظ الفاتورة السابقة في السجل'
+                    : 'Starts a new bill and keeps your previous draft in Bill History'}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => finalizeBillConversion('append')}
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-extrabold text-start cursor-pointer active:scale-[0.98]"
+              >
+                <div>{t('camBillAppendOption')}</div>
+                <div className="text-[10px] text-[var(--text-secondary)] font-medium mt-0.5">
+                  {isArabic
+                    ? `إضافة العناصر الممسوحة إلى (${pendingBillModeChoice.draftTitle})`
+                    : `Append scanned items into (${pendingBillModeChoice.draftTitle})`}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPendingBillModeChoice(null)}
+                className="w-full min-h-[44px] rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] cursor-pointer"
+              >
+                {t('cancel')}
+              </button>
             </div>
           </div>
         </div>
