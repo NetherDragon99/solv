@@ -1336,6 +1336,8 @@ test('28. Single-unit vs multipack/offer & counterfeit perfume price filtering',
   // Single biscuit cup (40 EGP) must reject carton/pack-of-10 (400 EGP) & promo bundles when scanning unit
   assert.equal(isMultipackOrOfferText('Biscuit Cup Chocolate Box of 10 - 400 EGP', 'Biscuit Cup', 'unit'), true);
   assert.equal(isMultipackOrOfferText('كوباية بسكوت بالشكولاتة كرتونة 12 قطعة - 400 جنيه', 'كوباية بسكوت', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('حليب كرتون كامل الدسم من جهينة عبوة متعددة 1 لتر - 295.95 جنيه', 'لبن جهينة كامل الدسم 1 لتر', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('حليب جهينة كامل الدسم، 1 لتر - 53.5 جنيه', 'لبن جهينة كامل الدسم 1 لتر', 'unit'), false);
   assert.equal(isMultipackOrOfferText('عرض خاص اشتري 2 بسعر 75 جنيه', 'كوباية بسكوت', 'unit'), true);
   assert.equal(isMultipackOrOfferText('كوباية بسكوت بالشكولاتة 70 جم - كارفور مصر', 'كوباية بسكوت', 'unit'), false);
 

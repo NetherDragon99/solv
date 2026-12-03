@@ -13,7 +13,7 @@
  *   GET  /prices      -> Query single item via ?q=...&barcode=...
  */
 
-const WORKER_VERSION = '1.0.0';
+const WORKER_VERSION = '1.1.0';
 const CACHE_TTL_SECONDS = 3600;
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -32,13 +32,16 @@ const DEFAULT_GEMINI_MODELS = [
 ];
 const DEFAULT_GROQ_MODELS = [
   'meta-llama/llama-4-scout-17b-16e-instruct',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
   'llama-3.2-90b-vision-preview',
   'llama-3.2-11b-vision-preview',
 ];
 const DEFAULT_OPENROUTER_MODELS = [
-  'google/gemini-2.0-flash-exp:free',
-  'qwen/qwen2.5-vl-72b-instruct:free',
-  'meta-llama/llama-3.2-11b-vision-instruct:free',
+  'google/gemma-4-31b-it:free',
+  'google/gemma-4-26b-a4b-it:free',
+  'nvidia/nemotron-3.5-super-vl:free',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+  'openrouter/free',
 ];
 
 function collectKeys(...sources) {
@@ -144,11 +147,12 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
 // Vision AI Cascade (/vision)
 // ============================================================================
 
-async function tryGeminiCascade(keys, { prompt, imageBase64, mimeType, responseSchema, useGrounding }) {
+async function tryGeminiCascade(keys, { prompt, imageBase64, mimeType, responseSchema, useGrounding, modelOverride }) {
+  const modelList = modelOverride ? [modelOverride] : DEFAULT_GEMINI_MODELS;
   let lastErr = null;
   for (const apiKey of keys) {
     let groundingRejected = false;
-    for (const modelName of DEFAULT_GEMINI_MODELS) {
+    for (const modelName of modelList) {
       const attemptModes = useGrounding && !groundingRejected ? [true, false] : [false];
       let moveToNextKey = false;
 
@@ -208,7 +212,7 @@ async function tryGeminiCascade(keys, { prompt, imageBase64, mimeType, responseS
                 .slice(0, 6);
             }
           }
-          return { data: parsedData, engineUsed: 'gemini_api' };
+          return { data: parsedData, engineUsed: 'gemini_api', modelUsed: modelName };
         } catch (err) {
           lastErr = err;
           const st = err?.status;
@@ -227,6 +231,44 @@ async function tryGeminiCascade(keys, { prompt, imageBase64, mimeType, responseS
   }
   if (lastErr) throw lastErr;
   return null;
+}
+
+async function discoverOpenRouterFreeVisionModels() {
+  const cacheReq = new Request('https://solv-cache.internal/openrouter-free-vision-v1');
+  try {
+    const cached = await caches.default.match(cacheReq);
+    if (cached) {
+      const parsed = await cached.json();
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {}
+  try {
+    const res = await fetchWithTimeout('https://openrouter.ai/api/v1/models', {}, 8000);
+    if (!res.ok) return [];
+    const json = await res.json();
+    const list = (json?.data || [])
+      .filter(
+        (m) =>
+          String(m?.id || '').endsWith(':free') &&
+          Array.isArray(m?.architecture?.input_modalities) &&
+          m.architecture.input_modalities.includes('image')
+      )
+      .map((m) => String(m.id))
+      .slice(0, 6);
+    if (list.length > 0) {
+      try {
+        await caches.default.put(
+          cacheReq,
+          new Response(JSON.stringify(list), {
+            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=21600' },
+          })
+        );
+      } catch {}
+    }
+    return list;
+  } catch {
+    return [];
+  }
 }
 
 async function tryOpenAiCompatibleVision({ endpoint, apiKey, models, prompt, imageBase64, mimeType, extraHeaders }) {
@@ -259,7 +301,12 @@ async function tryOpenAiCompatibleVision({ endpoint, apiKey, models, prompt, ima
       );
 
       if (!res.ok) {
-        lastErr = new Error(`Provider HTTP ${res.status}`);
+        let errDetail = '';
+        try {
+          const errTxt = await res.text();
+          errDetail = errTxt.slice(0, 140);
+        } catch {}
+        lastErr = new Error(`Provider HTTP ${res.status} (${model})${errDetail ? ': ' + errDetail : ''}`);
         if (res.status === 401 || res.status === 403) break;
         continue;
       }
@@ -267,7 +314,7 @@ async function tryOpenAiCompatibleVision({ endpoint, apiKey, models, prompt, ima
       const data = await res.json();
       const text = String(data?.choices?.[0]?.message?.content || '').trim();
       if (!text) continue;
-      return parseJsonFromAiText(text);
+      return { data: parseJsonFromAiText(text), modelUsed: model };
     } catch (err) {
       lastErr = err;
     }
@@ -285,7 +332,7 @@ function extractWorkersAiText(res) {
   return '';
 }
 
-async function tryWorkersAiCascade(env, { prompt, imageBase64, mimeType }) {
+async function tryWorkersAiCascade(env, { prompt, imageBase64, mimeType, modelOverride }) {
   if (!env || !env.AI || typeof env.AI.run !== 'function') {
     throw new Error('Workers AI binding (AI) is not configured');
   }
@@ -304,17 +351,23 @@ async function tryWorkersAiCascade(env, { prompt, imageBase64, mimeType }) {
       },
     ];
 
-    // 1. Primary built-in Vision model: Llama 4 Scout
-    try {
-      const res = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
-        messages: messagesPayload,
-        temperature: 0,
-        max_tokens: 1400,
-      });
-      const text = extractWorkersAiText(res);
-      if (text) return { data: parseJsonFromAiText(text), engineUsed: 'cloudflare_ai' };
-    } catch (err) {
-      lastErr = err;
+    const primaryVisionModel = modelOverride || '@cf/meta/llama-4-scout-17b-16e-instruct';
+    // 1. Primary built-in Vision model: Llama 4 Scout (or requested modelOverride)
+    if (!modelOverride || modelOverride !== '@cf/meta/llama-3.2-11b-vision-instruct') {
+      try {
+        const res = await env.AI.run(primaryVisionModel, {
+          messages: messagesPayload,
+          temperature: 0,
+          max_tokens: 1400,
+        });
+        const text = extractWorkersAiText(res);
+        if (text) {
+          return { data: parseJsonFromAiText(text), engineUsed: 'cloudflare_ai', modelUsed: primaryVisionModel };
+        }
+      } catch (err) {
+        lastErr = err;
+        if (modelOverride) throw lastErr;
+      }
     }
 
     // 2. Fallback built-in Vision model: Llama 3.2 11B Vision Instruct (handles license agree or array image format)
@@ -326,7 +379,7 @@ async function tryWorkersAiCascade(env, { prompt, imageBase64, mimeType }) {
         max_tokens: 1400,
       });
       const text = extractWorkersAiText(res);
-      if (text) return { data: parseJsonFromAiText(text), engineUsed: 'cloudflare_ai' };
+      if (text) return { data: parseJsonFromAiText(text), engineUsed: 'cloudflare_ai', modelUsed: fallbackModel };
     } catch (err) {
       lastErr = err;
       const errMsg = String(err?.message || err || '').toLowerCase();
@@ -339,7 +392,9 @@ async function tryWorkersAiCascade(env, { prompt, imageBase64, mimeType }) {
             max_tokens: 1400,
           });
           const retryText = extractWorkersAiText(retryRes);
-          if (retryText) return { data: parseJsonFromAiText(retryText), engineUsed: 'cloudflare_ai' };
+          if (retryText) {
+            return { data: parseJsonFromAiText(retryText), engineUsed: 'cloudflare_ai', modelUsed: fallbackModel };
+          }
         } catch (retryErr) {
           lastErr = retryErr;
         }
@@ -352,16 +407,17 @@ async function tryWorkersAiCascade(env, { prompt, imageBase64, mimeType }) {
           max_tokens: 1400,
         });
         const textBytes = extractWorkersAiText(resBytes);
-        if (textBytes) return { data: parseJsonFromAiText(textBytes), engineUsed: 'cloudflare_ai' };
+        if (textBytes) {
+          return { data: parseJsonFromAiText(textBytes), engineUsed: 'cloudflare_ai', modelUsed: fallbackModel };
+        }
       } catch (bytesErr) {
         lastErr = bytesErr;
       }
     }
   } else {
-    const textModels = [
-      '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-      '@cf/meta/llama-3.1-8b-instruct-fast',
-    ];
+    const textModels = modelOverride
+      ? [modelOverride]
+      : ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fast'];
     for (const modelName of textModels) {
       try {
         const res = await env.AI.run(modelName, {
@@ -370,7 +426,7 @@ async function tryWorkersAiCascade(env, { prompt, imageBase64, mimeType }) {
           max_tokens: 1400,
         });
         const text = extractWorkersAiText(res);
-        if (text) return { data: parseJsonFromAiText(text), engineUsed: 'cloudflare_ai' };
+        if (text) return { data: parseJsonFromAiText(text), engineUsed: 'cloudflare_ai', modelUsed: modelName };
       } catch (err) {
         lastErr = err;
       }
@@ -389,12 +445,15 @@ async function handleVisionRoute(request, env, corsHeaders) {
   }
 
   const prompt = String(body?.prompt || '').trim();
-  const imageBase64 = typeof body?.imageBase64 === 'string' && body.imageBase64.trim()
-    ? body.imageBase64.trim()
-    : undefined;
+  const imageBase64 =
+    typeof body?.imageBase64 === 'string' && body.imageBase64.trim()
+      ? body.imageBase64.trim()
+      : undefined;
   const mimeType = String(body?.mimeType || 'image/jpeg').trim();
   const responseSchema = body?.responseSchema;
   const useGrounding = Boolean(body?.useGrounding);
+  const requestedProvider = String(body?.provider || '').trim().toLowerCase();
+  const requestedModel = typeof body?.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
 
   if (!prompt) {
     return jsonResponse({ ok: false, error: 'Missing prompt' }, 400, corsHeaders);
@@ -404,10 +463,11 @@ async function handleVisionRoute(request, env, corsHeaders) {
   const groqKeys = collectKeys(env.GROQ_API_KEYS, env.GROQ_API_KEY);
   const openrouterKeys = collectKeys(env.OPENROUTER_API_KEYS, env.OPENROUTER_API_KEY);
 
+  const allowProvider = (name) => !requestedProvider || requestedProvider === name;
   let lastErrorMsg = 'No AI vision providers succeeded';
 
   // Priority 1: Gemini Secrets
-  if (geminiKeys.length > 0) {
+  if (allowProvider('gemini') && geminiKeys.length > 0) {
     try {
       const hit = await tryGeminiCascade(geminiKeys, {
         prompt,
@@ -415,6 +475,7 @@ async function handleVisionRoute(request, env, corsHeaders) {
         mimeType,
         responseSchema,
         useGrounding,
+        modelOverride: requestedModel,
       });
       if (hit) return jsonResponse({ ok: true, ...hit }, 200, corsHeaders);
     } catch (err) {
@@ -423,49 +484,86 @@ async function handleVisionRoute(request, env, corsHeaders) {
   }
 
   // Priority 2: Groq Secrets
-  for (const groqKey of groqKeys) {
-    try {
-      const data = await tryOpenAiCompatibleVision({
-        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-        apiKey: groqKey,
-        models: DEFAULT_GROQ_MODELS,
-        prompt,
-        imageBase64,
-        mimeType,
-      });
-      if (data) return jsonResponse({ ok: true, engineUsed: 'groq_vision', data }, 200, corsHeaders);
-    } catch (err) {
-      lastErrorMsg = String(err?.message || err);
+  if (allowProvider('groq')) {
+    const groqModels = requestedModel ? [requestedModel] : DEFAULT_GROQ_MODELS;
+    for (const groqKey of groqKeys) {
+      try {
+        const hit = await tryOpenAiCompatibleVision({
+          endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+          apiKey: groqKey,
+          models: groqModels,
+          prompt,
+          imageBase64,
+          mimeType,
+        });
+        if (hit) {
+          return jsonResponse({ ok: true, engineUsed: 'groq_vision', ...hit }, 200, corsHeaders);
+        }
+      } catch (err) {
+        lastErrorMsg = String(err?.message || err);
+      }
     }
   }
 
-  // Priority 3: OpenRouter Secrets
-  for (const orKey of openrouterKeys) {
-    try {
-      const data = await tryOpenAiCompatibleVision({
-        endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-        apiKey: orKey,
-        models: DEFAULT_OPENROUTER_MODELS,
-        prompt,
-        imageBase64,
-        mimeType,
-        extraHeaders: {
-          'HTTP-Referer': request.headers.get('Origin') || 'https://netherdragon99.github.io',
-          'X-Title': 'solv',
-        },
-      });
-      if (data) {
-        return jsonResponse({ ok: true, engineUsed: 'openrouter_vision', data }, 200, corsHeaders);
+  // Priority 3: OpenRouter Secrets (with automatic live :free vision model discovery fallback)
+  if (allowProvider('openrouter') && openrouterKeys.length > 0) {
+    const baseOrModels = requestedModel ? [requestedModel] : DEFAULT_OPENROUTER_MODELS;
+    const orExtraHeaders = {
+      'HTTP-Referer': request.headers.get('Origin') || 'https://netherdragon99.github.io',
+      'X-Title': 'solv',
+    };
+    for (const orKey of openrouterKeys) {
+      try {
+        const hit = await tryOpenAiCompatibleVision({
+          endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+          apiKey: orKey,
+          models: baseOrModels,
+          prompt,
+          imageBase64,
+          mimeType,
+          extraHeaders: orExtraHeaders,
+        });
+        if (hit) {
+          return jsonResponse({ ok: true, engineUsed: 'openrouter_vision', ...hit }, 200, corsHeaders);
+        }
+      } catch (err) {
+        lastErrorMsg = String(err?.message || err);
+        if (!requestedModel && !String(lastErrorMsg).includes('HTTP 401')) {
+          const discovered = (await discoverOpenRouterFreeVisionModels()).filter(
+            (m) => !baseOrModels.includes(m)
+          );
+          if (discovered.length > 0) {
+            try {
+              const hit2 = await tryOpenAiCompatibleVision({
+                endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+                apiKey: orKey,
+                models: discovered,
+                prompt,
+                imageBase64,
+                mimeType,
+                extraHeaders: orExtraHeaders,
+              });
+              if (hit2) {
+                return jsonResponse({ ok: true, engineUsed: 'openrouter_vision', ...hit2 }, 200, corsHeaders);
+              }
+            } catch (err2) {
+              lastErrorMsg = String(err2?.message || err2);
+            }
+          }
+        }
       }
-    } catch (err) {
-      lastErrorMsg = String(err?.message || err);
     }
   }
 
   // Priority 4: Built-in Cloudflare Workers AI binding (env.AI — no external keys required!)
-  if (env && env.AI) {
+  if (allowProvider('workers_ai') && env && env.AI) {
     try {
-      const hit = await tryWorkersAiCascade(env, { prompt, imageBase64, mimeType });
+      const hit = await tryWorkersAiCascade(env, {
+        prompt,
+        imageBase64,
+        mimeType,
+        modelOverride: requestedModel,
+      });
       if (hit) return jsonResponse({ ok: true, ...hit }, 200, corsHeaders);
     } catch (err) {
       lastErrorMsg = String(err?.message || err);
@@ -666,7 +764,7 @@ function isMultipackOrOfferNoise(combinedLower, queryLower, packagingType) {
   if (queryAllowsPackOrOffer) return false;
 
   if (
-    /(كرتونة|كرتون\b|باكتة|باكت\b|دستة|دسته|بالجملة|جملة|عبوة\s*من\s*\d+|عبوه\s*من\s*\d+|مجموعة\s*من\s*\d+|عرض\s*(?:خاص|التوفير|مجمع|قطعتين|\d+\s*\+\s*\d+|\d+\s*قطع)|اشتري\s*\d+|\b\d+\s*(?:قطعة|قطع|حبة|حبات|أكياس|علب|عبوات|أكواب|اكواب)\b|\bpack\s*of\s*\d+\b|\bbox\s*of\s*\d+\b|\bcase\s*of\s*\d+\b|\bdisplay\s*box\b|\bcarton\b|\bmultipack\b|\bbundle\b|\bcombo\b|\bwholesale\b|\bflash\s*deal\b|\bbuy\s*\d+\s*get\b|\b\d+\s*(?:pcs|pieces|packs|count|sachets)\b|[x×]\s*(?:[2-9]|\d{2,})\b)/i.test(
+    /(كرتونة|كرتونه|باكتة|باكته|دستة|دسته|بالجملة|جملة|عبوة\s*متعددة|عبوه\s*متعدده|عبوات\s*متعددة|عبوات\s*متعدده|متعددة\s*العبوات|عبوة\s*من\s*\d+|عبوه\s*من\s*\d+|مجموعة\s*من\s*\d+|(?:^|[\s\-–—()،,/])(?:كرتون|باكت)(?=$|[\s\-–—()،,/])|عرض\s*(?:خاص|التوفير|مجمع|قطعتين|\d+\s*\+\s*\d+|\d+\s*قطع)|اشتري\s*\d+|(?:^|[\s\-–—()،,/])\d+\s*(?:قطعة|قطعه|قطع|حبة|حبه|حبات|أكياس|اكياس|علب|عبوات|أكواب|اكواب)(?=$|[\s\-–—()،,/])|\bpack\s*of\s*\d+\b|\bbox\s*of\s*\d+\b|\bcase\s*of\s*\d+\b|\bdisplay\s*box\b|\bcarton\b|\bmultipack\b|\bbundle\b|\bcombo\b|\bwholesale\b|\bflash\s*deal\b|\bbuy\s*\d+\s*get\b|\b\d+\s*(?:pcs|pieces|packs|count|sachets)\b|[x×]\s*(?:[2-9]|\d{2,})\b)/i.test(
       combinedLower
     )
   ) {

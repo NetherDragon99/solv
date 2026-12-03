@@ -19,6 +19,25 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.10',
+    isBeta: true,
+    releaseDate: 'December 4, 2026',
+    title: {
+      en: 'Beta v2.3.10: Sharper Single-Item Price Filtering & Refreshed Cloud Photo Engines',
+      ar: 'بيتا v2.3.10: فلترة أدق لأسعار القطعة الواحدة وتحديث محركات التصوير السحابية',
+    },
+    highlights: {
+      en: [
+        'Stricter Arabic Multi-Pack Filtering: Scanning a single grocery item (such as a 1L milk carton) now cleanly skips Arabic multi-pack and wholesale listings so you always see the true everyday single-item price.',
+        'Upgraded Cloud Photo Backup Engines: Refreshed the cloud backup photo-reading models with automatic live model discovery so scanning stays fast and reliable even during peak hours.',
+      ],
+      ar: [
+        'فلترة أدق للعبوات المتعددة بالعربي: لما تصوّر قطعة واحدة (زي لتر لبن)، التطبيق بقى يستبعد عروض "عبوة متعددة" والكراتين بالعربي بدقة أعلى عشان يجيبلك سعر القطعة الواحدة الحقيقي.',
+        'تحديث محركات التحليل الاحتياطية: تم تحديث محركات قراءة الصور والفواتير على السحابة مع اكتشاف تلقائي لأحدث النماذج المجانية المتاحة عشان التصوير يفضل شغال بسلاسة بدون توقف.',
+      ],
+    },
+  },
+  {
     version: '2.3.9',
     isBeta: true,
     releaseDate: 'December 3, 2026',
