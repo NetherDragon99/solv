@@ -13,7 +13,14 @@ import { loadBillSplitBundle, importBillSplitBundle } from '../utils/billSplitSt
 import { loadProductCatalogSync, importProductCatalogBundle } from '../utils/cameraCatalog';
 import { loadSmsInboxSync, importSmsInboxBundle } from '../utils/smsInboxStore';
 import { sortAccountsByOrder, sortCategoriesByOrder, stampOrderIndices } from '../utils/ordering';
-import { recalculateAllDebtBalances } from '../utils/debts';
+import {
+  cancelDebtTrackingEntries,
+  findTrivialDebtRemainders,
+  makeDebtEntryKey,
+  OpenDebtEntryView,
+  recalculateAllDebtBalances,
+  waiveDebtRemainderEntries,
+} from '../utils/debts';
 
 /**
  * Wraps every mutator in a permanently stable callback (useCallback with [] deps) that always
@@ -249,6 +256,13 @@ interface AppContextType {
   isDebtsViewOpen: boolean;
   setIsDebtsViewOpen: (open: boolean) => void;
   openAddTxModalWithDebt: (preset?: PendingTxPrefillDraft['debtPreset']) => void;
+  pendingTrivialDebtPrompt: OpenDebtEntryView[];
+  dismissTrivialDebtPrompt: () => void;
+  cancelDebtTracking: (targets: Array<{ debtTxId: string; debtEntryId: string }>) => {
+    snapshots: Transaction[];
+  };
+  restoreDebtSnapshots: (snapshots: Transaction[]) => void;
+  waiveDebtRemainders: (targets: Array<{ debtTxId: string; debtEntryId: string }>) => void;
   repairAppLedgerAndBudgets: () => Promise<{
     accountsChecked: number;
     balancesCorrected: number;
@@ -544,6 +558,10 @@ export type AppActionsContextType = Pick<
   | 'setIsCameraScannerOpen'
   | 'setIsDeviceMessagesOpen'
   | 'setIsDebtsViewOpen'
+  | 'cancelDebtTracking'
+  | 'restoreDebtSnapshots'
+  | 'waiveDebtRemainders'
+  | 'dismissTrivialDebtPrompt'
   | 'repairAppLedgerAndBudgets'
   | 'syncCategorySmartBudgetLink'
   | 'closeAddTxModal'
@@ -740,6 +758,7 @@ export type AppUIContextType = Pick<
   | 'isCameraScannerOpen'
   | 'isDeviceMessagesOpen'
   | 'isDebtsViewOpen'
+  | 'pendingTrivialDebtPrompt'
 >;
 
 const AppContext = createContext<AppContextType | null>(null);
@@ -795,6 +814,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [isCameraScannerOpen, setIsCameraScannerOpen] = useState<boolean>(false);
   const [isDeviceMessagesOpen, setIsDeviceMessagesOpen] = useState<boolean>(false);
   const [isDebtsViewOpen, setIsDebtsViewOpen] = useState<boolean>(false);
+  const [pendingTrivialDebtPrompt, setPendingTrivialDebtPrompt] = useState<OpenDebtEntryView[]>([]);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [editingRecurring, setEditingRecurring] = useState<RecurringTransaction | null>(null);
   const [viewingTx, setViewingTx] = useState<Transaction | null>(null);
@@ -4344,6 +4364,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (newTx.isDebtSettlement && Array.isArray(newTx.settlementAllocations) && newTx.settlementAllocations.length > 0) {
       const debtRecalc = recalculateAllDebtBalances(updatedTransactions);
       updatedTransactions = debtRecalc.transactions;
+      const settledKeys = newTx.settlementAllocations.map((a) =>
+        makeDebtEntryKey(a.debtTxId, a.debtEntryId)
+      );
+      const trivialRemainders = findTrivialDebtRemainders(updatedTransactions, settledKeys);
+      if (trivialRemainders.length > 0) {
+        setPendingTrivialDebtPrompt(trivialRemainders);
+      }
     }
 
     setTransactions(updatedTransactions);
@@ -4515,6 +4542,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       updatedList = recalculateAllDebtBalances(updatedList).transactions;
       const refreshedFinal = updatedList.find((t) => t.id === finalTx.id);
       if (refreshedFinal) finalTx = refreshedFinal;
+      if (finalTx.isDebtSettlement && Array.isArray(finalTx.settlementAllocations) && finalTx.settlementAllocations.length > 0) {
+        const settledKeys = finalTx.settlementAllocations.map((a) =>
+          makeDebtEntryKey(a.debtTxId, a.debtEntryId)
+        );
+        const trivialRemainders = findTrivialDebtRemainders(updatedList, settledKeys);
+        if (trivialRemainders.length > 0) {
+          setPendingTrivialDebtPrompt(trivialRemainders);
+        }
+      }
     }
 
     setTransactions(updatedList);
@@ -5043,6 +5079,63 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       triggerGranularPush(() => writeGranularManifest(uid, nextSettings, nextSettings.userProfile, isSyncUnlockedRef.current));
     }
   };
+
+  const pushTxsDeltaToCloud = (txList: Transaction[], touchedIds: string[]) => {
+    if (!auth.currentUser || !isSyncUnlockedRef.current || touchedIds.length === 0) return;
+    const uid = auth.currentUser.uid;
+    const touchedSet = new Set(touchedIds);
+    txList
+      .filter((t) => touchedSet.has(t.id))
+      .forEach((txItem) => {
+        triggerGranularPush(() => writeGranularDelta(uid, 'transactions', txItem, isSyncUnlockedRef.current));
+      });
+  };
+
+  const cancelDebtTracking = (
+    targets: Array<{ debtTxId: string; debtEntryId: string }>
+  ): { snapshots: Transaction[] } => {
+    const { nextTransactions, touchedTxIds, snapshots } = cancelDebtTrackingEntries(
+      transactionsRef.current,
+      targets
+    );
+    if (touchedTxIds.length === 0) return { snapshots: [] };
+    const reconciled = recalculateAllDebtBalances(nextTransactions).transactions;
+    setTransactions(reconciled);
+    saveTransactions(reconciled);
+    pushTxsDeltaToCloud(reconciled, touchedTxIds);
+    const canceledKeys = new Set(
+      targets.map((t) => makeDebtEntryKey(t.debtTxId, t.debtEntryId))
+    );
+    setPendingTrivialDebtPrompt((prev) => prev.filter((item) => !canceledKeys.has(item.key)));
+    return { snapshots };
+  };
+
+  const restoreDebtSnapshots = (snapshots: Transaction[]) => {
+    if (!snapshots || snapshots.length === 0) return;
+    const snapMap = new Map(snapshots.map((s) => [s.id, { ...s, updatedAt: Date.now() }]));
+    const restored = recalculateAllDebtBalances(
+      transactionsRef.current.map((t) => snapMap.get(t.id) || t)
+    ).transactions;
+    setTransactions(restored);
+    saveTransactions(restored);
+    pushTxsDeltaToCloud(restored, Array.from(snapMap.keys()));
+  };
+
+  const waiveDebtRemainders = (targets: Array<{ debtTxId: string; debtEntryId: string }>) => {
+    const { nextTransactions, touchedTxIds } = waiveDebtRemainderEntries(
+      transactionsRef.current,
+      targets
+    );
+    if (touchedTxIds.length === 0) return;
+    const reconciled = recalculateAllDebtBalances(nextTransactions).transactions;
+    setTransactions(reconciled);
+    saveTransactions(reconciled);
+    pushTxsDeltaToCloud(reconciled, touchedTxIds);
+    const waivedKeys = new Set(targets.map((t) => makeDebtEntryKey(t.debtTxId, t.debtEntryId)));
+    setPendingTrivialDebtPrompt((prev) => prev.filter((item) => !waivedKeys.has(item.key)));
+  };
+
+  const dismissTrivialDebtPrompt = () => setPendingTrivialDebtPrompt([]);
 
   /**
    * Self-healing tool: rebuilds all account balances & transfer audit chains chronologically,
@@ -6351,6 +6444,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setIsCameraScannerOpen,
     setIsDeviceMessagesOpen,
     setIsDebtsViewOpen,
+    cancelDebtTracking,
+    restoreDebtSnapshots,
+    waiveDebtRemainders,
+    dismissTrivialDebtPrompt,
     repairAppLedgerAndBudgets,
     syncCategorySmartBudgetLink,
     resolveSyncConflict,
@@ -6508,6 +6605,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       isCameraScannerOpen,
       isDeviceMessagesOpen,
       isDebtsViewOpen,
+      pendingTrivialDebtPrompt,
     }),
     [
       stable,
@@ -6572,6 +6670,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       isCameraScannerOpen,
       isDeviceMessagesOpen,
       isDebtsViewOpen,
+      pendingTrivialDebtPrompt,
     ]
   );
 

@@ -1,7 +1,12 @@
 import { get, ref, set } from 'firebase/database';
 import { getItemFromIndexedDB, saveItemToIndexedDB } from './indexedDB';
-import { app, auth, ensureFirebaseAuth, rtdb } from './firebase';
-import { extractJsonFromModelText } from './billSplitOcr';
+import { ensureFirebaseAuth, rtdb } from './firebase';
+import {
+  callMultiProviderVisionJson,
+  isGroundingRejected,
+  loadAiRuntimeConfig,
+  resolvePriceSearchEndpoint,
+} from './aiVisionEngine';
 import type { CatalogPriceSource } from '../types';
 
 export interface ProductPriceVote {
@@ -71,13 +76,6 @@ const LOCAL_CATALOG_KEY = 'mm_product_catalog_v1';
 const IDB_CATALOG_KEY = 'product_catalog_v1';
 const CATALOG_SANITIZE_STAMP_KEY = 'mm_catalog_price_sanitize_v';
 const CURRENT_CATALOG_SANITIZE_VER = '2.3.8';
-
-const DEFAULT_SCAN_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-3-flash-preview',
-  'gemini-2.5-flash-lite',
-  'gemini-flash-latest',
-];
 
 let memoryBundle: ProductCatalogBundle | null = null;
 let idbHydrated = false;
@@ -1185,56 +1183,18 @@ export async function persistCatalogProductDecision(params: {
   return entry;
 }
 
-interface CameraAiRuntimeConfig {
+async function fetchCameraAiConfigInMemory(): Promise<{
   apiKey?: string;
   model?: string;
   priceSearchUrl?: string;
+}> {
+  const cfg = await loadAiRuntimeConfig();
+  return {
+    apiKey: cfg.geminiKeys[0],
+    model: cfg.model,
+    priceSearchUrl: resolvePriceSearchEndpoint(cfg),
+  };
 }
-
-let cachedCameraConfig: { value: CameraAiRuntimeConfig; fetchedAt: number } | null = null;
-
-async function fetchCameraAiConfigInMemory(): Promise<CameraAiRuntimeConfig> {
-  if (cachedCameraConfig && Date.now() - cachedCameraConfig.fetchedAt < 60_000) {
-    return cachedCameraConfig.value;
-  }
-  const envUrl = ((import.meta as any).env?.VITE_PRICE_SEARCH_URL as string | undefined)?.trim();
-  let localOverrideUrl: string | undefined;
-  try {
-    localOverrideUrl = localStorage.getItem('mm_price_search_url')?.trim() || undefined;
-  } catch {}
-  try {
-    if (typeof auth.authStateReady === 'function') {
-      await auth.authStateReady();
-    }
-    await ensureFirebaseAuth();
-    const snap = await get(ref(rtdb, 'app_config'));
-    if (snap.exists() && snap.val()) {
-      const val = snap.val();
-      const apiKey =
-        (typeof val?.gemini?.apiKey === 'string' && val.gemini.apiKey.trim()) ||
-        (typeof val?.gemini_api_key === 'string' && val.gemini_api_key.trim()) ||
-        undefined;
-      const model =
-        (typeof val?.ocr_model === 'string' && val.ocr_model.trim()) ||
-        (typeof val?.gemini?.ocrModel === 'string' && val.gemini.ocrModel.trim()) ||
-        undefined;
-      const priceSearchUrl =
-        localOverrideUrl ||
-        (typeof val?.price_search_url === 'string' && val.price_search_url.trim()) ||
-        (typeof val?.gemini?.priceSearchUrl === 'string' && val.gemini.priceSearchUrl.trim()) ||
-        envUrl ||
-        undefined;
-      const out = { apiKey, model, priceSearchUrl };
-      cachedCameraConfig = { value: out, fetchedAt: Date.now() };
-      return out;
-    }
-  } catch {}
-  const fallback = { priceSearchUrl: localOverrideUrl || envUrl };
-  cachedCameraConfig = { value: fallback, fetchedAt: Date.now() };
-  return fallback;
-}
-
-let groundingRejectedForKey = false;
 
 export async function callGeminiJsonPrompt(
   prompt: string,
@@ -1242,121 +1202,13 @@ export async function callGeminiJsonPrompt(
   mimeType: string = 'image/jpeg',
   options?: { useGrounding?: boolean }
 ): Promise<any> {
-  const cfg = await fetchCameraAiConfigInMemory();
-  const envKey = ((import.meta as any).env?.VITE_GEMINI_API_KEY as string | undefined)?.trim();
-  const apiKey = cfg.apiKey || envKey;
-  const models = Array.from(
-    new Set([cfg.model, ...DEFAULT_SCAN_MODELS].filter(Boolean) as string[])
-  );
-
-  const tryDirectRest = async (enableGrounding: boolean, modelName: string): Promise<any> => {
-    if (!apiKey) throw new Error('AI key unavailable');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), enableGrounding ? 20000 : 16000);
-    try {
-      const parts: any[] = [{ text: prompt }];
-      if (imageBase64) {
-        parts.push({ inlineData: { mimeType, data: imageBase64 } });
-      }
-      const bodyPayload: Record<string, any> = {
-        contents: [{ role: 'user', parts }],
-        generationConfig: enableGrounding
-          ? { temperature: 0 }
-          : { temperature: 0, responseMimeType: 'application/json' },
-      };
-      if (enableGrounding) {
-        // Gemini API disallows combining responseMimeType: application/json with googleSearch grounding
-        bodyPayload.tools = [{ googleSearch: {} }];
-      }
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          },
-          body: JSON.stringify(bodyPayload),
-          signal: controller.signal,
-        }
-      );
-      if (!res.ok) {
-        const err: any = new Error(`HTTP ${res.status}`);
-        err.status = res.status;
-        throw err;
-      }
-      const data = await res.json();
-      const rawText = (data?.candidates?.[0]?.content?.parts || [])
-        .map((p: any) => (typeof p?.text === 'string' ? p.text : ''))
-        .join('')
-        .trim();
-      if (!rawText) throw new Error('Empty response');
-      const parsed = extractJsonFromModelText(rawText);
-      const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks;
-      if (enableGrounding && Array.isArray(chunks) && parsed && typeof parsed === 'object') {
-        parsed._groundingSources = chunks
-          .map((c: any) => ({
-            title: typeof c?.web?.title === 'string' ? c.web.title : '',
-            uri: typeof c?.web?.uri === 'string' ? c.web.uri : '',
-          }))
-          .filter((x: any) => x.title || x.uri);
-      }
-      return parsed;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  let lastErr: any = null;
-  if (apiKey) {
-    const wantGrounding = Boolean(options?.useGrounding) && !groundingRejectedForKey;
-    for (const modelName of models) {
-      if (wantGrounding) {
-        try {
-          return await tryDirectRest(true, modelName);
-        } catch (err: any) {
-          const status = err?.status;
-          if (status === 400 || status === 403 || status === 429 || err?.message?.includes('JSON')) {
-            // Paid-tier Search Grounding not available for this key — remember for session & fall back cleanly to free-tier Gemini 3
-            groundingRejectedForKey = true;
-          }
-          lastErr = err;
-        }
-      }
-      try {
-        return await tryDirectRest(false, modelName);
-      } catch (err) {
-        lastErr = err;
-      }
-    }
-  }
-
-  // Fallback to firebase/ai GoogleAIBackend (same resilient path as billSplitOcr)
-  try {
-    const { getAI, getGenerativeModel, GoogleAIBackend } = await import('firebase/ai');
-    const ai = getAI(app, { backend: new GoogleAIBackend() });
-    for (const modelName of models.slice(0, 3)) {
-      try {
-        const model = getGenerativeModel(ai, {
-          model: modelName,
-          generationConfig: { temperature: 0, responseMimeType: 'application/json' },
-        });
-        const parts: any[] = [{ text: prompt }];
-        if (imageBase64) {
-          parts.push({ inlineData: { mimeType, data: imageBase64 } });
-        }
-        const res = await model.generateContent(parts);
-        const text = res.response.text()?.trim();
-        if (text) return extractJsonFromModelText(text);
-      } catch (fbErr) {
-        lastErr = fbErr;
-      }
-    }
-  } catch (sdkErr) {
-    lastErr = lastErr || sdkErr;
-  }
-
-  throw lastErr || new Error('AI request failed');
+  const res = await callMultiProviderVisionJson({
+    prompt,
+    imageBase64,
+    mimeType,
+    useGrounding: options?.useGrounding,
+  });
+  return res.data;
 }
 
 export interface LivePriceSnippet {
@@ -2002,7 +1854,7 @@ async function verifyPricesWithGeminiGrounding(params: {
   language: 'ar' | 'en';
   currencySymbol: string;
 }): Promise<PriceConsensusCandidate[]> {
-  if (groundingRejectedForKey) return [];
+  if (isGroundingRejected()) return [];
   if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
   const todayIso = new Date().toISOString().slice(0, 10);
   const pkg = params.packagingType || 'unit';
@@ -2138,7 +1990,7 @@ Return ONLY valid JSON:
   }
 
   // If Relay had fewer than 2 valid store sources, run Google Search Grounding directly as backup/verification
-  if (candidates.length < 2 && !groundingRejectedForKey) {
+  if (candidates.length < 2 && !isGroundingRejected()) {
     const groundedCandidates = await verifyPricesWithGeminiGrounding({
       name: cleanName,
       brand: params.brand,
@@ -2283,9 +2135,64 @@ Return ONLY valid JSON:
   "primaryCategoryHint": "Food & Dining"
 }`;
 
-  const raw = await callGeminiJsonPrompt(stage1Prompt, params.base64, params.mimeType, {
-    useGrounding: false,
-  });
+  let raw: any = null;
+  try {
+    raw = await callGeminiJsonPrompt(stage1Prompt, params.base64, params.mimeType, {
+      useGrounding: false,
+    });
+  } catch (err) {
+    // Fast zero-CPU fallback when barcode identity is already known locally or on Worker/relay
+    if (params.knownBarcode) {
+      const cleanBarcode = params.knownBarcode.trim();
+      const localHit = findLocalProductByCode(cleanBarcode);
+      if (localHit?.name && localHit.name !== cleanBarcode) {
+        raw = {
+          items: [
+            {
+              name: localHit.name,
+              brand: localHit.brand,
+              sizeLabel: localHit.sizeLabel,
+              quantity: 1,
+              unitPrice: localHit.localPrice || localHit.serverPrice || 0,
+              printedPriceVisible: false,
+              packagingType: 'unit',
+              itemKind: localHit.itemKind || 'product',
+              categoryHint: localHit.categoryHint || 'Shopping',
+              detectedCode: cleanBarcode,
+            },
+          ],
+          transactionType: 'expense',
+          primaryCategoryHint: localHit.categoryHint || 'Shopping',
+        };
+      } else {
+        try {
+          const meta = await resolveBarcodeGlobalAndRelay(cleanBarcode);
+          if (meta?.name) {
+            raw = {
+              items: [
+                {
+                  name: meta.name,
+                  brand: meta.brand,
+                  sizeLabel: meta.sizeLabel,
+                  searchQuery: meta.name,
+                  quantity: 1,
+                  unitPrice: meta.consensusPrice || 0,
+                  printedPriceVisible: false,
+                  packagingType: 'unit',
+                  itemKind: 'product',
+                  categoryHint: meta.categoryHint || 'Shopping',
+                  detectedCode: cleanBarcode,
+                },
+              ],
+              transactionType: 'expense',
+              primaryCategoryHint: meta.categoryHint || 'Shopping',
+            };
+          }
+        } catch {}
+      }
+    }
+    if (!raw) throw err;
+  }
   const rawItems: any[] = Array.isArray(raw?.items)
     ? raw.items
     : raw && typeof raw === 'object' && raw.name
@@ -2553,7 +2460,7 @@ Return ONLY valid JSON:
       }
 
       // Direct Google Search Grounding fallback for any item that still lacks >= 2 verified sources
-      if (!groundingRejectedForKey) {
+      if (!isGroundingRejected()) {
         const needGroundingIndices = needsLiveIndices
           .filter((idx) => {
             const it = normalizedItems[idx];

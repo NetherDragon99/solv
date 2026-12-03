@@ -1,7 +1,7 @@
-import { get, ref } from 'firebase/database';
 import { BillExtra, BillItem } from '../types';
 import { generateBillId, toMinor } from './billSplitEngine';
-import { app, auth, ensureFirebaseAuth, rtdb } from './firebase';
+import { app, auth } from './firebase';
+import { callMultiProviderVisionJson, loadAiRuntimeConfig } from './aiVisionEngine';
 
 export interface OcrExtractedItem {
   id: string;
@@ -26,7 +26,13 @@ export interface OcrReceiptResult {
   items: OcrExtractedItem[];
   extras: OcrExtractedExtra[];
   statedTotal?: number;
-  engineUsed: 'gemini_api' | 'firebase_ai' | 'proxy';
+  engineUsed:
+    | 'gemini_api'
+    | 'groq_vision'
+    | 'openrouter_vision'
+    | 'cloudflare_ai'
+    | 'firebase_ai'
+    | 'proxy';
 }
 
 export type OcrErrorCode = 'offline' | 'not_enabled' | 'no_items' | 'rate_limit' | 'failed';
@@ -112,53 +118,13 @@ interface RuntimeOcrConfig {
   gemini_api_key?: string;
 }
 
-// Keep runtime config strictly in memory for the current session (never written to storage/backups/logs)
-let cachedRuntimeConfig: { value: RuntimeOcrConfig; fetchedAt: number } | null = null;
-const CONFIG_CACHE_TTL_MS = 5 * 60 * 1000;
-
 async function fetchRuntimeOcrConfig(): Promise<RuntimeOcrConfig> {
-  if (
-    cachedRuntimeConfig &&
-    Date.now() - cachedRuntimeConfig.fetchedAt < CONFIG_CACHE_TTL_MS &&
-    (cachedRuntimeConfig.value.gemini_api_key || cachedRuntimeConfig.value.ocr_proxy_url)
-  ) {
-    return cachedRuntimeConfig.value;
-  }
-
-  try {
-    if (typeof auth.authStateReady === 'function') {
-      await auth.authStateReady();
-    }
-    await ensureFirebaseAuth();
-    const snap = await get(ref(rtdb, 'app_config'));
-    if (snap.exists() && snap.val()) {
-      const val = snap.val();
-      const rawKey =
-        (typeof val?.gemini?.apiKey === 'string' && val.gemini.apiKey.trim()) ||
-        (typeof val?.gemini_api_key === 'string' && val.gemini_api_key.trim()) ||
-        (typeof val?.ocr_api_key === 'string' && val.ocr_api_key.trim()) ||
-        undefined;
-      const rawModel =
-        (typeof val?.ocr_model === 'string' && val.ocr_model.trim()) ||
-        (typeof val?.gemini?.ocrModel === 'string' && val.gemini.ocrModel.trim()) ||
-        undefined;
-      const rawProxy =
-        (typeof val?.ocr_proxy_url === 'string' && val.ocr_proxy_url.trim()) ||
-        (typeof val?.gemini?.proxyUrl === 'string' && val.gemini.proxyUrl.trim()) ||
-        undefined;
-
-      const resolved: RuntimeOcrConfig = {
-        ocr_model: rawModel,
-        ocr_proxy_url: rawProxy,
-        gemini_api_key: rawKey,
-      };
-      cachedRuntimeConfig = { value: resolved, fetchedAt: Date.now() };
-      return resolved;
-    }
-  } catch {
-    // Offline or restricted app_config: proceed with fallback engines
-  }
-  return {};
+  const cfg = await loadAiRuntimeConfig();
+  return {
+    ocr_model: cfg.model,
+    ocr_proxy_url: cfg.ocrProxyUrl,
+    gemini_api_key: cfg.geminiKeys[0],
+  };
 }
 
 export function extractJsonFromModelText(rawText: string): any {
@@ -547,7 +513,25 @@ export async function scanReceiptWithAi(
     lastErrorMessage: '',
   };
 
-  // 1. Primary: Direct Gemini Vision API using runtime RTDB app_config/gemini/apiKey
+  // 1. Primary + Multi-Key / Multi-Provider Cascade (Gemini Keys + Groq Vision + OpenRouter Free Vision + Firebase AI)
+  try {
+    const multiRes = await callMultiProviderVisionJson({
+      prompt: RECEIPT_OCR_PROMPT,
+      imageBase64: compressed.base64,
+      mimeType: compressed.mimeType,
+      responseSchema: GEMINI_REST_RESPONSE_SCHEMA,
+    });
+    if (multiRes?.data) {
+      return normalizeParsedPayload(multiRes.data, multiRes.engineUsed);
+    }
+  } catch (multiErr: any) {
+    if (multiErr instanceof OcrScanError && multiErr.code === 'no_items') {
+      throw multiErr;
+    }
+    recordErrorMeta(failureMeta, multiErr, multiErr?.status);
+  }
+
+  // 2. Secondary: Direct runtime Gemini / Proxy / Firebase AI fallback
   if (config.gemini_api_key) {
     const restResult = await scanViaGeminiRestApi(
       compressed,
@@ -558,7 +542,6 @@ export async function scanReceiptWithAi(
     if (restResult) return restResult;
   }
 
-  // 2. Secondary: Optional backend proxy configured via RTDB app_config/ocr_proxy_url
   if (config.ocr_proxy_url) {
     try {
       const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
@@ -583,7 +566,6 @@ export async function scanReceiptWithAi(
     }
   }
 
-  // 3. Fallback: Firebase AI Logic SDK (works whenever App Check is configured or unenforced)
   const firebaseAiResult = await scanViaFirebaseAi(compressed, models, failureMeta);
   if (firebaseAiResult) return firebaseAiResult;
 

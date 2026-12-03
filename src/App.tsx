@@ -370,6 +370,10 @@ const MainAppContent: React.FC = () => {
     clearGlobalSelection,
     isDebtsViewOpen,
     setIsDebtsViewOpen,
+    pendingTrivialDebtPrompt,
+    waiveDebtRemainders,
+    dismissTrivialDebtPrompt,
+    t,
   } = useApp();
 
   const [pendingSmsProposals, setPendingSmsProposals] = useState<DeviceSmsMessage[]>(() =>
@@ -1081,6 +1085,70 @@ const MainAppContent: React.FC = () => {
           onClose={closeCustomDialog}
           isArabic={settings.language === 'ar'}
         />
+
+        {/* Global Tiny Remaining Debt Cleanup Prompt ("مبلغ عبيط") after Settlement */}
+        {pendingTrivialDebtPrompt.length > 0 && (
+          <div
+            className="fixed inset-0 z-[320] flex items-end sm:items-center justify-center p-4 bg-black/75 backdrop-blur-sm overscroll-contain"
+            role="dialog"
+            aria-modal="true"
+            onClick={dismissTrivialDebtPrompt}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-[22px] bg-[var(--bg-secondary)] border border-[var(--border-subtle)] shadow-2xl p-4 space-y-3 text-[var(--text-primary)]"
+              style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }}
+            >
+              <div className="space-y-1">
+                <h4 className="text-sm font-black">
+                  {t('debtTrivialPromptTitle')}
+                </h4>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  {t('debtTrivialPromptDesc')}
+                </p>
+              </div>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto overscroll-contain">
+                {pendingTrivialDebtPrompt.map((item) => (
+                  <div
+                    key={item.key}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)]"
+                  >
+                    <span dir="auto" className="text-xs font-bold truncate">
+                      {item.displayLabel}
+                    </span>
+                    <span dir="ltr" className="text-xs font-mono font-black tabular-nums text-[var(--status-warning)] shrink-0">
+                      {item.remainingAmount} {settings.currencySymbol || '£'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={dismissTrivialDebtPrompt}
+                  className="min-h-[44px] rounded-xl bg-[var(--bg-tertiary)] text-[var(--text-secondary)] text-xs font-bold cursor-pointer active:scale-[0.97]"
+                >
+                  {t('debtTrivialKeepBtn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    waiveDebtRemainders(
+                      pendingTrivialDebtPrompt.map((item) => ({
+                        debtTxId: item.debtTxId,
+                        debtEntryId: item.debtEntryId,
+                      }))
+                    );
+                    showToast(t('debtTrivialWaivedToast'), 'success');
+                  }}
+                  className="min-h-[44px] rounded-xl bg-[var(--accent-primary)] text-white text-xs font-extrabold cursor-pointer active:scale-[0.97]"
+                >
+                  {t('debtTrivialWaiveBtn')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Main View Display with Isolated Per-Tab Heights */}
         <div className="flex-1 min-h-0 flex flex-col relative w-full">

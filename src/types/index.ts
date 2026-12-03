@@ -19,6 +19,8 @@ export interface DebtPersonEntry {
   amount: number;
   remainingAmount: number;
   settledAt?: number;
+  waivedAmount?: number;
+  waivedAt?: number;
 }
 
 export interface DebtSettlementAllocation {

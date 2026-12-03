@@ -19,6 +19,29 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.9',
+    isBeta: true,
+    releaseDate: 'December 3, 2026',
+    title: {
+      en: 'Beta v2.3.9: Debt Multi-Cancel & Undo + Tiny Remainder Cleanup + Transfer Menus & Fast Cloud Camera',
+      ar: 'بيتا v2.3.9: تحديد ومسح الديون مع التراجع + تصفير البواقي البسيطة + تحسين منيو التحويلات + كاميرا سحابية أسرع',
+    },
+    highlights: {
+      en: [
+        'Debts Multi-Select, Swipe & 5s Undo: Long-press or tap Select in Debts & Credits to cancel one or multiple debts without altering your account balance—or swipe sideways on any debt card—complete with a 5-second Undo bar.',
+        'Settlement Cap & Tiny Remainder Cleanup: Selecting people to settle stops once your entered amount is covered, and any trivial leftover debt balance pops up asking if you want to clear and close it.',
+        'Spacious Transfer Account Menus: Opening From/To accounts during a Transfer now opens wide, clear rows with icons and live balances matching Income and Expense.',
+        'Faster Cloud Photo & Price Scanning: Product and receipt scanning now runs through a faster cloud service with multiple backup engines and zero battery or processor load on your phone.',
+      ],
+      ar: [
+        'تحديد ومسح الديون مع شريط تراجع 5 ثواني: تقدر تضغط مطوّلاً أو تختار "تحديد متعدد" في صفحة الديون وتلغي دين أو أكتر (أو تسحب الكارت بالجنب) مع بقاء رصيد حسابك كما هو وإتاحة التراجع لمدة 5 ثواني.',
+        'حد ذكي لتسديد الديون وتصفير البواقي البسيطة: تحديد الأشخاص بيقف تلقائياً أول ما المبلغ يتغطى مع تنبيه بسيط، ولو اتبقى مبلغ عبيط التطبيق هيسألك لو حابب تشيله وتقفل الدين.',
+        'توسيع منيو الحسابات في التحويلات: قوائم اختيار "من حساب" و"إلى حساب" بقت عريضة ومريحة وتعرض الأيقونات والأرصدة بوضوح.',
+        'تصوير وتحليل سحابي أسرع بدون حمل على الموبايل: مسح المنتجات والفواتير بقى يشتغل بالكامل على السحابة بالتبديل بين أكتر من محرك مجاني بدون ما يقف على رصيد واحد أو يستهلك بطارية موبايلك.',
+      ],
+    },
+  },
+  {
     version: '2.3.8',
     isBeta: true,
     releaseDate: 'December 1, 2026',

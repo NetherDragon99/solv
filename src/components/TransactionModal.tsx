@@ -3227,12 +3227,12 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               )}
             </div>
           ) : (
-            /* Transfer: Two Dropdowns Side-by-Side with Swap */
-            <div>
+            /* Transfer: Two Dropdowns Side-by-Side with Full-Width Spacious Account Menus */
+            <div className="relative">
               <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
                 {/* From Account */}
-                <div className="relative">
-                  <span className="block text-[11px] text-zinc-400 mb-1">{t('fromAccount')}</span>
+                <div className="relative min-w-0">
+                  <span className="block text-[11px] text-zinc-400 mb-1 text-start">{t('fromAccount')}</span>
                   <button
                     type="button"
                     onPointerDown={(e) => e.stopPropagation()}
@@ -3240,46 +3240,21 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                       e.stopPropagation();
                       setAccountDropdownOpen(accountDropdownOpen === 'from' ? null : 'from');
                     }}
-                    className="w-full flex flex-col p-2.5 rounded-2xl bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-left rtl:text-right cursor-pointer"
+                    className={`w-full min-h-[54px] flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-zinc-900 border transition text-start cursor-pointer active:scale-[0.98] ${
+                      accountDropdownOpen === 'from' ? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/20' : 'border-zinc-800 hover:border-zinc-700'
+                    }`}
                   >
-                    <div className="flex items-center gap-1.5 truncate">
-                      <span className="text-lg">{selectedAccount?.icon}</span>
-                      <span className="text-xs font-semibold truncate">{selectedAccount?.name}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xl shrink-0">{selectedAccount?.icon}</span>
+                        <span className="text-xs font-semibold truncate">{selectedAccount?.name}</span>
+                      </div>
+                      <span dir="ltr" className="block text-[11px] font-mono tabular-nums text-zinc-400 mt-0.5 truncate">
+                        {selectedAccount ? formatCurrency(selectedAccount.balance, currencySymbol) : ''}
+                      </span>
                     </div>
-                    <span className="text-[10px] text-zinc-400 mt-0.5">
-                      {selectedAccount ? formatCurrency(selectedAccount.balance, currencySymbol) : ''}
-                    </span>
+                    <ChevronDown className={`w-4 h-4 text-zinc-400 shrink-0 transition-transform duration-150 ${accountDropdownOpen === 'from' ? 'rotate-180' : ''}`} />
                   </button>
-
-                  {accountDropdownOpen === 'from' && (
-                    <div
-                      ref={dropdownRef}
-                      data-dropdown="true"
-                      onClick={(e) => e.stopPropagation()}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      className="absolute z-30 left-0 w-48 mt-1 rounded-2xl bg-zinc-900 border border-zinc-700 shadow-2xl p-1.5 max-h-48 overflow-y-auto"
-                    >
-                      {accounts.map((acc) => (
-                        <button
-                          key={acc.id}
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            if (acc.id === toAccountId) {
-                              setToAccountId(accountId);
-                            }
-                            setAccountId(acc.id);
-                            setAccountDropdownOpen(null);
-                          }}
-                          className={`w-full flex items-center justify-between p-2 rounded-xl text-left rtl:text-right text-xs cursor-pointer ${
-                            acc.id === accountId ? 'bg-blue-600/20 text-white' : 'text-zinc-300 hover:bg-zinc-800'
-                          }`}
-                        >
-                          <span className="truncate">{acc.icon} {acc.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
                 </div>
 
                 {/* Swap button */}
@@ -3290,14 +3265,15 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     setAccountId(toAccountId);
                     setToAccountId(temp);
                   }}
-                  className="p-2.5 rounded-full bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 text-blue-400 mt-4 active:scale-90 transition cursor-pointer"
+                  aria-label={isArabic ? 'تبديل الحسابين' : 'Swap accounts'}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 text-blue-400 mt-4 active:scale-90 transition cursor-pointer"
                 >
                   <ArrowLeftRight className="w-4 h-4" />
                 </button>
 
                 {/* To Account */}
-                <div className="relative">
-                  <span className="block text-[11px] text-zinc-400 mb-1">{t('toAccount')}</span>
+                <div className="relative min-w-0">
+                  <span className="block text-[11px] text-zinc-400 mb-1 text-start">{t('toAccount')}</span>
                   <button
                     type="button"
                     onPointerDown={(e) => e.stopPropagation()}
@@ -3305,53 +3281,96 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                       e.stopPropagation();
                       setAccountDropdownOpen(accountDropdownOpen === 'to' ? null : 'to');
                     }}
-                    className="w-full flex flex-col p-2.5 rounded-2xl bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-left rtl:text-right cursor-pointer"
+                    className={`w-full min-h-[54px] flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-zinc-900 border transition text-start cursor-pointer active:scale-[0.98] ${
+                      accountDropdownOpen === 'to' ? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/20' : 'border-zinc-800 hover:border-zinc-700'
+                    }`}
                   >
-                    <div className="flex items-center gap-1.5 truncate">
-                      <span className="text-lg">{selectedToAccount?.icon || '🏦'}</span>
-                      <span className="text-xs font-semibold truncate">{selectedToAccount?.name || 'Select'}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xl shrink-0">{selectedToAccount?.icon || '🏦'}</span>
+                        <span className="text-xs font-semibold truncate">{selectedToAccount?.name || t('selectAccountPlaceholder')}</span>
+                      </div>
+                      <span dir="ltr" className="block text-[11px] font-mono tabular-nums text-zinc-400 mt-0.5 truncate">
+                        {selectedToAccount ? formatCurrency(selectedToAccount.balance, currencySymbol) : ''}
+                      </span>
                     </div>
-                    <span className="text-[10px] text-zinc-400 mt-0.5">
-                      {selectedToAccount ? formatCurrency(selectedToAccount.balance, currencySymbol) : ''}
-                    </span>
+                    <ChevronDown className={`w-4 h-4 text-zinc-400 shrink-0 transition-transform duration-150 ${accountDropdownOpen === 'to' ? 'rotate-180' : ''}`} />
                   </button>
-
-                  {accountDropdownOpen === 'to' && (
-                    <div
-                      ref={dropdownRef}
-                      data-dropdown="true"
-                      onClick={(e) => e.stopPropagation()}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      className="absolute z-30 right-0 w-48 mt-1 rounded-2xl bg-zinc-900 border border-zinc-700 shadow-2xl p-1.5 max-h-48 overflow-y-auto"
-                    >
-                      {accounts.map((acc) => {
-                        const isSelected = acc.id === toAccountId;
-                        return (
-                          <button
-                            key={acc.id}
-                            type="button"
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => {
-                              if (acc.id === accountId) {
-                                setAccountId(toAccountId);
-                              }
-                              setToAccountId(acc.id);
-                              setAccountDropdownOpen(null);
-                            }}
-                            className={`w-full flex items-center justify-between p-2 rounded-xl text-left rtl:text-right text-xs cursor-pointer ${
-                              isSelected
-                                ? 'bg-blue-600/20 text-white'
-                                : 'text-zinc-300 hover:bg-zinc-800'
-                            }`}
-                          >
-                            <span className="truncate">{acc.icon} {acc.name}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
                 </div>
               </div>
+
+              {/* Unified Full-Width Dropdown Popover for From / To Account Selection */}
+              {(accountDropdownOpen === 'from' || accountDropdownOpen === 'to') && (
+                <div
+                  ref={dropdownRef}
+                  data-dropdown="true"
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute z-[200] inset-x-0 mt-1.5 rounded-2xl bg-zinc-900 border border-zinc-700 shadow-2xl p-2 max-h-60 overflow-y-auto overscroll-contain space-y-1 animate-in fade-in zoom-in-95 duration-150"
+                >
+                  <div className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-zinc-400 flex items-center justify-between">
+                    <span>{accountDropdownOpen === 'from' ? t('fromAccount') : t('toAccount')}</span>
+                    <span>{accounts.length}</span>
+                  </div>
+                  {accounts.map((acc) => {
+                    const isFromMode = accountDropdownOpen === 'from';
+                    const isSelected = isFromMode ? acc.id === accountId : acc.id === toAccountId;
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          if (isFromMode) {
+                            if (acc.id === toAccountId) {
+                              setToAccountId(accountId);
+                            }
+                            setAccountId(acc.id);
+                          } else {
+                            if (acc.id === accountId) {
+                              setAccountId(toAccountId);
+                            }
+                            setToAccountId(acc.id);
+                          }
+                          setAccountDropdownOpen(null);
+                        }}
+                        className={`w-full min-h-[48px] flex items-center justify-between gap-3 p-2.5 rounded-xl text-start transition cursor-pointer active:scale-[0.98] ${
+                          isSelected
+                            ? 'bg-blue-600/20 border border-blue-500/40 text-white'
+                            : 'text-zinc-200 border border-transparent hover:bg-zinc-800'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="text-2xl shrink-0">{acc.icon}</span>
+                          <div className="min-w-0">
+                            <span className="block text-sm font-bold truncate">{acc.name}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span dir="ltr" className="text-xs font-mono font-bold tabular-nums text-zinc-300">
+                            {formatCurrency(acc.balance, currencySymbol)}
+                          </span>
+                          {isSelected && <Check className="w-4 h-4 text-blue-400 shrink-0" />}
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {!isSharedMode && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setAccountDropdownOpen(null);
+                        openAddAccountModal();
+                      }}
+                      className="w-full min-h-[44px] flex items-center gap-2 p-2.5 rounded-xl text-xs font-bold text-blue-400 hover:bg-blue-500/10 border-t border-zinc-800 mt-1 transition cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{t('addNewAccount')}</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {isTransferSameAccount && (
                 <div className="mt-2 text-xs text-red-400 text-center font-medium">
@@ -4733,6 +4752,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                             {openEligibleDebtsForSettlement.map((item) => {
                               const priorityIdx = selectedSettlementKeys.indexOf(item.key);
                               const isSelected = priorityIdx >= 0;
+                              const isBudgetExhaustedForMore =
+                                !isSelected &&
+                                (numericAmount <= 0 || settlementAllocPreview.unappliedSurplus <= 0.009);
                               const alloc = settlementAllocPreview.allocations.find(
                                 (a) => makeDebtEntryKey(a.debtTxId, a.debtEntryId) === item.key
                               );
@@ -4742,17 +4764,29 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                                   className={`p-2 rounded-xl border transition flex items-center justify-between gap-2 ${
                                     isSelected
                                       ? 'bg-sky-500/15 border-sky-500/45'
+                                      : isBudgetExhaustedForMore
+                                      ? 'bg-zinc-950/40 border-zinc-800/60 opacity-55'
                                       : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-700'
                                   }`}
                                 >
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      setSelectedSettlementKeys((prev) =>
-                                        prev.includes(item.key)
-                                          ? prev.filter((k) => k !== item.key)
-                                          : [...prev, item.key]
-                                      );
+                                      if (isSelected) {
+                                        setSelectedSettlementKeys((prev) =>
+                                          prev.filter((k) => k !== item.key)
+                                        );
+                                        return;
+                                      }
+                                      if (numericAmount <= 0) {
+                                        showToast(t('debtEnterAmountFirstToast'), 'info', undefined, 3200);
+                                        return;
+                                      }
+                                      if (settlementAllocPreview.unappliedSurplus <= 0.009) {
+                                        showToast(t('debtBudgetExhaustedToast'), 'info', undefined, 3500);
+                                        return;
+                                      }
+                                      setSelectedSettlementKeys((prev) => [...prev, item.key]);
                                     }}
                                     className="flex-1 flex items-center gap-2 min-w-0 text-start cursor-pointer"
                                   >

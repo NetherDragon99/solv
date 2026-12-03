@@ -64,9 +64,13 @@ import {
 import { sortAccountsByOrder, sortCategoriesByOrder, stampOrderIndices } from '../src/utils/ordering';
 import {
   allocateSettlementByPriority,
+  cancelDebtTrackingEntries,
+  isTrivialDebtRemainder,
   recalculateAllDebtBalances,
   summarizeDebts,
+  waiveDebtRemainderEntries,
 } from '../src/utils/debts';
+import { parseJsonFromAiText, resolvePriceSearchEndpoint } from '../src/utils/aiVisionEngine';
 import type { Account, BillExtra, BillItem, BillPerson, BillSession, Transaction } from '../src/types';
 
 let passed = 0;
@@ -1249,7 +1253,86 @@ test('26. Perfume decant/clone snippets rejected and scanned items convert clean
   }
 });
 
-test('Single-unit vs multipack/offer & counterfeit perfume price filtering (v2.3.8)', () => {
+// 27. Debts Multi-Cancel Tracking, Trivial Remainder Cleanup & Unified Worker Routing
+test('27. Debt tracking cancellation, trivial remainder waiving & unified Worker endpoint resolution work cleanly', () => {
+  assert.equal(isTrivialDebtRemainder(200, 5), true);
+  assert.equal(isTrivialDebtRemainder(1000, 15), true); // < 2% and <= 20
+  assert.equal(isTrivialDebtRemainder(300, 25), false);
+  assert.equal(isTrivialDebtRemainder(100, 0), false);
+
+  const txMulti: Transaction = {
+    id: 'tx_multi_debt',
+    type: 'expense',
+    amount: 500,
+    date: '2026-12-01',
+    accountId: 'acc_cash',
+    description: 'Dinner advance',
+    createdAt: 1000,
+    debtDirection: 'lent',
+    debtEntries: [
+      { id: 'de_ahmed', personName: 'Ahmed', amount: 300, remainingAmount: 8 },
+      { id: 'de_mona', personName: 'Mona', amount: 200, remainingAmount: 200 },
+    ],
+  };
+
+  // Waiving Ahmed's tiny 8 EGP remainder marks it settled & survives recalculateAllDebtBalances
+  const waivedRes = waiveDebtRemainderEntries([txMulti], [
+    { debtTxId: 'tx_multi_debt', debtEntryId: 'de_ahmed' },
+  ]);
+  assert.equal(waivedRes.touchedTxIds.length, 1);
+  const afterRecalc = recalculateAllDebtBalances(waivedRes.nextTransactions).transactions;
+  const ahmedEntry = afterRecalc[0].debtEntries!.find((e) => e.id === 'de_ahmed')!;
+  const monaEntry = afterRecalc[0].debtEntries!.find((e) => e.id === 'de_mona')!;
+  assert.equal(ahmedEntry.remainingAmount, 0);
+  assert.ok(ahmedEntry.waivedAt && ahmedEntry.waivedAmount === 8);
+  assert.equal(monaEntry.remainingAmount, 200);
+
+  // Canceling Mona's debt removes ONLY her entry first; canceling Ahmed leaves cash tx intact with zero undefined keys
+  const cancelOne = cancelDebtTrackingEntries(afterRecalc, [
+    { debtTxId: 'tx_multi_debt', debtEntryId: 'de_mona' },
+  ]);
+  assert.equal(cancelOne.nextTransactions[0].amount, 500);
+  assert.equal(cancelOne.nextTransactions[0].debtEntries!.length, 1);
+  const cancelBoth = cancelDebtTrackingEntries(cancelOne.nextTransactions, [
+    { debtTxId: 'tx_multi_debt', debtEntryId: 'de_ahmed' },
+  ]);
+  assert.equal(cancelBoth.nextTransactions[0].amount, 500);
+  assert.equal('debtDirection' in cancelBoth.nextTransactions[0], false);
+  assert.equal('debtEntries' in cancelBoth.nextTransactions[0], false);
+
+  // Unified Worker price endpoint resolution & fallback behavior
+  assert.equal(
+    resolvePriceSearchEndpoint({
+      workerUrl: 'https://solv.example.workers.dev/',
+      priceSearchUrl: 'https://script.google.com/macros/s/abc/exec',
+    }),
+    'https://solv.example.workers.dev/prices'
+  );
+  assert.equal(
+    resolvePriceSearchEndpoint({
+      priceSearchUrl: 'https://script.google.com/macros/s/abc/exec',
+    }),
+    'https://script.google.com/macros/s/abc/exec'
+  );
+  assert.equal(
+    parseJsonFromAiText('```json\n{"items":[{"name":"Milk"}]}\n```').items[0].name,
+    'Milk'
+  );
+
+  // Unified Worker backend script presence & route coverage check
+  const workerPath = path.resolve(process.cwd(), 'tools/cloudflare-worker/worker.js');
+  assert.ok(fs.existsSync(workerPath));
+  const workerSrc = fs.readFileSync(workerPath, 'utf8');
+  assert.ok(workerSrc.includes("'/vision'"));
+  assert.ok(workerSrc.includes("'/prices'"));
+  assert.ok(workerSrc.includes('env.AI'));
+  assert.ok(workerSrc.includes('parseAmazonEgHtml'));
+  assert.ok(workerSrc.includes('parseJumiaEgHtml'));
+  assert.ok(workerSrc.includes('isMultipackOrOfferNoise'));
+});
+
+// 28. Single-unit vs multipack/offer & counterfeit perfume price filtering (v2.3.8)
+test('28. Single-unit vs multipack/offer & counterfeit perfume price filtering', () => {
   // Single biscuit cup (40 EGP) must reject carton/pack-of-10 (400 EGP) & promo bundles when scanning unit
   assert.equal(isMultipackOrOfferText('Biscuit Cup Chocolate Box of 10 - 400 EGP', 'Biscuit Cup', 'unit'), true);
   assert.equal(isMultipackOrOfferText('كوباية بسكوت بالشكولاتة كرتونة 12 قطعة - 400 جنيه', 'كوباية بسكوت', 'unit'), true);
