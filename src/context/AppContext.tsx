@@ -135,6 +135,7 @@ import {
   purgeObsoleteLegacyServerNodes,
   writeGranularDelta,
   writeGranularManifest,
+  writeGranularBillSplit,
   writeGranularDeletion,
   loadLocalTombstones,
   saveLocalTombstone,
@@ -3248,6 +3249,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           }, 100);
         }
       },
+
+      onBillSplitData: (remoteBillData) => {
+        if (!isSyncUnlockedRef.current || isApplyingRemoteSyncRef.current || !remoteBillData) return;
+        isApplyingRemoteSyncRef.current = true;
+        try {
+          importBillSplitBundle(remoteBillData, 'merge');
+        } finally {
+          setTimeout(() => {
+            isApplyingRemoteSyncRef.current = false;
+          }, 120);
+        }
+      },
     });
 
     unsubV4ListenersRef.current = unsub;
@@ -3474,6 +3487,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (remote.extras) {
         if (remote.extras.billSplitData) {
           importBillSplitBundle(remote.extras.billSplitData, 'merge');
+          const mergedBundle = loadBillSplitBundle();
+          const rBundle = remote.extras.billSplitData;
+          const localHasExtraDeletions = Object.keys(mergedBundle.deletedSessionIds || {}).some(
+            (id) => !(rBundle.deletedSessionIds && rBundle.deletedSessionIds[id] >= (mergedBundle.deletedSessionIds![id] || 0))
+          );
+          const localHasNewerData =
+            Number(mergedBundle.updatedAt || 0) > Number(rBundle.updatedAt || 0) ||
+            mergedBundle.sessions.length !== (Array.isArray(rBundle.sessions) ? rBundle.sessions.length : 0);
+          if (localHasExtraDeletions || localHasNewerData) {
+            await writeGranularBillSplit(uid, mergedBundle, true);
+          }
+        } else {
+          const localBundle = loadBillSplitBundle();
+          if (
+            localBundle.sessions.length > 0 ||
+            Object.keys(localBundle.deletedSessionIds || {}).length > 0
+          ) {
+            await writeGranularBillSplit(uid, localBundle, true);
+          }
         }
         if (remote.extras.productCatalog) {
           importProductCatalogBundle(remote.extras.productCatalog, 'merge');
@@ -3550,6 +3582,30 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (unsubConnected) unsubConnected();
     };
   }, [handleReconnectAndFlush, recordSyncActivity]);
+
+  // Real-time local -> cloud sync whenever local Bill Split changes (create, edit, or tombstone delete)
+  useEffect(() => {
+    let pushTimer: ReturnType<typeof setTimeout> | null = null;
+    const onBillSplitsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.source === 'remote') return;
+      if (!auth.currentUser || !isSyncUnlockedRef.current || isApplyingRemoteSyncRef.current) return;
+      const uid = auth.currentUser.uid;
+      if (pushTimer) clearTimeout(pushTimer);
+      pushTimer = setTimeout(() => {
+        pushTimer = null;
+        if (!isSyncUnlockedRef.current || isApplyingRemoteSyncRef.current) return;
+        triggerGranularPush(() =>
+          writeGranularBillSplit(uid, loadBillSplitBundle(), isSyncUnlockedRef.current)
+        );
+      }, 280);
+    };
+    window.addEventListener('bill_splits_updated', onBillSplitsUpdated);
+    return () => {
+      window.removeEventListener('bill_splits_updated', onBillSplitsUpdated);
+      if (pushTimer) clearTimeout(pushTimer);
+    };
+  }, [triggerGranularPush]);
 
   const attachRemoteBackupListener = useCallback((uid: string) => {
     if (!uid) return;

@@ -19,7 +19,7 @@ import { queueOfflineCloudBackup } from './persistQueue';
 import { INITIAL_CATEGORIES } from './constants';
 import { migrateRecurringRule } from './recurring';
 import { formatVersionLabel, CURRENT_APP_VERSION } from './versionChecker';
-import { loadBillSplitBundle } from './billSplitStore';
+import { loadBillSplitBundle, importBillSplitBundle } from './billSplitStore';
 import { loadProductCatalogSync, ProductCatalogBundle } from './cameraCatalog';
 import { loadSmsInboxSync, SmsInboxStorageBundle } from './smsInboxStore';
 import { sortAccountsByOrder, sortCategoriesByOrder } from './ordering';
@@ -1312,6 +1312,56 @@ export async function writeGranularDeletion(
   }
 }
 
+export async function writeGranularBillSplit(
+  uid: string,
+  bundle: BillSplitStorageBundle,
+  isSyncUnlocked?: boolean
+): Promise<void> {
+  if (!uid || !bundle) return;
+  const boundUid = localStorage.getItem('mm_bound_account_uid');
+  if (boundUid !== uid || !isSyncUnlocked) {
+    return;
+  }
+
+  const now = syncNow();
+  const stampedBundle: BillSplitStorageBundle = {
+    ...bundle,
+    updatedAt: bundle.updatedAt || now,
+  };
+
+  if (!navigator.onLine || !rtdb) {
+    enqueueGranularDirtyItem(
+      { collection: 'billSplit', id: 'billSplit', action: 'upsert', data: stampedBundle, updatedAt: now },
+      uid,
+      isSyncUnlocked
+    );
+    return;
+  }
+
+  try {
+    const extrasRef = ref(rtdb, `shared_accounts/g_${uid}_extras`);
+    await update(
+      extrasRef,
+      JSON.parse(
+        JSON.stringify({
+          ownerUid: uid,
+          accountName: 'extras',
+          updatedAt: now,
+          billSplitData: stampedBundle,
+        })
+      )
+    );
+    removeGranularDirtyItem('billSplit', 'billSplit');
+  } catch (err) {
+    console.warn('[AutoBackup] writeGranularBillSplit failed, enqueuing offline:', err);
+    enqueueGranularDirtyItem(
+      { collection: 'billSplit', id: 'billSplit', action: 'upsert', data: stampedBundle, updatedAt: now },
+      uid,
+      isSyncUnlocked
+    );
+  }
+}
+
 export async function flushGranularDirtyQueue(uid: string): Promise<number> {
   if (!uid || !rtdb || !navigator.onLine) return 0;
   const boundUid = localStorage.getItem('mm_bound_account_uid');
@@ -1327,6 +1377,30 @@ export async function flushGranularDirtyQueue(uid: string): Promise<number> {
     if (!item || !item.collection || !item.id) continue;
 
     try {
+      if (item.collection === 'billSplit') {
+        const snap = await get(ref(rtdb, `shared_accounts/g_${uid}_extras/billSplitData`));
+        const remoteBill = snap.val();
+        if (remoteBill && typeof remoteBill === 'object') {
+          importBillSplitBundle(remoteBill, 'merge');
+        }
+        const mergedBundle = loadBillSplitBundle();
+        const mergedNow = syncNow();
+        await update(
+          ref(rtdb, `shared_accounts/g_${uid}_extras`),
+          JSON.parse(
+            JSON.stringify({
+              ownerUid: uid,
+              accountName: 'extras',
+              updatedAt: mergedNow,
+              billSplitData: { ...mergedBundle, updatedAt: mergedBundle.updatedAt || mergedNow },
+            })
+          )
+        );
+        removeGranularDirtyItem(item.collection, item.id);
+        flushedCount++;
+        continue;
+      }
+
       if (item.collection === 'settings') {
         const snap = await get(ref(rtdb, `shared_accounts/g_manifest_${uid}/settings`));
         const remoteUpdated = Number(snap.val()?.updatedAt || 0);
@@ -1500,6 +1574,7 @@ export function attachV4LiveListeners(
     onBudgets?: (items: any[], rawItems: Record<string, any>) => void;
     onTombstones?: (items: Tombstone[], rawItems: Record<string, any>) => void;
     onManifest?: (settings: any, profile: any, smartBudget?: any) => void;
+    onBillSplitData?: (bundle: BillSplitStorageBundle) => void;
   }
 ): () => void {
   if (!uid || !rtdb || (typeof navigator !== 'undefined' && !navigator.onLine)) return () => {};
@@ -1511,6 +1586,7 @@ export function attachV4LiveListeners(
   const catRef = ref(rtdb, `shared_accounts/g_${uid}_categories`);
   const budRef = ref(rtdb, `shared_accounts/g_${uid}_budgets`);
   const tombRef = ref(rtdb, `shared_accounts/g_${uid}_tombstones`);
+  const extrasRef = ref(rtdb, `shared_accounts/g_${uid}_extras/billSplitData`);
 
   const unsubs: (() => void)[] = [];
 
@@ -1574,6 +1650,13 @@ export function attachV4LiveListeners(
     attachListener(tombRef, (val) => {
       const itemsMap = val.items || {};
       callbacks.onTombstones!(Object.values(itemsMap), itemsMap);
+    });
+  }
+  if (callbacks.onBillSplitData) {
+    attachListener(extrasRef, (val) => {
+      if (val && typeof val === 'object') {
+        callbacks.onBillSplitData!(val as BillSplitStorageBundle);
+      }
     });
   }
 

@@ -475,7 +475,7 @@ export interface Tombstone {
 
 
 export interface GranularDirtyQueueItem {
-  collection: 'transactions' | 'recurring' | 'accounts' | 'categories' | 'budgets' | 'settings' | 'profile' | string;
+  collection: 'transactions' | 'recurring' | 'accounts' | 'categories' | 'budgets' | 'settings' | 'profile' | 'billSplit' | string;
   id: string;
   action: 'upsert' | 'delete';
   data?: any;

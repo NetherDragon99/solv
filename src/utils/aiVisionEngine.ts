@@ -187,6 +187,29 @@ export function parseJsonFromAiText(rawText: string): any {
   return JSON.parse(cleaned);
 }
 
+function createLinkedAbortController(timeoutMs: number, externalSignal?: AbortSignal): {
+  controller: AbortController;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  return {
+    controller,
+    cleanup: () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    },
+  };
+}
+
 async function callOpenAiCompatibleVision(params: {
   endpoint: string;
   apiKey: string;
@@ -195,10 +218,13 @@ async function callOpenAiCompatibleVision(params: {
   imageBase64?: string;
   mimeType: string;
   extraHeaders?: Record<string, string>;
+  signal?: AbortSignal;
 }): Promise<any | null> {
   for (const model of params.models) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 18000);
+    if (params.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const { controller, cleanup } = createLinkedAbortController(18000, params.signal);
     try {
       const content: any = params.imageBase64
         ? [
@@ -233,9 +259,12 @@ async function callOpenAiCompatibleVision(params: {
       if (!text) continue;
       return parseJsonFromAiText(text);
     } catch {
+      if (params.signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
       continue;
     } finally {
-      clearTimeout(timer);
+      cleanup();
     }
   }
   return null;
@@ -268,17 +297,25 @@ export async function callMultiProviderVisionJson(params: {
   mimeType?: string;
   useGrounding?: boolean;
   responseSchema?: any;
+  signal?: AbortSignal;
 }): Promise<MultiProviderVisionResult> {
+  const checkAborted = () => {
+    if (params.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+  };
+  checkAborted();
   const mimeType = params.mimeType || 'image/jpeg';
   const cfg = await loadAiRuntimeConfig();
+  checkAborted();
   const models = Array.from(new Set([cfg.model, ...DEFAULT_GEMINI_MODELS].filter(Boolean) as string[]));
 
   let lastErr: any = null;
 
   // Priority 0: Unified Cloudflare Worker (/vision) — zero client keys, zero mobile CPU load
   if (cfg.workerUrl) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 28000);
+    checkAborted();
+    const { controller, cleanup } = createLinkedAbortController(28000, params.signal);
     try {
       const endpoint = `${cfg.workerUrl.replace(/\/+$/, '')}/vision`;
       const res = await fetch(endpoint, {
@@ -306,20 +343,21 @@ export async function callMultiProviderVisionJson(params: {
         lastErr = new Error(`Worker HTTP ${res.status}`);
       }
     } catch (wErr) {
+      checkAborted();
       lastErr = wErr;
     } finally {
-      clearTimeout(timer);
+      cleanup();
     }
   }
 
   // Silent legacy fallback Tier 1: Gemini REST across RTDB / Env keys
   for (const apiKey of cfg.geminiKeys) {
+    checkAborted();
     const keyFingerprint = apiKey.slice(-6);
     const wantGrounding = Boolean(params.useGrounding) && !groundingRejectedKeys.has(keyFingerprint);
 
     const tryGeminiKey = async (enableGrounding: boolean, modelName: string): Promise<any> => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), enableGrounding ? 20000 : 16000);
+      const { controller, cleanup } = createLinkedAbortController(enableGrounding ? 20000 : 16000, params.signal);
       try {
         const parts: any[] = [{ text: params.prompt }];
         if (params.imageBase64) {
@@ -374,17 +412,19 @@ export async function callMultiProviderVisionJson(params: {
         }
         return parsed;
       } finally {
-        clearTimeout(timer);
+        cleanup();
       }
     };
 
     let bailKeyToNextKey = false;
     for (const modelName of models) {
+      checkAborted();
       if (wantGrounding) {
         try {
           const data = await tryGeminiKey(true, modelName);
           return { data, engineUsed: 'gemini_api' };
         } catch (err: any) {
+          checkAborted();
           const st = err?.status;
           if (st === 400 || st === 403 || st === 429 || err?.message?.includes('JSON')) {
             groundingRejectedKeys.add(keyFingerprint);
@@ -400,6 +440,7 @@ export async function callMultiProviderVisionJson(params: {
         const data = await tryGeminiKey(false, modelName);
         return { data, engineUsed: 'gemini_api' };
       } catch (err: any) {
+        checkAborted();
         lastErr = err;
         const st = err?.status;
         if (st === 401 || st === 403 || st === 429) {
@@ -413,6 +454,7 @@ export async function callMultiProviderVisionJson(params: {
 
   // Silent legacy fallback Tier 2: Groq Vision
   for (const groqKey of cfg.groqKeys) {
+    checkAborted();
     const parsed = await callOpenAiCompatibleVision({
       endpoint: 'https://api.groq.com/openai/v1/chat/completions',
       apiKey: groqKey,
@@ -420,12 +462,14 @@ export async function callMultiProviderVisionJson(params: {
       prompt: params.prompt,
       imageBase64: params.imageBase64,
       mimeType,
+      signal: params.signal,
     });
     if (parsed) return { data: parsed, engineUsed: 'groq_vision' };
   }
 
   // Silent legacy fallback Tier 3: OpenRouter Free Vision Models
   for (const orKey of cfg.openrouterKeys) {
+    checkAborted();
     const parsed = await callOpenAiCompatibleVision({
       endpoint: 'https://openrouter.ai/api/v1/chat/completions',
       apiKey: orKey,
@@ -437,15 +481,19 @@ export async function callMultiProviderVisionJson(params: {
         'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://solv.app',
         'X-Title': 'solv',
       },
+      signal: params.signal,
     });
     if (parsed) return { data: parsed, engineUsed: 'openrouter_vision' };
   }
 
   // Silent legacy fallback Tier 4: Firebase AI Logic SDK
+  checkAborted();
   try {
     const { getAI, getGenerativeModel, GoogleAIBackend } = await import('firebase/ai');
+    checkAborted();
     const ai = getAI(app, { backend: new GoogleAIBackend() });
     for (const modelName of models.slice(0, 3)) {
+      checkAborted();
       try {
         const model = getGenerativeModel(ai, {
           model: modelName,
@@ -456,15 +504,18 @@ export async function callMultiProviderVisionJson(params: {
           parts.push({ inlineData: { mimeType, data: params.imageBase64 } });
         }
         const res = await model.generateContent(parts);
+        checkAborted();
         const text = res.response.text()?.trim();
         if (text) {
           return { data: parseJsonFromAiText(text), engineUsed: 'firebase_ai' };
         }
       } catch (fbErr) {
+        checkAborted();
         lastErr = fbErr;
       }
     }
   } catch (sdkErr) {
+    checkAborted();
     lastErr = lastErr || sdkErr;
   }
 

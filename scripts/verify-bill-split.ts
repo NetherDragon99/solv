@@ -53,10 +53,17 @@ import {
 } from '../src/utils/cameraCatalog';
 import {
   BILL_SPLIT_STORAGE_KEY,
+  createBillFromTransaction,
   createOrAppendBillFromScannedItems,
+  deleteBillSession,
+  deleteSavedFriend,
+  deleteSavedGroup,
   getActiveBillDraft,
+  importBillSplitBundle,
   loadBillSplitBundle,
   normalizeBillSession,
+  upsertSavedFriend,
+  upsertSavedGroup,
 } from '../src/utils/billSplitStore';
 import {
   isMessageMatchingWatchedRules,
@@ -1395,6 +1402,75 @@ test('28. Single-unit vs multipack/offer & counterfeit perfume price filtering',
     voteCount: 1,
   });
   assert.equal(bareAi.nextServerPrice, 190);
+});
+
+test('29. Bill Split tombstones prevent deleted bill/friend/group resurrection and createBillFromTransaction seeds linked bill', () => {
+  const memStore = new Map<string, string>();
+  const hadStorage = typeof (globalThis as any).localStorage !== 'undefined';
+  const prevStorage = (globalThis as any).localStorage;
+  if (!hadStorage) {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => memStore.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        memStore.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        memStore.delete(k);
+      },
+      clear: () => memStore.clear(),
+    };
+  }
+  try {
+    (globalThis as any).localStorage.removeItem(BILL_SPLIT_STORAGE_KEY);
+
+    // 1. Create a linked bill from an expense transaction
+    const linkedBill = createBillFromTransaction({
+      txId: 'tx_test_1',
+      title: 'Dinner',
+      amount: 250.5,
+      currency: '£',
+      ownerName: 'Me',
+      icon: '🍽️',
+    });
+    assert.equal(linkedBill.linkedTransactionId, 'tx_test_1');
+    assert.equal(linkedBill.title, 'Dinner');
+    assert.equal(linkedBill.items.length, 1);
+    assert.equal(linkedBill.items[0].name, 'Dinner');
+    assert.equal(linkedBill.items[0].unitPriceMinor, 25050);
+    assert.equal(linkedBill.items[0].qty, 1);
+
+    // Save a friend & group as well
+    const friend = upsertSavedFriend({ name: 'Karim', avatar: '👤' });
+    const group = upsertSavedGroup({ name: 'Weekend Squad', icon: '🎉', memberIds: [friend.id] });
+
+    // Snapshot stale remote payload BEFORE deletion
+    const staleRemoteSnapshot = JSON.parse(JSON.stringify(loadBillSplitBundle()));
+    staleRemoteSnapshot.activeDraftId = linkedBill.id;
+
+    // 2. Delete bill, friend, and group locally -> tombstones recorded
+    deleteBillSession(linkedBill.id);
+    deleteSavedFriend(friend.id);
+    deleteSavedGroup(group.id);
+
+    const afterDelete = loadBillSplitBundle();
+    assert.ok((afterDelete.deletedSessionIds || {})[linkedBill.id] > 0);
+    assert.ok((afterDelete.deletedFriendIds || {})[friend.id] > 0);
+    assert.ok((afterDelete.deletedGroupIds || {})[group.id] > 0);
+
+    // 3. Merging the stale remote snapshot MUST NOT resurrect deleted bill, friend, group, or activeDraftId
+    importBillSplitBundle(staleRemoteSnapshot, 'merge');
+    const afterMerge = loadBillSplitBundle();
+    assert.equal(afterMerge.sessions.some((s) => s.id === linkedBill.id), false);
+    assert.equal(afterMerge.friends.some((f) => f.id === friend.id), false);
+    assert.equal(afterMerge.groups.some((g) => g.id === group.id), false);
+    assert.equal(afterMerge.activeDraftId, null);
+  } finally {
+    if (!hadStorage) {
+      delete (globalThis as any).localStorage;
+    } else {
+      (globalThis as any).localStorage = prevStorage;
+    }
+  }
 });
 
 console.log(`\n[solv] ALL ${passed} BILL SPLIT VERIFICATION SUITES PASSED ✓\n`);

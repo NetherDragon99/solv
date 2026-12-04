@@ -19,6 +19,27 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.13',
+    isBeta: true,
+    releaseDate: 'December 4, 2026',
+    title: {
+      en: 'Beta v2.3.13: Instant Bill Sync, Convert Any Expense to a Bill & Cancelable Camera Scans',
+      ar: 'بيتا v2.3.13: مزامنة فورية للفواتير + تحويل أي مصروف لفاتورة + زر إلغاء أثناء تصوير المنتجات',
+    },
+    highlights: {
+      en: [
+        'Reliable Cloud Sync & Permanent Bill Deletion: Saved bills, friends, and groups now stay synced across your devices automatically, and once you delete a bill it stays gone permanently and never returns when you reopen the app.',
+        'Convert Any Expense to a Bill: Every expense now includes a Convert to Bill switch that reveals a quick button to jump straight into the Bill Split page with the item pre-filled for adding people and sharing.',
+        'Cancel & Retake Anytime While Scanning: While the camera is analyzing a photo, tap Cancel & Retake to stop the scan and shoot again immediately—and pressing your phone Back button cancels the active scan first before closing the camera.',
+      ],
+      ar: [
+        'مزامنة فورية ومسح نهائي للفواتير: صفحة الفواتير والأصدقاء والمجموعات بقت تتزامن تلقائياً أول بأول على حسابك، وأي فاتورة تمسحها بتتمسح نهائياً ومستحيل ترجع تاني لما تقفل التطبيق وتفتحه.',
+        'تحويل أي مصروف لفاتورة بضغطة واحدة: في خيارات أي معاملة مصروف دلوقتي تقدر تفعّل اختيار "تحويل المعاملة لفاتورة" وهيظهرلك زرار يفتحلك صفحة الفاتورة فوراً عشان تقسّمها وتتحكم فيها براحتك.',
+        'إلغاء المسح وإعادة التصوير بالكاميرا: أثناء ما الصورة بتتحلل، تقدر تدوس على زرار "إلغاء وإعادة التصوير" عشان توقف البحث وتصور تاني فوراً، ولو دوست زرار الرجوع في الموبايل بيلغي التحليل الأول قبل ما يخرج من الكاميرا.',
+      ],
+    },
+  },
+  {
     version: '2.3.12',
     isBeta: true,
     releaseDate: 'December 4, 2026',

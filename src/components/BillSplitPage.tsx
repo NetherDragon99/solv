@@ -175,20 +175,48 @@ export const BillSplitPage: React.FC = () => {
       processPendingCloudBillDeletions().catch(() => {});
     };
     const onOffline = () => setIsOffline(true);
+    const onBillSplitsUpdated = (e: Event) => {
+      if (!mounted) return;
+      const source = (e as CustomEvent)?.detail?.source;
+      if (source !== 'remote') return;
+      const bundle = loadBillSplitBundle();
+      const curId = sessionRef.current.id;
+      if (bundle.deletedSessionIds?.[curId]) {
+        isApplyingRemoteRef.current = true;
+        hasInteractedRef.current = false;
+        setSession(getActiveBillDraft() || makeFreshSession());
+        return;
+      }
+      const remoteMatch = bundle.sessions.find((s) => s.id === curId);
+      if (
+        remoteMatch &&
+        (remoteMatch.updatedAt || 0) > (sessionRef.current.updatedAt || 0)
+      ) {
+        isApplyingRemoteRef.current = true;
+        setSession(remoteMatch);
+      }
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    window.addEventListener('bill_splits_updated', onBillSplitsUpdated);
 
     return () => {
       mounted = false;
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      window.removeEventListener('bill_splits_updated', onBillSplitsUpdated);
       flushBillSplitPersist();
     };
-  }, []);
+  }, [makeFreshSession]);
 
-  // Debounced auto-save draft whenever session changes (never mutate frozen snapshots)
+  // Debounced auto-save draft whenever session changes (never mutate frozen snapshots or resurrect deleted bills)
   useEffect(() => {
+    if (isApplyingRemoteRef.current) {
+      isApplyingRemoteRef.current = false;
+      return;
+    }
     if (!hasInteractedRef.current || session.isFrozenSnapshot) return;
+    if (loadBillSplitBundle().deletedSessionIds?.[session.id]) return;
     const shouldPersist =
       session.items.length > 0 ||
       session.people.length > 1 ||

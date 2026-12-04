@@ -1200,13 +1200,14 @@ export async function callGeminiJsonPrompt(
   prompt: string,
   imageBase64?: string,
   mimeType: string = 'image/jpeg',
-  options?: { useGrounding?: boolean }
+  options?: { useGrounding?: boolean; signal?: AbortSignal }
 ): Promise<any> {
   const res = await callMultiProviderVisionJson({
     prompt,
     imageBase64,
     mimeType,
     useGrounding: options?.useGrounding,
+    signal: options?.signal,
   });
   return res.data;
 }
@@ -1484,16 +1485,18 @@ export function resolvePromptCurrencyLabel(currencySymbol: string): string {
   return clean;
 }
 
-async function fetchDirectOpenPrices(barcode: string): Promise<LivePriceSnippet[]> {
+async function fetchDirectOpenPrices(barcode: string, externalSignal?: AbortSignal): Promise<LivePriceSnippet[]> {
   if (!/^\d{8,14}$/.test(barcode)) return [];
+  if (externalSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3200);
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3200);
     const res = await fetch(
       `https://prices.openfoodfacts.org/api/v1/prices?product_code=${encodeURIComponent(barcode)}&currency=EGP&page_size=4`,
       { signal: controller.signal }
     );
-    clearTimeout(timer);
     if (!res.ok) return [];
     const data = await res.json();
     const items = Array.isArray(data?.items) ? data.items : [];
@@ -1507,28 +1510,37 @@ async function fetchDirectOpenPrices(barcode: string): Promise<LivePriceSnippet[
         prices: [Number(it.price)],
       }));
   } catch {
+    if (externalSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
     return [];
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
 async function fetchLiveRetailSnippetsBatch(
-  queries: LiveSearchQueryItem[]
+  queries: LiveSearchQueryItem[],
+  externalSignal?: AbortSignal
 ): Promise<LivePriceSnippet[][]> {
+  if (externalSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (queries.length === 0) return [];
   if (typeof navigator !== 'undefined' && !navigator.onLine) return queries.map(() => []);
 
   const cfg = await fetchCameraAiConfigInMemory();
+  if (externalSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const relayUrl = cfg.priceSearchUrl;
 
   const openPricesPromise = Promise.all(
-    queries.map((q) => (q.barcode ? fetchDirectOpenPrices(q.barcode) : Promise.resolve([])))
+    queries.map((q) => (q.barcode ? fetchDirectOpenPrices(q.barcode, externalSignal) : Promise.resolve([])))
   );
 
   const relayPromise: Promise<LivePriceSnippet[][]> = relayUrl
     ? (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 11500);
+        const onExternalAbort = () => controller.abort();
+        externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
         try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 11500);
           // text/plain avoids CORS OPTIONS preflight failures on Google Apps Script Web Apps
           const res = await fetch(relayUrl, {
             method: 'POST',
@@ -1536,7 +1548,6 @@ async function fetchLiveRetailSnippetsBatch(
             body: JSON.stringify({ items: queries.slice(0, 6) }),
             signal: controller.signal,
           });
-          clearTimeout(timer);
           if (!res.ok) return queries.map(() => []);
           const data = await res.json();
           const rows = Array.isArray(data?.results) ? data.results : [];
@@ -1544,7 +1555,11 @@ async function fetchLiveRetailSnippetsBatch(
             Array.isArray(rows[i]?.snippets) ? (rows[i].snippets as LivePriceSnippet[]) : []
           );
         } catch {
+          if (externalSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
           return queries.map(() => []);
+        } finally {
+          clearTimeout(timer);
+          externalSignal?.removeEventListener('abort', onExternalAbort);
         }
       })()
     : Promise.resolve(queries.map(() => []));
@@ -1951,7 +1966,9 @@ async function verifyPricesWithGeminiGrounding(params: {
   itemKind?: string;
   language: 'ar' | 'en';
   currencySymbol: string;
+  signal?: AbortSignal;
 }): Promise<PriceConsensusCandidate[]> {
+  if (params.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (isGroundingRejected()) return [];
   if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -1983,7 +2000,10 @@ Return ONLY valid JSON:
 }`;
 
   try {
-    const res = await callGeminiJsonPrompt(prompt, undefined, 'image/jpeg', { useGrounding: true });
+    const res = await callGeminiJsonPrompt(prompt, undefined, 'image/jpeg', {
+      useGrounding: true,
+      signal: params.signal,
+    });
     const rawObs: any[] = Array.isArray(res?.observations) ? res.observations : [];
     const targetSizeNum = extractSizeNumeric(params.sizeLabel || params.name);
     return extractAndFilterObservations(rawObs, {
@@ -1993,6 +2013,7 @@ Return ONLY valid JSON:
       packagingType: pkg,
     });
   } catch {
+    if (params.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     return [];
   }
 }
@@ -2166,9 +2187,17 @@ export async function analyzePhotoItemsWithAi(params: {
   language: 'ar' | 'en';
   currencySymbol: string;
   onProgress?: (update: CameraScanProgressUpdate) => void;
+  signal?: AbortSignal;
 }): Promise<AiRecognizedMultiResult> {
+  const throwIfAborted = () => {
+    if (params.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+  };
+  throwIfAborted();
   const isAr = params.language === 'ar';
   const emitProgress = (u: CameraScanProgressUpdate) => {
+    if (params.signal?.aborted) return;
     try {
       params.onProgress?.(u);
     } catch {}
@@ -2265,10 +2294,13 @@ Return ONLY valid JSON:
 
   let raw: any = null;
   try {
+    throwIfAborted();
     raw = await callGeminiJsonPrompt(stage1Prompt, params.base64, params.mimeType, {
       useGrounding: false,
+      signal: params.signal,
     });
   } catch (err) {
+    throwIfAborted();
     // Fast zero-CPU fallback when barcode identity is already known locally or on Worker/relay
     if (params.knownBarcode) {
       const cleanBarcode = params.knownBarcode.trim();
@@ -2530,7 +2562,9 @@ Return ONLY valid JSON:
           sizeNum: extractSizeNumeric(it.sizeLabel || it.name),
         };
       });
-      const snippetLists = await fetchLiveRetailSnippetsBatch(queries);
+      throwIfAborted();
+      const snippetLists = await fetchLiveRetailSnippetsBatch(queries, params.signal);
+      throwIfAborted();
       const itemsWithSnippets = needsLiveIndices
         .map((origIdx, qIdx) => ({
           origIdx,
@@ -2579,7 +2613,11 @@ Return ONLY valid JSON:
     }
   ]
 }`;
-        const stage2Raw = await callGeminiJsonPrompt(stage2Prompt);
+        throwIfAborted();
+        const stage2Raw = await callGeminiJsonPrompt(stage2Prompt, undefined, 'image/jpeg', {
+          signal: params.signal,
+        });
+        throwIfAborted();
         const refinedList = Array.isArray(stage2Raw?.refined) ? stage2Raw.refined : [];
         for (const r of refinedList) {
           const idx = Number(r?.index);
@@ -2689,9 +2727,11 @@ Return ONLY valid JSON:
                 itemKind: it.itemKind,
                 language: params.language,
                 currencySymbol: params.currencySymbol,
+                signal: params.signal,
               });
             })
           );
+          throwIfAborted();
 
           needGroundingIndices.forEach((origIdx, gIdx) => {
             const grounded = groundedResults[gIdx] || [];
@@ -2729,9 +2769,11 @@ Return ONLY valid JSON:
         }
       }
     } catch {
+      throwIfAborted();
       // Non-fatal: gracefully keep Stage 1 estimates
     }
   }
+  throwIfAborted();
 
   if (normalizedItems.length === 0) {
     normalizedItems.push({
@@ -2781,6 +2823,8 @@ export async function analyzeItemPhotoWithAi(params: {
   knownBarcode?: string;
   language: 'ar' | 'en';
   currencySymbol: string;
+  onProgress?: (update: CameraScanProgressUpdate) => void;
+  signal?: AbortSignal;
 }): Promise<AiRecognizedObjectResult> {
   const multi = await analyzePhotoItemsWithAi(params);
   const first = multi.items[0];

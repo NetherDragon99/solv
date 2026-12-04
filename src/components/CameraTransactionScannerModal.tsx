@@ -138,10 +138,15 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
   const [processingLabel, setProcessingLabel] = useState<string>('');
   const [scanProgress, setScanProgress] = useState<CameraScanProgressUpdate | null>(null);
   const isMountedRef = useRef<boolean>(true);
+  const scanRunIdRef = useRef<number>(0);
+  const scanAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      scanRunIdRef.current += 1;
+      scanAbortRef.current?.abort();
+      scanAbortRef.current = null;
     };
   }, []);
   const [frozenFrameUrl, setFrozenFrameUrl] = useState<string | null>(null);
@@ -183,6 +188,27 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       onOpenPrefilledTransaction(draft);
     },
     [onOpenPrefilledTransaction, onReturnScanResult]
+  );
+
+  const handleCancelProcessing = useCallback(() => {
+    scanRunIdRef.current += 1;
+    if (scanAbortRef.current) {
+      scanAbortRef.current.abort();
+      scanAbortRef.current = null;
+    }
+    setIsProcessing(false);
+    setProcessingLabel('');
+    setScanProgress(null);
+    setFrozenFrameUrl(null);
+    setDetectedCode(null);
+    setCameraRestartTick((k) => k + 1);
+    showToast(t('camScanCancelledToast'), 'info');
+  }, [showToast, t]);
+
+  useBackInterceptor(
+    'cam_processing_cancel',
+    isOpen && isProcessing,
+    handleCancelProcessing
   );
 
   useBackInterceptor(
@@ -250,14 +276,15 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     hydrateProductCatalogFromIndexedDB().catch(() => {});
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (showGuide) setShowGuide(false);
+        if (isProcessing) handleCancelProcessing();
+        else if (showGuide) setShowGuide(false);
         else if (offlineCapturePendingChoice) setOfflineCapturePendingChoice(null);
         else onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, showGuide, offlineCapturePendingChoice, onClose]);
+  }, [isOpen, isProcessing, handleCancelProcessing, showGuide, offlineCapturePendingChoice, onClose]);
 
   const applyTrackTorch = useCallback(async (enabled: boolean): Promise<boolean> => {
     const track = streamRef.current?.getVideoTracks?.()[0];
@@ -302,11 +329,18 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
 
   useEffect(() => {
     if (!isOpen) {
+      scanRunIdRef.current += 1;
+      if (scanAbortRef.current) {
+        scanAbortRef.current.abort();
+        scanAbortRef.current = null;
+      }
       stopCamera();
       setDetectedCode(null);
       setOfflineCapturePendingChoice(null);
       setFrozenFrameUrl(null);
       setIsProcessing(false);
+      setProcessingLabel('');
+      setScanProgress(null);
       setShowBasketReview(false);
       setBasketItems([]);
       setIsMultiBasketMode(false);
@@ -718,6 +752,13 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     const cleanCode = String(rawCodeToUse || '').trim();
     if (!cleanCode || isProcessing) return;
 
+    const runId = ++scanRunIdRef.current;
+    scanAbortRef.current?.abort();
+    const abortController = new AbortController();
+    scanAbortRef.current = abortController;
+    const isRunStale = () =>
+      !isMountedRef.current || scanRunIdRef.current !== runId || abortController.signal.aborted;
+
     const addToBasketMode = isMultiBasketMode || basketItems.length > 0;
     setIsProcessing(true);
     setProcessingLabel(t('camCheckingCodeMsg'));
@@ -738,9 +779,11 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     if (videoRef.current && videoRef.current.videoWidth > 0) {
       try {
         captured = await processCapturedCanvasOrFile(videoRef.current);
+        if (isRunStale()) return;
         setFrozenFrameUrl(`data:${captured.mimeType};base64,${captured.base64}`);
       } catch {}
     }
+    if (isRunStale()) return;
     setDetectedCode(null);
     stopCamera();
 
@@ -767,6 +810,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             : undefined,
         });
         const serverHit = await lookupProductFromServerAndGlobal(cleanCode);
+        if (isRunStale()) return;
         if (serverHit) {
           resolvedEntry = serverHit;
         }
@@ -844,6 +888,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
               priceSourceCount: liveHit.priceSourceCount,
               liveReferencePrice: liveHit.price,
             }).catch(() => {});
+            if (isRunStale()) return;
           }
         } else if (
           isOnline &&
@@ -861,6 +906,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             language: settings.language,
             currencySymbol,
           }).catch(() => null);
+          if (isRunStale()) return;
           if (liveHit && liveHit.price > 0 && Math.abs(liveHit.price - effectiveSavedPrice) >= 0.5) {
             liveMarketPrice = liveHit.price;
             if (!resolvedSourceLabel && liveHit.priceSourceLabel) {
@@ -869,6 +915,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           }
         }
 
+        if (isRunStale()) return;
         if (addToBasketMode) {
           appendBasketItems(
             [
@@ -988,7 +1035,15 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           knownBarcode: cleanCode,
           language: settings.language,
           currencySymbol,
+          signal: abortController.signal,
+          onProgress: (update) => {
+            if (!isRunStale()) {
+              setScanProgress(update);
+              setProcessingLabel(update.label);
+            }
+          },
         });
+        if (isRunStale()) return;
 
         // Upgrade any matching temporary code (TMP-*) with this real barcode!
         const tempCandidate = findLocalProductByVisualOrName(captured.visualHash, aiRes.name);
@@ -1000,6 +1055,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             visualHash: captured.visualHash,
             thumbnailDataUrl: captured.thumbnailDataUrl,
           });
+          if (isRunStale()) return;
         }
 
         const saved = await persistCatalogProductDecision({
@@ -1018,6 +1074,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           priceSourceLabel: aiRes.priceSourceLabel,
           liveReferencePrice: aiRes.priceSource === 'live_search' ? aiRes.estimatedPrice : undefined,
         });
+        if (isRunStale()) return;
 
         const confirmedTempPrice =
           tempCandidate?.priceConfirmed && tempCandidate.localPrice > 0
@@ -1121,18 +1178,31 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         },
       });
     } catch {
+      if (isRunStale()) return;
       showToast(t('camScanFailedToast'), 'error');
       setFrozenFrameUrl(null);
       setCameraRestartTick((k) => k + 1);
     } finally {
-      setIsProcessing(false);
-      setScanProgress(null);
+      if (scanRunIdRef.current === runId) {
+        if (scanAbortRef.current === abortController) {
+          scanAbortRef.current = null;
+        }
+        setIsProcessing(false);
+        setScanProgress(null);
+      }
     }
   };
 
   // Handler 2: User captures a real photo (Product / Ticket / Device / Anything) or picks from gallery
   const handleCapturePhotoSource = async (source: HTMLVideoElement | File) => {
     if (isProcessing) return;
+    const runId = ++scanRunIdRef.current;
+    scanAbortRef.current?.abort();
+    const abortController = new AbortController();
+    scanAbortRef.current = abortController;
+    const isRunStale = () =>
+      !isMountedRef.current || scanRunIdRef.current !== runId || abortController.signal.aborted;
+
     const priorDetectedBarcode = detectedCode?.rawValue;
     setIsProcessing(true);
     setProcessingLabel(t('camAnalyzingAiMsg'));
@@ -1149,14 +1219,14 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         if (lit) {
           await new Promise((resolve) => window.setTimeout(resolve, 280));
         }
-        if (!streamRef.current) {
-          setIsProcessing(false);
+        if (isRunStale() || !streamRef.current) {
           return;
         }
       }
 
       // Immediately freeze the captured image and STOP the live camera stream before AI analysis!
       const processed = await processCapturedCanvasOrFile(source);
+      if (isRunStale()) return;
       setFrozenFrameUrl(`data:${processed.mimeType};base64,${processed.base64}`);
       setDetectedCode(null);
       stopCamera();
@@ -1172,6 +1242,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           }
         } catch {}
       }
+      if (isRunStale()) return;
 
       // Fast local visual match check (works even offline if photographed before!)
       const addToBasketMode = isMultiBasketMode || basketItems.length > 0;
@@ -1240,17 +1311,19 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         knownBarcode: embeddedBarcode,
         language: settings.language,
         currencySymbol,
+        signal: abortController.signal,
         onProgress: (update) => {
-          if (isMountedRef.current) {
+          if (!isRunStale()) {
             setScanProgress(update);
             setProcessingLabel(update.label);
           }
         },
       });
+      if (isRunStale()) return;
 
       // Brief crisp 100% completion beat (~480ms) so the user sees final recognized results before entering tx modal
       await new Promise((resolve) => window.setTimeout(resolve, 480));
-      if (!isMountedRef.current) return;
+      if (isRunStale()) return;
 
       const isSingleStandalone =
         aiMulti.items.length === 1 && !addToBasketMode && (aiMulti.items[0].quantity || 1) === 1;
@@ -1337,6 +1410,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
           priceSourceCount: aiRes.priceSourceCount ?? existingMatch?.priceSourceCount,
           liveReferencePrice: aiRes.priceSource === 'live_search' ? aiRes.unitPrice : undefined,
         });
+        if (isRunStale()) return;
 
         onClose();
         dispatchCameraResult({
@@ -1493,6 +1567,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         });
       }
 
+      if (isRunStale()) return;
       setBasketTxType(aiMulti.transactionType);
       // Automatically open Review Sheet when multiple items or qty > 1 detected in one shot; stay shooting if sequential 1-item basket
       appendBasketItems(
@@ -1500,12 +1575,18 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         aiMulti.items.length > 1 || (aiMulti.items[0]?.quantity || 1) > 1
       );
     } catch {
+      if (isRunStale()) return;
       showToast(t('camScanFailedToast'), 'error');
       setFrozenFrameUrl(null);
       setCameraRestartTick((k) => k + 1);
     } finally {
-      setIsProcessing(false);
-      setScanProgress(null);
+      if (scanRunIdRef.current === runId) {
+        if (scanAbortRef.current === abortController) {
+          scanAbortRef.current = null;
+        }
+        setIsProcessing(false);
+        setScanProgress(null);
+      }
     }
   };
 
@@ -1914,6 +1995,23 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
                           </div>
                         )}
                       </div>
+                    )}
+
+                    {/* Cancel & Retake Button while analyzing */}
+                    {p.stage !== 'done' && (
+                      <button
+                        type="button"
+                        onClick={handleCancelProcessing}
+                        className="w-full min-h-[44px] px-4 py-2.5 rounded-[14px] border text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer"
+                        style={{
+                          backgroundColor: 'color-mix(in srgb, var(--status-danger) 12%, var(--bg-tertiary))',
+                          borderColor: 'color-mix(in srgb, var(--status-danger) 38%, transparent)',
+                          color: 'var(--status-danger)',
+                        }}
+                      >
+                        <X className="w-4 h-4 shrink-0" />
+                        <span>{t('camCancelScanBtn')}</span>
+                      </button>
                     )}
                   </div>
                 </div>

@@ -18,6 +18,8 @@ import { getLocalizedCurrencySymbol } from '../utils/currencies';
 import { ShareFolder } from '../utils/shareFolders';
 import { lookupLiveRetailPriceForKnownItem, persistCatalogProductDecision } from '../utils/cameraCatalog';
 import { markSmsMessageAccepted } from '../utils/smsInboxStore';
+import { createBillFromTransaction, getBillSessionById, saveBillSession } from '../utils/billSplitStore';
+import { getRealCurrentUser } from '../utils/firebase';
 import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 import {
   allocateSettlementByPriority,
@@ -238,6 +240,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [inlineScanDraft, setInlineScanDraft] = useState<PendingTxPrefillDraft | null>(null);
   const [pendingInModalScanConflict, setPendingInModalScanConflict] = useState<PendingTxPrefillDraft | null>(null);
   const [isRefreshingScanPrice, setIsRefreshingScanPrice] = useState<boolean>(false);
+  const [convertToBillEnabled, setConvertToBillEnabled] = useState<boolean>(false);
 
   const effectiveProductDraft = !isSharedMode ? (inlineScanDraft ?? pendingTxDraft) : null;
 
@@ -664,6 +667,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setPendingRecurringEdit(null);
       setPendingTxRecurringScope(null);
       setShowWithdrawalPrompt(false);
+      setConvertToBillEnabled(false);
       setActiveKeypadTarget('amount');
       return;
     }
@@ -711,6 +715,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         )
       );
       setIsSalary(Boolean(activeEditingTx.isSalary));
+      setConvertToBillEnabled(Boolean(!isSharedMode && activeEditingTx.billSplit?.id));
       const destAcc = accounts.find((a) => a.id === activeEditingTx.toAccountId);
       const destIsSavingsOrInv = destAcc?.accountRole === 'savings' || destAcc?.accountRole === 'investment';
       setIsSavingsAllocation(
@@ -932,6 +937,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setDebtEntriesDraft([{ id: 'de_0', personName: '', amountStr: '' }]);
       setSelectedSettlementKeys([]);
       setActivePersonSuggestIdx(null);
+      setConvertToBillEnabled(false);
     } else {
       const draft = !isSharedMode ? pendingTxDraft : null;
       const initType: TransactionType = draft?.type || 'expense';
@@ -1041,6 +1047,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         setSelectedSettlementKeys([]);
       }
       setActivePersonSuggestIdx(null);
+      setConvertToBillEnabled(false);
       setIsRecurring(Boolean(!isSharedMode && defaultTxIsRecurring));
       setRecurringFrequency('monthly');
       setSavedSimpleFrequency('monthly');
@@ -2031,8 +2038,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
   if (!effectiveIsOpen) return null;
 
-  const executeSave = (chosenWithdrawalChoice?: SavingsWithdrawalChoice) => {
-    if (!canSave) return;
+  const executeSave = (chosenWithdrawalChoice?: SavingsWithdrawalChoice, options?: { openAsBill?: boolean }) => {
+    const allowBillConvertSave = Boolean(
+      options?.openAsBill && type === 'expense' && !isSharedMode && !editingRecurring && numericAmount > 0
+    );
+    if (!canSave && !allowBillConvertSave) return;
 
     const finalAccountId = accountId || selectedAccount?.id || '';
     const finalToAccountId = type === 'transfer' ? (toAccountId || selectedToAccount?.id || '') : undefined;
@@ -2254,17 +2264,46 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       }
     };
 
+    let billToOpenId: string | null = null;
+    const prepareConvertedBill = () => {
+      const existingBill = editingTx?.billSplit?.id ? getBillSessionById(editingTx.billSplit.id) : null;
+      if (existingBill) {
+        return { targetBillId: existingBill.id, newBill: null, billRef: editingTx!.billSplit };
+      }
+      const billTitle = description.trim() || selectedCategory?.name || (isArabic ? 'فاتورة' : 'Bill');
+      const realFb = getRealCurrentUser();
+      const newBill = createBillFromTransaction({
+        txId: editingTx ? editingTx.id : '',
+        title: billTitle,
+        amount: numericAmount,
+        currency: currencySymbol,
+        ownerName: settings.userProfile?.name || (isArabic ? 'أنا' : 'Me'),
+        ownerAvatar: settings.userProfile?.avatarEmoji || '👤',
+        ownerPhotoURL: settings.userProfile?.customAvatarUrl || realFb?.photoURL || undefined,
+        ownerUid: realFb?.uid || settings.userProfile?.uid,
+        ownerNumericId: settings.userProfile?.numericId,
+        icon: selectedCategory?.icon || '🧾',
+      });
+      const billRef = {
+        id: newBill.id,
+        title: newBill.title,
+        myShareMinor: Math.round(numericAmount * 100),
+        paidTotalMinor: Math.round(numericAmount * 100),
+      };
+      return { targetBillId: newBill.id, newBill, billRef };
+    };
+
     if (editingTx) {
-      const updatedTxObj: Transaction = {
+      const baseUpdatedTxObj: Transaction = {
         ...editingTx,
         ...payload,
       };
 
       // Editing a transaction linked to an existing recurring rule
-      if (!isSharedMode && linkedRecurringRule) {
+      if (!isSharedMode && linkedRecurringRule && (!allowBillConvertSave || isModified)) {
         if (!isRecurring) {
           setPendingTxRecurringScope({
-            txPayload: updatedTxObj,
+            txPayload: baseUpdatedTxObj,
             updatedRule: {
               ...linkedRecurringRule,
               ...buildRecurringFieldsPayload(),
@@ -2274,7 +2313,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           return;
         }
         setPendingTxRecurringScope({
-          txPayload: updatedTxObj,
+          txPayload: baseUpdatedTxObj,
           updatedRule: {
             ...linkedRecurringRule,
             ...buildRecurringFieldsPayload(),
@@ -2283,6 +2322,14 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         });
         return;
       }
+
+      const billPrep = allowBillConvertSave ? prepareConvertedBill() : null;
+      if (billPrep) {
+        billToOpenId = billPrep.targetBillId;
+      }
+      const updatedTxObj: Transaction = billPrep?.billRef
+        ? { ...baseUpdatedTxObj, billSplit: billPrep.billRef }
+        : baseUpdatedTxObj;
 
       // Editing an ordinary transaction
       if (!isSharedMode && isRecurring) {
@@ -2305,11 +2352,29 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       } else {
         updateTransaction(updatedTxObj);
       }
+      if (billPrep?.newBill) {
+        saveBillSession(
+          { ...billPrep.newBill, linkedTransactionId: editingTx.id },
+          { asActiveDraft: true, immediate: true }
+        );
+      }
       if (inlineScanDraft) {
         persistDraftProducts(inlineScanDraft);
       }
     } else {
-      const createdTxId = addTransaction(payload);
+      const billPrep = allowBillConvertSave ? prepareConvertedBill() : null;
+      if (billPrep) {
+        billToOpenId = billPrep.targetBillId;
+      }
+      const createdTxId = addTransaction(
+        billPrep?.billRef ? { ...payload, billSplit: billPrep.billRef } : payload
+      );
+      if (billPrep?.newBill) {
+        saveBillSession(
+          { ...billPrep.newBill, linkedTransactionId: createdTxId },
+          { asActiveDraft: true, immediate: true }
+        );
+      }
       persistDraftProducts(effectiveProductDraft);
       if (!isSharedMode && pendingTxDraft?.smsMessageId) {
         markSmsMessageAccepted(pendingTxDraft.smsMessageId, createdTxId);
@@ -2371,6 +2436,25 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
     setShowWithdrawalPrompt(false);
     closeAddTxModal();
+    if (billToOpenId) {
+      const targetId = billToOpenId;
+      window.setTimeout(() => openBillSplit(targetId), 190);
+    }
+  };
+
+  const handleOpenOrConvertToBill = () => {
+    if (type !== 'expense' || isSharedMode || editingRecurring) return;
+    if (numericAmount <= 0) {
+      showToast(t('txConvertToBillAmountReq'), 'error');
+      return;
+    }
+    const linkedBillId = editingTx?.billSplit?.id;
+    if (linkedBillId && getBillSessionById(linkedBillId) && !canSave) {
+      handleAnimatedClose();
+      window.setTimeout(() => openBillSplit(linkedBillId), 190);
+      return;
+    }
+    executeSave(savingsWithdrawalChoice, { openAsBill: true });
   };
 
   const handleSave = () => {
@@ -4919,6 +5003,63 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                         )}
                       </div>
                     )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Optional Convert Expense Transaction to Bill Split Section */}
+          {type === 'expense' && !isSharedMode && !editingRecurring && (
+            <div className="pt-1">
+              <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 overflow-hidden">
+                <div className="flex items-center justify-between px-3.5 py-2.5 gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1 text-left rtl:text-right">
+                    <div
+                      className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
+                        convertToBillEnabled
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      <ReceiptText className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-white truncate">
+                        {t('txConvertToBillTitle')}
+                      </div>
+                      <div className="text-[10px] text-zinc-400 truncate">
+                        {t('txConvertToBillDesc')}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={convertToBillEnabled}
+                    onClick={() => setConvertToBillEnabled((prev) => !prev)}
+                    className={`w-10 h-6 rounded-full p-0.5 transition cursor-pointer shrink-0 flex items-center ${
+                      convertToBillEnabled ? 'bg-emerald-500 justify-end' : 'bg-zinc-700 justify-start'
+                    }`}
+                  >
+                    <span className="w-5 h-5 rounded-full bg-white shadow transition-transform" />
+                  </button>
+                </div>
+
+                {convertToBillEnabled && (
+                  <div className="px-3.5 pb-3 pt-1 border-t border-zinc-800/80">
+                    <button
+                      type="button"
+                      onClick={handleOpenOrConvertToBill}
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-bold text-emerald-300 flex items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer"
+                    >
+                      <ReceiptText className="w-4 h-4 shrink-0" />
+                      <span>
+                        {editingTx?.billSplit?.id && getBillSessionById(editingTx.billSplit.id)
+                          ? t('billOpenFromTransaction')
+                          : t('txOpenConvertedBillBtn')}
+                      </span>
+                    </button>
                   </div>
                 )}
               </div>
