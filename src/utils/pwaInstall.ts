@@ -5,6 +5,7 @@
  */
 
 import { isCurrentChannelCacheName, isRegistrationForCurrentChannel } from './channel';
+import { isNativeShell } from '../platform/runtime';
 
 export interface InstallPwaOptions {
   isArabic?: boolean;
@@ -20,6 +21,7 @@ export interface OfflineReadinessStatus {
 
 export function isStandaloneApp(): boolean {
   if (typeof window === 'undefined') return false;
+  if (isNativeShell()) return true;
   return (
     window.matchMedia('(display-mode: standalone)').matches ||
     window.matchMedia('(display-mode: fullscreen)').matches ||
@@ -31,6 +33,9 @@ export function isStandaloneApp(): boolean {
  * Checks whether the current channel's Service Worker is active AND its Workbox precache holds index.html.
  */
 export async function getOfflineReadinessStatus(): Promise<OfflineReadinessStatus> {
+  if (isNativeShell()) {
+    return { isReady: true, cachedCount: 1, swActive: false };
+  }
   if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('caches' in window)) {
     return { isReady: false, cachedCount: 0, swActive: false };
   }

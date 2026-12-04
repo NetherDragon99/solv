@@ -27,6 +27,7 @@ import { CURRENT_APP_VERSION, formatFullVersionWithBuild } from '../utils/versio
 import { auth, loginWithGoogle } from '../utils/firebase';
 import { signOut } from 'firebase/auth';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { openInstallChoice } from '../utils/installChoice';
 import { getSmartBudgetBadgeStatus } from '../utils/smartBudgetEngine';
 import { summarizeDebts } from '../utils/debts';
 
@@ -85,8 +86,8 @@ export const Sidebar: React.FC = () => {
       });
   };
 
-  const handleDirectInstallClick = async () => {
-    await triggerPwaInstall();
+  const handleDirectInstallClick = () => {
+    openInstallChoice();
   };
 
   const [isClosing, setIsClosing] = useState(false);
@@ -721,16 +722,21 @@ export const Sidebar: React.FC = () => {
             </div>
 
             {isPwaInstalled ? (
-              <div className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-zinc-900 border border-zinc-800 text-xs">
+              <button
+                type="button"
+                onClick={handleDirectInstallClick}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-zinc-900 hover:bg-zinc-800/80 border border-zinc-800 text-xs transition cursor-pointer"
+              >
                 <div className="flex items-center gap-2 text-emerald-400 font-medium">
                   <Check className="w-4 h-4 shrink-0" />
                   <span>
                     {isArabic
-                      ? 'مثبت على الشاشة الرئيسية ✓'
-                      : 'Installed on Home Screen ✓'}
+                      ? 'solv مثبّت ✓ (مشاركة / نسخ أخرى)'
+                      : 'solv Installed ✓ (Share / Versions)'}
                   </span>
                 </div>
-              </div>
+                <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              </button>
             ) : (
               <button
                 type="button"
@@ -738,7 +744,7 @@ export const Sidebar: React.FC = () => {
                 className="w-full min-h-[44px] py-2.5 text-xs font-bold flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 active:scale-95 text-black shadow-lg shadow-emerald-950/50 transition cursor-pointer"
               >
                 <Download className="w-4 h-4 shrink-0" />
-                <span>{isArabic ? 'تثبيت solv على الجهاز' : 'Install solv App'}</span>
+                <span>{isArabic ? 'تحميل وتثبيت solv' : 'Download & Install solv'}</span>
               </button>
             )}
 

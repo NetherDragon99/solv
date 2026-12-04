@@ -6,6 +6,7 @@
  */
 
 import { registerSW } from 'virtual:pwa-register';
+import { isNativeShell } from '../platform/runtime';
 import { getItemFromIndexedDB, saveItemToIndexedDB, saveFullDataToIndexedDB } from './indexedDB';
 import { loadInitialData } from './storage';
 import { loadRecurringTransactions } from './recurring';
@@ -50,7 +51,7 @@ let isUpdateReadyState = false;
  * and NEVER redirected offline to an uncached Beta route.
  */
 export function reconcileBetaChannelStartup(): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || isNativeShell()) return;
   try {
     if (IS_BETA_BUILD) {
       // Explicitly launched inside Beta: always lock local channel preference to beta
@@ -96,7 +97,7 @@ export function reconcileBetaChannelStartup(): void {
  * Only runs when Cache Storage is available and skips on errors silently.
  */
 export async function purgeOtherChannelCaches(): Promise<void> {
-  if (typeof window === 'undefined' || !('caches' in window)) return;
+  if (typeof window === 'undefined' || isNativeShell() || !('caches' in window)) return;
   // Throttle: only run once per browser session to avoid startup latency
   const SESSION_KEY = `mm_cache_purge_done_${IS_BETA_BUILD ? 'beta' : 'stable'}`;
   try {
@@ -375,6 +376,8 @@ export function getIsUpdateReady(): boolean {
 
 export function initPwaAutoUpdate(onRefreshCallback?: () => void): void {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  // Service Workers are NEVER registered inside native shells (Capacitor / Tauri).
+  if (isNativeShell()) return;
 
   try {
     updateServiceWorkerFn = registerSW({

@@ -19,6 +19,27 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.14',
+    isBeta: true,
+    releaseDate: 'December 4, 2026',
+    title: {
+      en: 'Beta v2.3.14: Smart Download Picker (Full App vs Light Web App) & Standalone Android Foundation',
+      ar: 'بيتا v2.3.14: نافذة اختيار التحميل الذكية (ملف تطبيق كامل أو نسخة ويب خفيفة) وتأسيس تطبيق أندرويد المستقل',
+    },
+    highlights: {
+      en: [
+        'Choose How You Install: Tapping Download now opens a clean picker letting you choose between the full standalone app file for your device or the lightweight web app, with exact file sizes and quick install steps.',
+        'Browser & Device Smart Detection: Automatically detects your device, protects you when opening links inside chat apps like WhatsApp or Facebook, and lets you browse installers for other devices anytime.',
+        'Standalone Android App Ready: Built the dedicated offline Android app foundation so you can install Beta right alongside the official release with native back-button handling and zero browser dependency.',
+      ],
+      ar: [
+        'اختيار طريقة التحميل بحرية: زرار التحميل دلوقتي بيفتحلك شاشة واضحة تختار منها بين تحميل ملف التطبيق المستقل الكامل لجهازك أو تثبيت نسخة الويب الخفيفة، مع حجم الملف وخطوات التثبيت.',
+        'اكتشاف ذكي لجهازك والمتصفح: التطبيق بيعرف نوع جهازك تلقائياً، وبينبّهك لو فاتح الرابط من جوه واتساب أو فيسبوك مع زرار نسخ سريع، وكمان تقدر تختار نسخة أي جهاز تاني من نفس الشاشة.',
+        'تأسيس تطبيق أندرويد المستقل بالكامل: تم تجهيز النسخة المستقلة لأندرويد بحيث تشتغل بدون أي متصفح وتشتغل أوفلاين وتقدر تثبت نسخة البيتا جنب النسخة الرسمية بسهولة مع دعم كامل لزر الرجوع.',
+      ],
+    },
+  },
+  {
     version: '2.3.13',
     isBeta: true,
     releaseDate: 'December 4, 2026',

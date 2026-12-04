@@ -66,6 +66,13 @@ import {
   upsertSavedGroup,
 } from '../src/utils/billSplitStore';
 import {
+  formatBytes,
+  isNewerVersion,
+  pickArtifactsForDevice,
+  resolveChannelRelease,
+  type ReleasesManifest,
+} from '../src/utils/releaseManifest';
+import {
   isMessageMatchingWatchedRules,
   parseImportedSmsContent,
   parseSmsLocallyHeuristic,
@@ -1471,6 +1478,48 @@ test('29. Bill Split tombstones prevent deleted bill/friend/group resurrection a
       (globalThis as any).localStorage = prevStorage;
     }
   }
+});
+
+test('30. Release manifest picks right native artifact per device, blocks iOS from macOS DMG, and compares versions', () => {
+  const sampleManifest: ReleasesManifest = {
+    schema: 1,
+    channels: {
+      stable: null,
+      beta: {
+        version: '2.3.14',
+        artifacts: [
+          { platform: 'android', arch: 'universal', format: 'apk', url: 'https://example.com/solv.apk', sizeBytes: 12_500_000, sha256: 'a'.repeat(64) },
+          { platform: 'windows', arch: 'x64', format: 'exe', url: 'https://example.com/solv.exe', sizeBytes: 8_200_000, sha256: 'b'.repeat(64) },
+          { platform: 'macos', arch: 'universal', format: 'dmg', url: 'https://example.com/solv.dmg', sizeBytes: 9_100_000, sha256: 'c'.repeat(64) },
+          { platform: 'linux', arch: 'x64', format: 'appimage', url: 'https://example.com/solv.AppImage', sizeBytes: 10_000_000, sha256: 'd'.repeat(64) },
+          { platform: 'linux', arch: 'x64', format: 'deb', url: 'https://example.com/solv.deb', sizeBytes: 7_000_000, sha256: 'e'.repeat(64) },
+        ],
+      },
+    },
+  };
+
+  const resolved = resolveChannelRelease(sampleManifest);
+  assert.ok(resolved);
+  assert.equal(resolved.channel, 'beta');
+  assert.equal(resolved.release.version, '2.3.14');
+
+  const androidPick = pickArtifactsForDevice(resolved.release, { platform: 'android', architecture: 'arm64', isNative: false });
+  assert.equal(androidPick.primary?.format, 'apk');
+
+  // iOS / iPadOS MUST NEVER get macOS .dmg
+  const iosPick = pickArtifactsForDevice(resolved.release, { platform: 'ios', architecture: 'arm64', isNative: false });
+  assert.equal(iosPick.primary, null);
+
+  // Linux prefers AppImage first and keeps .deb as alternative
+  const linuxPick = pickArtifactsForDevice(resolved.release, { platform: 'linux', architecture: 'x64', isNative: false });
+  assert.equal(linuxPick.primary?.format, 'appimage');
+  assert.equal(linuxPick.sameDeviceAlternatives.length, 1);
+  assert.equal(linuxPick.sameDeviceAlternatives[0].format, 'deb');
+
+  assert.equal(isNewerVersion('2.3.13', '2.3.14'), true);
+  assert.equal(isNewerVersion('2.3.14', '2.3.14'), false);
+  assert.equal(isNewerVersion('2.3.15', '2.3.14'), false);
+  assert.equal(formatBytes(1024 * 1024 * 12.5), '12.5 MB');
 });
 
 console.log(`\n[solv] ALL ${passed} BILL SPLIT VERIFICATION SUITES PASSED ✓\n`);

@@ -1,13 +1,20 @@
 {
   "name": "solv",
   "private": true,
-  "version": "2.3.13",
+  "version": "2.3.14",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build && node scripts/verify-offline-pwa.mjs dist",
     "build:beta": "vite build --mode beta && node scripts/verify-offline-pwa.mjs dist/beta --beta",
     "build:all": "npm run build && npm run build:beta",
+    "build:native": "node scripts/build-native.mjs capacitor stable",
+    "build:native:beta": "node scripts/build-native.mjs capacitor beta",
+    "cap:sync": "node scripts/cap-sync.mjs stable sync",
+    "cap:sync:beta": "node scripts/cap-sync.mjs beta sync",
+    "android:debug": "npm run build:native:beta && npm run cap:sync:beta && cd android && gradlew assembleBetaDebug",
+    "android:release": "npm run build:native:beta && npm run cap:sync:beta && cd android && gradlew assembleBetaRelease",
+    "releases:manifest": "node scripts/generate-releases-manifest.mjs",
     "verify:offline": "node scripts/verify-offline-pwa.mjs --all",
     "version:bump": "node scripts/bump-version.mjs",
     "icons:generate": "node scripts/generate-icons.mjs",
@@ -17,6 +24,11 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@capacitor/android": "8.6.3",
+    "@capacitor/app": "8.1.2",
+    "@capacitor/core": "8.6.3",
+    "@capacitor/local-notifications": "8.3.1",
+    "@capacitor/network": "8.0.1",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",
@@ -29,6 +41,7 @@
     "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "8.6.3",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",

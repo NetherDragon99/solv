@@ -10,6 +10,9 @@ import {
   isCurrentChannelCacheName,
   isRegistrationForCurrentChannel,
 } from './channel';
+import { isNativeShell } from '../platform/runtime';
+import { fetchReleasesManifest, resolveChannelRelease } from './releaseManifest';
+import { openInstallChoice } from './installChoice';
 
 export const CURRENT_APP_VERSION: string =
   typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? String(__APP_VERSION__) : '2.0.1';
@@ -146,6 +149,32 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
     };
   }
 
+  // Native shell (Capacitor Android / Tauri desktop): check static releases-manifest.json (never api.github.com)
+  if (isNativeShell()) {
+    try {
+      const manifest = await fetchReleasesManifest(5000);
+      const resolved = resolveChannelRelease(manifest);
+      if (resolved && resolved.release.version && compareVersions(CURRENT_APP_VERSION, resolved.release.version)) {
+        return {
+          hasUpdate: true,
+          currentVersion: CURRENT_APP_VERSION,
+          latestVersion: resolved.release.version,
+          channel: resolved.channel,
+          isBeta: resolved.channel === 'beta',
+          source: 'version-file',
+        };
+      }
+    } catch {
+      // Fail silently on network error
+    }
+    return {
+      hasUpdate: false,
+      currentVersion: CURRENT_APP_VERSION,
+      latestVersion: CURRENT_APP_VERSION,
+      source: 'none',
+    };
+  }
+
   // 1. Check live version.json on deployed host (bypassing browser cache)
   try {
     const baseUrl =
@@ -241,6 +270,12 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
  */
 export async function applyLatestAppUpdate(onProgress?: (step: string) => void): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
+
+  // Native shells have no Service Worker; open the native installer/download sheet instead.
+  if (isNativeShell()) {
+    openInstallChoice();
     return;
   }
 

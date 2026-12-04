@@ -280,6 +280,7 @@ import { installPwa } from './utils/pwaInstall';
 import { isStoredSchemaNewer } from './utils/schemaGuard';
 import { SchemaGuardNotice } from './components/SchemaGuardNotice';
 import { BetaInstallBanner } from './components/BetaInstallBanner';
+import { InstallChoiceHost } from './components/InstallChoiceModal';
 import { reconcileBetaChannelStartup, purgeOtherChannelCaches } from './utils/autoUpdateService';
 
 // Run channel reconciliation and cross-channel cache cleanup immediately at module load
@@ -1324,6 +1325,7 @@ const MainAppContent: React.FC = () => {
 
         {/* Slide-over & Conditionally Mounted Popups */}
         <BetaInstallBanner />
+        <InstallChoiceHost />
         <Sidebar />
         {(isAddTxModalOpen || !!editingTx) && <TransactionModal />}
         {!!viewingTx && <TransactionDetailsModal />}

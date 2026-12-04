@@ -59,6 +59,17 @@ jobs:
             rm -rf dist/beta
           fi
 
+      - name: Generate static releases-manifest.json from GitHub Releases
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ -d "dist/beta" ]; then
+            node scripts/generate-releases-manifest.mjs dist dist/beta
+          else
+            node scripts/generate-releases-manifest.mjs dist
+          fi
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 

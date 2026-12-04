@@ -3,7 +3,7 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 import { Download, Check, RefreshCw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { checkForAppUpdates, applyLatestAppUpdate } from '../utils/versionChecker';
-import { installPwa } from '../utils/pwaInstall';
+import { openInstallChoice } from '../utils/installChoice';
 
 export const PWAInstallButton: React.FC<{ compact?: boolean; deferredPrompt?: any }> = ({
   compact = false,
@@ -13,10 +13,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean; deferredPrompt?: an
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const handleInstallToHomeScreen = () => {
-    installPwa({
-      isArabic: settings.language === 'ar',
-      showToast,
-    });
+    openInstallChoice();
   };
 
   const handleManualUpdateCheck = async () => {

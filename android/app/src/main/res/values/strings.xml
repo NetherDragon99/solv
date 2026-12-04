@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">solv</string>
+    <string name="title_activity_main">solv</string>
+    <string name="package_name">com.solv.app</string>
+    <string name="custom_url_scheme">solv</string>
+</resources>

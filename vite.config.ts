@@ -11,13 +11,18 @@ export default defineConfig(({ command, mode }) => {
   const isBeta = mode === 'beta' || process.env.VITE_APP_CHANNEL === 'beta';
   const channel = isBeta ? 'beta' : 'stable';
 
+  // Native shell builds (Capacitor Android / Tauri desktop): BUILD_TARGET=capacitor|tauri
+  // - base '/' (assets served from the app's own origin), NO Service Worker / PWA plugin, lean chrome80 target.
+  const buildTarget = process.env.BUILD_TARGET || '';
+  const isNative = buildTarget === 'capacitor' || buildTarget === 'tauri';
+
   // Base URL configuration:
   // Stable keeps the exact existing base: isDev ? '/' : './'
   // When process.env.BASE_URL is provided (e.g. on GitHub Pages /solv/), normalize and append beta/ for beta
   const rawBase = process.env.BASE_URL || (isDev ? '/' : './');
   const existingBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
   const betaBase = existingBase === './' ? './' : `${existingBase}beta/`;
-  const base = isBeta ? betaBase : rawBase;
+  const base = isNative ? '/' : isBeta ? betaBase : rawBase;
 
   // Channel scope for service worker and manifest
   const channelScope = isBeta
@@ -58,12 +63,14 @@ export default defineConfig(({ command, mode }) => {
     define: {
       'import.meta.env.VITE_APP_CHANNEL': JSON.stringify(channel),
       'import.meta.env.VITE_BUILD_ID': JSON.stringify(buildId),
+      'import.meta.env.VITE_DIST_CHANNEL': JSON.stringify(isNative ? 'direct' : 'web'),
       '__APP_VERSION__': JSON.stringify(versionString),
       '__STABLE_BASELINE_VERSION__': JSON.stringify(stableVersionString),
     },
     build: {
-      outDir: isBeta ? 'dist/beta' : 'dist',
-      emptyOutDir: !isBeta,
+      outDir: isNative ? 'dist-native' : isBeta ? 'dist/beta' : 'dist',
+      emptyOutDir: isNative ? true : !isBeta,
+      ...(isNative ? { target: 'chrome80' } : {}),
     },
     plugins: [
       react(),
@@ -97,7 +104,7 @@ export default defineConfig(({ command, mode }) => {
           });
         },
       },
-      VitePWA({
+      ...(isNative ? [] : [VitePWA({
         scope: channelScope,
         registerType: 'prompt',
         injectRegister: null,
@@ -194,12 +201,15 @@ export default defineConfig(({ command, mode }) => {
         devOptions: {
           enabled: false,
         },
-      }),
+      })]),
     ],
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve('.'),
+        ...(isNative
+          ? { 'virtual:pwa-register': path.resolve('src/platform/pwaRegisterStub.ts') }
+          : {}),
       },
     },
     optimizeDeps: {

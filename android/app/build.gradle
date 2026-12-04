@@ -1,0 +1,135 @@
+import groovy.json.JsonSlurper
+
+apply plugin: 'com.android.application'
+
+def loadJsonFile(File f) {
+    return f.exists() ? new JsonSlurper().parse(f) : [:]
+}
+
+def pkgJson = loadJsonFile(file('../../package.json'))
+def verJson = loadJsonFile(file('../../version.json'))
+
+def betaVerName = (pkgJson.version ?: '2.3.14').toString()
+def stableVerName = (verJson.stableVersion ?: pkgJson.version ?: '2.3.0').toString()
+
+def computeVersionCode = { String ver ->
+    def parts = ver.replaceAll(/[^0-9.]/, '').tokenize('.').collect { it as int }
+    int major = parts.size() > 0 ? parts[0] : 2
+    int minor = parts.size() > 1 ? parts[1] : 0
+    int patch = parts.size() > 2 ? parts[2] : 0
+    return major * 10000 + minor * 100 + patch
+}
+
+def ksProps = new Properties()
+def ksPropsFile = rootProject.file('keystore.properties')
+if (ksPropsFile.exists()) {
+    ksPropsFile.withInputStream { ksProps.load(it) }
+}
+
+def keystorePath = System.getenv('ANDROID_KEYSTORE_PATH') ?: ksProps.getProperty('storeFile')
+def keystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: ksProps.getProperty('storePassword')
+def keyAliasName = System.getenv('ANDROID_KEY_ALIAS') ?: ksProps.getProperty('keyAlias')
+def keyPasswordVal = System.getenv('ANDROID_KEY_PASSWORD') ?: ksProps.getProperty('keyPassword')
+def resolvedKeystoreFile = keystorePath ? (new File(keystorePath).isAbsolute() ? new File(keystorePath) : rootProject.file(keystorePath)) : null
+def hasReleaseKeystore = resolvedKeystoreFile != null && resolvedKeystoreFile.exists() && keystorePassword && keyAliasName && keyPasswordVal
+
+android {
+    namespace = "com.solv.app"
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    defaultConfig {
+        applicationId "com.solv.app"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode computeVersionCode(betaVerName)
+        versionName betaVerName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+
+    flavorDimensions += "channel"
+    productFlavors {
+        stable {
+            dimension "channel"
+            applicationId "com.solv.app"
+            versionCode computeVersionCode(stableVerName)
+            versionName stableVerName
+        }
+        beta {
+            dimension "channel"
+            applicationId "com.solv.app.beta"
+            versionCode computeVersionCode(betaVerName)
+            versionName betaVerName
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile resolvedKeystoreFile
+                storePassword keystorePassword
+                keyAlias keyAliasName
+                keyPassword keyPasswordVal
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
+            // Strip x86/x86_64 emulator ABIs from direct production APKs
+            ndk {
+                abiFilters 'armeabi-v7a', 'arm64-v8a'
+            }
+        }
+    }
+
+    // Android 15/16+ 16 KB memory page size alignment for native shared libraries
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied.")
+}

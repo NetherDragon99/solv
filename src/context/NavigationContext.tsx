@@ -9,6 +9,7 @@ import React, {
 import { useApp } from './AppContext';
 import { CURRENT_APP_VERSION } from '../utils/versionChecker';
 import { TabType } from '../types';
+import { registerNativeBackButton, exitNativeApp } from '../platform/backButton';
 
 export interface NavigationContextType {
   goBack: () => void;
@@ -608,12 +609,22 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
 
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    const removeNativeBack = registerNativeBackButton(() => {
+      navigateBack();
+    });
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      removeNativeBack();
+    };
   }, [isExitModalOpen]);
 
   const confirmExit = () => {
     isExitingAppRef.current = true;
     (window as any).__mm_allow_exit = true;
+
+    if (exitNativeApp()) {
+      return;
+    }
 
     const frames = Math.max(1, appPushedFramesRef.current || 1);
     try {
