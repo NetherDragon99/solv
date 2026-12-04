@@ -13,7 +13,7 @@
  *   GET  /prices      -> Query single item via ?q=...&barcode=...
  */
 
-const WORKER_VERSION = '1.1.0';
+const WORKER_VERSION = '1.2.0';
 const CACHE_TTL_SECONDS = 3600;
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -24,24 +24,19 @@ const DEFAULT_ALLOWED_ORIGINS = [
 ];
 
 const DEFAULT_GEMINI_MODELS = [
-  'gemini-2.5-flash',
   'gemini-3-flash-preview',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
+  'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite-preview',
   'gemini-flash-latest',
 ];
-const DEFAULT_GROQ_MODELS = [
-  'meta-llama/llama-4-scout-17b-16e-instruct',
-  'meta-llama/llama-4-maverick-17b-128e-instruct',
-  'llama-3.2-90b-vision-preview',
-  'llama-3.2-11b-vision-preview',
-];
+const DEFAULT_GROQ_VISION_MODELS = ['qwen/qwen3.8-27b'];
+const DEFAULT_GROQ_TEXT_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
 const DEFAULT_OPENROUTER_MODELS = [
-  'google/gemma-4-31b-it:free',
-  'google/gemma-4-26b-a4b-it:free',
   'nvidia/nemotron-3.5-super-vl:free',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
   'openrouter/free',
+  'google/gemma-4-31b-it:free',
+  'google/gemma-4-26b-a4b-it:free',
 ];
 
 function collectKeys(...sources) {
@@ -385,7 +380,7 @@ async function tryWorkersAiCascade(env, { prompt, imageBase64, mimeType, modelOv
       const errMsg = String(err?.message || err || '').toLowerCase();
       if (errMsg.includes('agree') || errMsg.includes('license')) {
         try {
-          await env.AI.run(fallbackModel, { prompt: 'agree' });
+          await env.AI.run(fallbackModel, { prompt: 'agree' }).catch(() => {});
           const retryRes = await env.AI.run(fallbackModel, {
             messages: messagesPayload,
             temperature: 0,
@@ -483,9 +478,13 @@ async function handleVisionRoute(request, env, corsHeaders) {
     }
   }
 
-  // Priority 2: Groq Secrets
+  // Priority 2: Groq Secrets (vision-capable qwen3.8-27b for images, ultra-fast gpt-oss for text)
   if (allowProvider('groq')) {
-    const groqModels = requestedModel ? [requestedModel] : DEFAULT_GROQ_MODELS;
+    const groqModels = requestedModel
+      ? [requestedModel]
+      : imageBase64
+      ? DEFAULT_GROQ_VISION_MODELS
+      : DEFAULT_GROQ_TEXT_MODELS;
     for (const groqKey of groqKeys) {
       try {
         const hit = await tryOpenAiCompatibleVision({

@@ -19,6 +19,25 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.11',
+    isBeta: true,
+    releaseDate: 'December 4, 2026',
+    title: {
+      en: 'Beta v2.3.11: Faster Cloud Photo & Receipt Reading Across All 4 Verified Engines',
+      ar: 'بيتا v2.3.11: تصوير وقراءة فواتير أسرع عبر كل المحركات السحابية الموثّقة',
+    },
+    highlights: {
+      en: [
+        'Instant Cloud Response with Zero Retired Engines: Removed older retired photo engines and prioritized the fastest live-verified cloud readers so product and receipt scans return results much quicker.',
+        'All 4 Cloud Backup Layers Active: Primary and backup cloud photo engines are tuned and ordered by real-world speed so scanning keeps working smoothly even during heavy traffic.',
+      ],
+      ar: [
+        'استجابة أسرع بدون انتظار محركات قديمة: تم إزالة المحركات القديمة المتوقفة وترتيب أسرع المحركات السحابية النشطة أولاً عشان تصوير المنتجات والفواتير يرجّعلك النتيجة أسرع بكتير.',
+        'تفعيل كل طبقات التحليل الاحتياطية: الأربعة محركات السحابية بقوا مرتّبين حسب السرعة الفعلية عشان التصوير يفضل شغال بسلاسة حتى في أوقات الضغط.',
+      ],
+    },
+  },
+  {
     version: '2.3.10',
     isBeta: true,
     releaseDate: 'December 4, 2026',

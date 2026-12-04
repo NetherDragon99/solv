@@ -12,26 +12,21 @@ export interface AiRuntimeConfig {
 }
 
 const DEFAULT_GEMINI_MODELS = [
-  'gemini-2.5-flash',
   'gemini-3-flash-preview',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
+  'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite-preview',
   'gemini-flash-latest',
 ];
 
-const DEFAULT_GROQ_VISION_MODELS = [
-  'meta-llama/llama-4-scout-17b-16e-instruct',
-  'meta-llama/llama-4-maverick-17b-128e-instruct',
-  'llama-3.2-90b-vision-preview',
-  'llama-3.2-11b-vision-preview',
-];
+const DEFAULT_GROQ_VISION_MODELS = ['qwen/qwen3.8-27b'];
+const DEFAULT_GROQ_TEXT_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
 
 const DEFAULT_OPENROUTER_VISION_MODELS = [
-  'google/gemma-4-31b-it:free',
-  'google/gemma-4-26b-a4b-it:free',
   'nvidia/nemotron-3.5-super-vl:free',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
   'openrouter/free',
+  'google/gemma-4-31b-it:free',
+  'google/gemma-4-26b-a4b-it:free',
 ];
 
 let cachedRuntimeConfig: { value: AiRuntimeConfig; fetchedAt: number } | null = null;
@@ -421,7 +416,7 @@ export async function callMultiProviderVisionJson(params: {
     const parsed = await callOpenAiCompatibleVision({
       endpoint: 'https://api.groq.com/openai/v1/chat/completions',
       apiKey: groqKey,
-      models: DEFAULT_GROQ_VISION_MODELS,
+      models: params.imageBase64 ? DEFAULT_GROQ_VISION_MODELS : DEFAULT_GROQ_TEXT_MODELS,
       prompt: params.prompt,
       imageBase64: params.imageBase64,
       mimeType,

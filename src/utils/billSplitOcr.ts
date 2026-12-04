@@ -46,9 +46,9 @@ export class OcrScanError extends Error {
 }
 
 const DEFAULT_OCR_MODELS = [
-  'gemini-2.5-flash',
   'gemini-3-flash-preview',
-  'gemini-2.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite-preview',
   'gemini-flash-latest',
 ];
 
