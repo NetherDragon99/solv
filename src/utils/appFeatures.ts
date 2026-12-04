@@ -19,6 +19,29 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.12',
+    isBeta: true,
+    releaseDate: 'December 4, 2026',
+    title: {
+      en: 'Beta v2.3.12: Accurate Savings Transfers, New Deficit Recovery Sheet, Live Camera Steps & Kiosk Pricing',
+      ar: 'بيتا v2.3.12: دقة تحويلات الادخار + شاشة علاج العجز الجديدة + متابعة حية لتصوير المنتجات وأسعار الكشك',
+    },
+    highlights: {
+      en: [
+        'Your Choice Always Wins in Smart Budget: Budget tracking now strictly follows the bucket or savings toggle you choose inside each transaction—so moving money between your linked accounts never wipes out your Savings progress or causes a phantom deficit, and the reserved obligations card now breaks down each pool clearly.',
+        'Redesigned Theme-Native Deficit Recovery Sheet: Tapping Fix Deficit now opens a dedicated clean sheet matching Light and Dark modes, with clear cause details, live Before vs After daily previews, and a Custom Mix option to balance Savings, Outings, and Bills your way.',
+        'Live Step-by-Step Camera Progress: Scanning a photo or barcode now shows live progress stages and lists recognized items and prices as they arrive.',
+        'Realistic Prices for Small Kiosk Items: Pocket and mini pull tissue packs and everyday kiosk items now reject inflated online multi-pack bundles and large boxes to show everyday prices (~3–10 EGP instead of 44 EGP).',
+      ],
+      ar: [
+        'اختيارك في المعاملة هو الأساس في الميزانية الذكية: الميزانية بقت تعتمد أولاً على الاختيار اللي حدّدته في المعاملة نفسها، والتحويل العادي بين حساباتك المربوطة مش هيصفّر هدف الادخار أو يعمل عجز وهمي، مع تفصيل واضح للمبلغ المحجوز (ادخار / فواتير).',
+        'تصميم جديد كلياً لعلاج العجز متوافق مع الثيم: زرار "عالج العجز" بقى يفتح صفحة فرعية أنيقة بتوضحلك سبب الفارق ومعاينة فورية لليومية قبل وبعد، مع خيار "توزيع مخصص" تقسّم بيه الفارق براحتك بين الادخار والخروجات والفواتير.',
+        'متابعة حية أثناء تصوير المنتجات: بدل الانتظار على شريط ثابت، الكاميرا بقت تعرضلك نسبة التقدم وكل خطوة والمنتجات والأسعار اللي اتعرفت عليها أول بأول لحد ما تخلص 100%.',
+        'أسعار واقعية للمنتجات الصغيرة والأكشاك: باكو المناديل الصغير وسلع الكشك اليومية بقت تستبعد عروض العبوات المتعددة والكراتين الأونلاين عشان يظهرلك السعر الطبيعي الحقيقي.',
+      ],
+    },
+  },
+  {
     version: '2.3.11',
     isBeta: true,
     releaseDate: 'December 4, 2026',

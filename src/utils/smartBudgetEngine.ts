@@ -73,8 +73,11 @@ export function isSavingsTransaction(
     }
   }
 
-  // (a) Transfer with Savings / Investment Allocation toggle enabled
+  // (a) Transfer explicit user choice: ALWAYS wins over account roles / category labels
   if (tx.type === 'transfer' || Boolean(tx.toAccountId)) {
+    if (tx.isSavingsAllocation === false) {
+      return false;
+    }
     if (
       tx.isSavingsAllocation === true ||
       (tx as any).isSavings === true ||
@@ -83,6 +86,8 @@ export function isSavingsTransaction(
     ) {
       return true;
     }
+    // Transfers without an explicit savings toggle do not fall back to fuzzy category matching
+    return false;
   }
 
   // (b) Explicit savings flag
@@ -117,8 +122,7 @@ export function isSavingsTransaction(
       note.includes('ادخار') ||
       note.includes('توفير') ||
       note.includes('استثمار') ||
-      note.includes('invest') ||
-      tx.type === 'transfer'
+      note.includes('invest')
     ) {
       return true;
     }
@@ -931,19 +935,30 @@ export function evaluateSmartBudget(
         if (fromIsLinked && embeddedFeeMinor > 0) {
           trackedBudgetOutflowsFromLinkedMinor += embeddedFeeMinor;
         }
-        if (
-          fromIsLinked &&
-          !toIsLinked &&
-          isSavingsTransaction(tx, undefined, effectiveConfig.fixedCategoryIds)
-        ) {
+        const fromAcc = accountMap.get(tx.accountId);
+        const toAcc = accountMap.get(tx.toAccountId);
+        const fromIncluded = isIncludedBudgetAccount(fromAcc);
+        const toIncluded = isIncludedBudgetAccount(toAcc);
+        const toRole = toAcc?.accountRole || 'spending';
+        const isExplicitSavings =
+          tx.isSavingsAllocation === true ||
+          (tx as any).isSavings === true ||
+          (tx as any).isSaving === true ||
+          (tx.budgetPool as string) === 'savings';
+        const isLegacyAutoExternalSavings =
+          tx.isSavingsAllocation === undefined &&
+          !tx.budgetPool &&
+          fromIncluded &&
+          !toIncluded &&
+          isSavingsOrInvestmentRole(toRole);
+        const isSavingsDeposit =
+          tx.isSavingsAllocation !== false && (isExplicitSavings || isLegacyAutoExternalSavings);
+
+        if (fromIsLinked && !toIsLinked && isSavingsDeposit) {
           trackedBudgetOutflowsFromLinkedMinor += principalMinor;
         }
         // Track non-savings shifts between Excluded and Included accounts for badge telemetry
-        if (!isSavingsTransaction(tx, undefined, effectiveConfig.fixedCategoryIds)) {
-          const fromAcc = accountMap.get(tx.accountId);
-          const toAcc = accountMap.get(tx.toAccountId);
-          const fromIncluded = isIncludedBudgetAccount(fromAcc);
-          const toIncluded = isIncludedBudgetAccount(toAcc);
+        if (!isSavingsDeposit) {
           if (!fromIncluded && toIsLinked) {
             fromTodayPrivateTransferDeltaMinor += principalMinor;
           } else if (fromIsLinked && toAcc && !toIncluded) {
@@ -1085,20 +1100,7 @@ export function evaluateSmartBudget(
       continue;
     }
 
-    // Savings deposit check
-    if (isSavingsTransaction(tx, undefined, effectiveConfig.fixedCategoryIds)) {
-      const tax = typeof tx.taxAmount === 'number' && !isNaN(tx.taxAmount) ? Math.max(0, tx.taxAmount) : 0;
-      const effectiveAmount = (tx.amount || 0) + (tx.type === 'expense' ? tax : 0);
-      const principalMinor = Math.max(0, toMinorUnits(effectiveAmount, minorFactor));
-      if (principalMinor > 0) {
-        savingsDepositedMinor += principalMinor;
-        savingsTransactions.push(tx);
-      }
-      pushEmbeddedTransferFeeIfNeeded(tx, cleanTxDate, acc);
-      continue;
-    }
-
-    // Internal transfers (principal never counted as expense; embedded transferFee attributed to its chosen pool)
+    // Internal & Savings Transfers (explicit user flag ALWAYS overrides account role defaults!)
     if (tx.type === 'transfer' || Boolean(tx.toAccountId)) {
       if (!tx.toAccountId || tx.accountId === tx.toAccountId) continue;
 
@@ -1115,38 +1117,64 @@ export function evaluateSmartBudget(
 
       const fromRole = acc?.accountRole || 'spending';
       const toRole = toAcc?.accountRole || 'spending';
+      const fromIncluded = isIncludedBudgetAccount(acc);
+      const toIncluded = isIncludedBudgetAccount(toAcc);
+
+      const isExplicitSavingsAllocation =
+        tx.isSavingsAllocation === true ||
+        (tx as any).isSavings === true ||
+        (tx as any).isSaving === true ||
+        (tx.budgetPool as string) === 'savings';
+
+      const isExplicitSavingsOptOut = tx.isSavingsAllocation === false;
+
+      const isLegacyAutoExternalSavings =
+        tx.isSavingsAllocation === undefined &&
+        !tx.budgetPool &&
+        fromIncluded &&
+        !toIncluded &&
+        isSavingsOrInvestmentRole(toRole);
+
+      // 1. Explicit Savings Allocation ALWAYS wins (even if source account had a savings role)
+      if (isExplicitSavingsAllocation || (!isExplicitSavingsOptOut && isLegacyAutoExternalSavings)) {
+        savingsDepositedMinor += principalMinor;
+        savingsTransactions.push(tx);
+        continue;
+      }
 
       const linkedAdj: BudgetAdjustment | undefined =
         (tx.linkedAdjustmentId && adjustmentsMap[tx.linkedAdjustmentId]) ||
         adjustmentsMap[`adj_tx_${tx.id}`] ||
         tx.budgetAdjustment;
 
-      const isWithdrawalFromSavingsToSpending =
-        (isSavingsOrInvestmentRole(fromRole) && isSpendingOrCustomiseRole(toRole)) ||
-        Boolean(tx.savingsWithdrawalChoice) ||
-        Boolean(linkedAdj);
+      const choice = linkedAdj?.choice || tx.savingsWithdrawalChoice || 'just_moving';
+      const isInternalLinkedMove = fromIncluded && toIncluded;
 
-      if (isWithdrawalFromSavingsToSpending) {
+      // 2. Internal transfers between two included budget accounts (e.g. Bank Misr -> Cash)
+      // NEVER wipe Savings progress unless the user explicitly picked emergency_expense / add_to_spending.
+      const isExplicitImpactfulWithdrawal =
+        tx.savingsWithdrawalChoice === 'emergency_expense' ||
+        tx.savingsWithdrawalChoice === 'add_to_spending' ||
+        linkedAdj?.choice === 'emergency_expense' ||
+        linkedAdj?.choice === 'add_to_spending';
+
+      const isExternalSavingsWithdrawal =
+        !isInternalLinkedMove &&
+        !fromIncluded &&
+        toIncluded &&
+        (isSavingsOrInvestmentRole(fromRole) || isExplicitImpactfulWithdrawal) &&
+        choice !== 'just_moving';
+
+      if (isExplicitImpactfulWithdrawal || isExternalSavingsWithdrawal) {
         const adjMinor = linkedAdj?.amountMinor !== undefined ? linkedAdj.amountMinor : principalMinor;
         savingsWithdrawnMinor += adjMinor;
         savingsTransactions.push(tx);
 
-        const choice = linkedAdj?.choice || tx.savingsWithdrawalChoice || 'just_moving';
         if (choice === 'emergency_expense') {
           emergencyCreditMinor += adjMinor;
         }
-      } else if (
-        tx.isSavingsAllocation === true ||
-        (tx as any).isSavings === true ||
-        (tx as any).isSaving === true ||
-        tx.budgetPool === 'savings'
-      ) {
-        savingsDepositedMinor += principalMinor;
-        savingsTransactions.push(tx);
       } else {
         // Track shifts between Excluded <-> Included accounts dynamically in full_cycle mode
-        const fromIncluded = isIncludedBudgetAccount(acc);
-        const toIncluded = isIncludedBudgetAccount(toAcc);
         if (!fromIncluded && toIncluded) {
           netPrivateTransferDeltaMinor += principalMinor;
         } else if (fromIncluded && !toIncluded) {
@@ -1154,6 +1182,18 @@ export function evaluateSmartBudget(
         }
       }
 
+      continue;
+    }
+
+    // Expense Savings deposit check (explicit budgetPool === 'savings' / fallback)
+    if (isSavingsTransaction(tx, undefined, effectiveConfig.fixedCategoryIds)) {
+      const tax = typeof tx.taxAmount === 'number' && !isNaN(tx.taxAmount) ? Math.max(0, tx.taxAmount) : 0;
+      const effectiveAmount = (tx.amount || 0) + (tx.type === 'expense' ? tax : 0);
+      const principalMinor = Math.max(0, toMinorUnits(effectiveAmount, minorFactor));
+      if (principalMinor > 0) {
+        savingsDepositedMinor += principalMinor;
+        savingsTransactions.push(tx);
+      }
       continue;
     }
 

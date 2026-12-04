@@ -1126,4 +1126,83 @@ test('14. categoryPoolMap routes linked categories to mapped pool while respecti
   assert.equal(ev.pools.daily.trackedSpent, 0, 'Daily unaffected by linked category expenses');
 });
 
+// ============================================================================
+// 15. Explicit transfer choice precedence & linked Savings-role internal transfer isolation
+// ============================================================================
+test('15. Explicit Savings toggle wins over account roles and internal linked transfers never wipe Savings', () => {
+  const asOf = new Date(2026, 11, 3, 12, 0, 0); // Dec 3, 2026
+  const accCash = pubAcc('acc_cash', 265);
+  const accHome = pubAcc('acc_home', 450);
+  const accTelda = pubAcc('acc_telda', 84.85);
+  const accBankMisrSav: Account = { ...savAcc('acc_misr', 112.83), isPrivate: false };
+  const accThndr: Account = { ...savAcc('acc_thndr', 12000), isPrivate: true };
+  const accounts = [accCash, accHome, accTelda, accBankMisrSav, accThndr]; // Linked Public sum = 912.68 EGP
+
+  const billsPaidTx = mkTx({
+    id: 'tx_bill_paid',
+    type: 'expense',
+    amount: 2342,
+    date: '2026-12-01',
+    accountId: 'acc_cash',
+    budgetPool: 'fixed',
+  });
+  // Explicit savings transfer -> external Thndr
+  const explicitSavTx = mkTx({
+    id: 'tx_sav_thndr',
+    type: 'transfer',
+    amount: 1000,
+    date: '2026-12-02',
+    accountId: 'acc_cash',
+    toAccountId: 'acc_thndr',
+    isSavingsAllocation: true,
+    budgetPool: 'savings',
+  });
+  // Internal transfer FROM linked Savings-role Bank Misr TO linked Cash (just moving money!)
+  const internalMoveTx = mkTx({
+    id: 'tx_internal_misr_cash',
+    type: 'transfer',
+    amount: 1500,
+    date: '2026-12-03',
+    accountId: 'acc_misr',
+    toAccountId: 'acc_cash',
+    savingsWithdrawalChoice: 'just_moving',
+  });
+  // Transfer INTO external Thndr where user explicitly turned Savings toggle OFF
+  const optedOutTransferTx = mkTx({
+    id: 'tx_opt_out',
+    type: 'transfer',
+    amount: 500,
+    date: '2026-12-03',
+    accountId: 'acc_cash',
+    toAccountId: 'acc_thndr',
+    isSavingsAllocation: false,
+  });
+
+  const cfg: SmartBudgetConfig = {
+    startDay: 1,
+    calculationMode: 'full_cycle',
+    plannedIncome: 6434,
+    savings: { type: 'fixed', value: 1000 },
+    plannedFixedObligations: 2400,
+    outingsBudget: 0,
+    oneOffBudget: 0,
+    includedAccountIds: ['acc_cash', 'acc_home', 'acc_telda', 'acc_misr'],
+    baseCurrency: 'EGP',
+  };
+
+  const ev = evaluateSmartBudget(
+    [billsPaidTx, explicitSavTx, internalMoveTx, optedOutTransferTx],
+    accounts,
+    cfg,
+    asOf
+  );
+
+  // Explicit 1,000 Savings stays 100% intact (neither wiped by Bank Misr -> Cash nor inflated by optedOut 500)
+  approxEqual(ev.pools.savings.netSaved, 1000, 0.01, 'Savings netSaved honors explicit choice');
+  assert.equal(ev.pools.savings.progressPercent, 100, 'Savings goal 100% complete');
+  // Live balance 912.68 - 58 unpaid bills = 854.68 net daily remaining (NO -145.32 phantom deficit!)
+  approxEqual(ev.pools.daily.remaining, 854.68, 0.01, 'Net daily remaining is +854.68');
+  assert.equal(ev.rebalanceScenarios.hasDeficit, false, 'Zero phantom deficit');
+});
+
 console.log(`\n[solv] ALL ${passed} VERIFICATION SUITES PASSED ✓\n`);

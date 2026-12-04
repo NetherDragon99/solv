@@ -229,13 +229,19 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
   const [manualAmountInput, setManualAmountInput] = useState<string>('');
 
   // ==========================================================================
-  // WHAT-IF SIMULATOR STATE (4 Modes)
+  // WHAT-IF SIMULATOR STATE (4 Modes) & DEFICIT RECOVERY SHEET STATE
   // ==========================================================================
   const [whatIfMode, setWhatIfMode] = useState<'single_expense' | 'multi_day_expense' | 'extra_income' | 'stretch_days'>('single_expense');
   const [whatIfDaysCount, setWhatIfDaysCount] = useState<number>(3);
   const [whatIfExtraDays, setWhatIfExtraDays] = useState<number>(5);
   const [whatIfAmount, setWhatIfAmount] = useState<string>('');
   const [whatIfPool, setWhatIfPool] = useState<'daily' | 'outings' | 'fixed' | 'oneoff'>('outings');
+
+  const [showDeficitSheet, setShowDeficitSheet] = useState<boolean>(false);
+  const [recoveryMode, setRecoveryMode] = useState<'outings_bills' | 'savings' | 'spread_days' | 'custom'>('savings');
+  const [customSavingsCut, setCustomSavingsCut] = useState<number>(0);
+  const [customOutingsCut, setCustomOutingsCut] = useState<number>(0);
+  const [customFixedCut, setCustomFixedCut] = useState<number>(0);
 
   // ==========================================================================
   // CONFIGURATION STATE
@@ -524,17 +530,18 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
     evaluation.pools.daily.allocatedMinor,
   ]);
 
-  const unpaidObligationsTotal = useMemo(() => {
-    const unpaidSavings = Math.max(
-      0,
+  const unpaidObligationsBreakdown = useMemo(() => {
+    const round2 = (v: number) => Math.max(0, Math.round(v * 100) / 100);
+    const savings = round2(
       evaluation.pools.savings.allocated -
         evaluation.pools.savings.netSaved -
         evaluation.pools.savings.absorbedOneOff
     );
-    const unpaidFixed = Math.max(0, evaluation.pools.fixed.remaining);
-    const unpaidOutings = Math.max(0, evaluation.pools.outings.remaining);
-    const unpaidOneOff = Math.max(0, evaluation.pools.oneoff.remaining);
-    return Math.round((unpaidSavings + unpaidFixed + unpaidOutings + unpaidOneOff) * 100) / 100;
+    const fixed = round2(evaluation.pools.fixed.remaining);
+    const outings = round2(evaluation.pools.outings.remaining);
+    const oneoff = round2(evaluation.pools.oneoff.remaining);
+    const total = round2(savings + fixed + outings + oneoff);
+    return { savings, fixed, outings, oneoff, total };
   }, [
     evaluation.pools.savings.allocated,
     evaluation.pools.savings.netSaved,
@@ -543,6 +550,7 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
     evaluation.pools.outings.remaining,
     evaluation.pools.oneoff.remaining,
   ]);
+  const unpaidObligationsTotal = unpaidObligationsBreakdown.total;
 
   const effectiveTotalIncomeMinor = Math.max(incomeMinor, evaluation.pools.total.incomeMinor);
 
@@ -927,11 +935,114 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
     });
   }, [evaluation.topOverspendCategories, categories, isArabic]);
 
-  const handleApplyScenario = (scenarioId: string) => {
+  const deficitTargetAmount = useMemo(() => {
+    return Math.max(
+      0,
+      Math.round(
+        Math.max(
+          evaluation.dailyStatus.overBudgetBy,
+          evaluation.rebalanceScenarios.deficit,
+          Math.abs(Math.min(0, evaluation.pools.daily.remaining))
+        ) * 100
+      ) / 100
+    );
+  }, [
+    evaluation.dailyStatus.overBudgetBy,
+    evaluation.rebalanceScenarios.deficit,
+    evaluation.pools.daily.remaining,
+  ]);
+
+  const maxAdjustableRooms = useMemo(() => {
+    const round2 = (v: number) => Math.max(0, Math.round(v * 100) / 100);
+    return {
+      savings: round2(unpaidObligationsBreakdown.savings),
+      outings: round2(evaluation.rebalanceScenarios.scenarioB.sourceAvailable),
+      fixed: round2(evaluation.rebalanceScenarios.scenarioA.sourceAvailable),
+    };
+  }, [
+    unpaidObligationsBreakdown.savings,
+    evaluation.rebalanceScenarios.scenarioB.sourceAvailable,
+    evaluation.rebalanceScenarios.scenarioA.sourceAvailable,
+  ]);
+
+  const openDeficitRecoverySheet = () => {
+    const need = deficitTargetAmount;
+    const sMax = maxAdjustableRooms.savings;
+    const oMax = maxAdjustableRooms.outings;
+    const fMax = maxAdjustableRooms.fixed;
+
+    // Pick best recommended default mode automatically
+    if (oMax + fMax >= need && oMax + fMax > 0) {
+      setRecoveryMode('outings_bills');
+    } else if (sMax > 0) {
+      setRecoveryMode('savings');
+    } else {
+      setRecoveryMode('spread_days');
+    }
+
+    // Seed balanced initial custom mix covering as much of the deficit as possible
+    let rem = need;
+    const initO = Math.min(oMax, rem);
+    rem = Math.max(0, Math.round((rem - initO) * 100) / 100);
+    const initS = Math.min(sMax, rem);
+    rem = Math.max(0, Math.round((rem - initS) * 100) / 100);
+    const initF = Math.min(fMax, rem);
+    setCustomOutingsCut(Math.round(initO));
+    setCustomSavingsCut(Math.round(initS));
+    setCustomFixedCut(Math.round(initF));
+    setShowDeficitSheet(true);
+  };
+
+  useEffect(() => {
+    if (!showDeficitSheet) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setShowDeficitSheet(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showDeficitSheet]);
+
+  const buildCyclePoolsConfigWithCuts = (cuts: {
+    savings?: number;
+    fixed?: number;
+    outings?: number;
+  }) => {
+    const sCutMinor = Math.max(0, Math.round((cuts.savings || 0) * 100));
+    const fCutMinor = Math.max(0, Math.round((cuts.fixed || 0) * 100));
+    const oCutMinor = Math.max(0, Math.round((cuts.outings || 0) * 100));
+
+    const curS = evaluation.pools.savings.allocatedMinor;
+    const curF = evaluation.pools.fixed.allocatedMinor;
+    const curO = evaluation.pools.outings.allocatedMinor;
+    const curOo = evaluation.pools.oneoff.allocatedMinor;
+
+    const nextS = Math.max(0, curS - sCutMinor);
+    const nextF = Math.max(0, curF - fCutMinor);
+    const nextO = Math.max(0, curO - oCutMinor);
+    const incMinor = Math.max(1, evaluation.pools.total.incomeMinor);
+
+    return {
+      savings: { minorUnits: nextS, percent: Math.round((nextS / incMinor) * 1000) / 10, mode: 'amount' as const },
+      fixed: { minorUnits: nextF, percent: Math.round((nextF / incMinor) * 1000) / 10, mode: 'amount' as const },
+      outings: { minorUnits: nextO, percent: Math.round((nextO / incMinor) * 1000) / 10, mode: 'amount' as const },
+      oneoff: { minorUnits: curOo, percent: Math.round((curOo / incMinor) * 1000) / 10, mode: 'amount' as const },
+    };
+  };
+
+  const applyCycleOverrideWithCuts = (
+    scenarioId: string,
+    cuts: { savings?: number; fixed?: number; outings?: number }
+  ) => {
+    const hasCuts = (cuts.savings || 0) > 0 || (cuts.fixed || 0) > 0 || (cuts.outings || 0) > 0;
+    const nextPoolsConfig = hasCuts ? buildCyclePoolsConfigWithCuts(cuts) : undefined;
     const newOverrides = {
       ...(settings.smartBudget?.overrides || {}),
       [currentCycleKey]: {
         ...(settings.smartBudget?.overrides?.[currentCycleKey] || {}),
+        ...(nextPoolsConfig ? { poolsConfig: nextPoolsConfig } : {}),
         appliedScenario: scenarioId as any,
         appliedAt: Date.now(),
       },
@@ -946,7 +1057,33 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
       },
     });
 
+    setShowDeficitSheet(false);
     showToast(t('scenarioAppliedSuccess'), 'success');
+  };
+
+  const handleApplySelectedRecovery = () => {
+    const need = deficitTargetAmount;
+    if (recoveryMode === 'outings_bills') {
+      const oCut = Math.min(maxAdjustableRooms.outings, need);
+      const rem = Math.max(0, need - oCut);
+      const fCut = Math.min(maxAdjustableRooms.fixed, rem);
+      applyCycleOverrideWithCuts('scenario_a', { outings: oCut, fixed: fCut });
+      return;
+    }
+    if (recoveryMode === 'savings') {
+      const sCut = Math.min(maxAdjustableRooms.savings, need);
+      applyCycleOverrideWithCuts('scenario_b', { savings: sCut });
+      return;
+    }
+    if (recoveryMode === 'custom') {
+      applyCycleOverrideWithCuts('custom_mix', {
+        savings: customSavingsCut,
+        outings: customOutingsCut,
+        fixed: customFixedCut,
+      });
+      return;
+    }
+    applyCycleOverrideWithCuts('scenario_c', {});
   };
 
   const handleRevertToBaseline = () => {
@@ -963,6 +1100,7 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
       },
     });
 
+    setShowDeficitSheet(false);
     showToast(t('scenarioRevertedSuccess'), 'info');
   };
 
@@ -1822,27 +1960,83 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
                   </div>
 
                   {baselineCalculationMode !== 'from_today' ? (
-                    <div className="space-y-1 pt-1.5 border-t border-zinc-800/80 text-[11px] font-mono">
+                    <div className="space-y-1.5 pt-1.5 border-t border-zinc-800/80 text-[11px] font-mono">
                       <div className="flex items-center justify-between text-zinc-400">
                         <span>
                           {isArabic
-                            ? 'الالتزامات المتبقية (فواتير / تحويش / غيرها):'
+                            ? 'الالتزامات المتبقية (محجوزة من الرصيد):'
                             : 'Unpaid obligations reserved:'}
                         </span>
-                        <span className="text-amber-300">
+                        <span className="text-amber-300 tabular-nums">
                           - {formatCurrency(unpaidObligationsTotal, currency)}
                         </span>
                       </div>
+                      {unpaidObligationsTotal > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {unpaidObligationsBreakdown.savings > 0 && (
+                            <span
+                              className="px-2 py-0.5 rounded-full text-[10px] font-medium tabular-nums border"
+                              style={{
+                                backgroundColor: 'var(--bg-tertiary)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {isArabic ? 'ادخار:' : 'Savings:'}{' '}
+                              {formatCurrency(unpaidObligationsBreakdown.savings, currency)}
+                            </span>
+                          )}
+                          {unpaidObligationsBreakdown.fixed > 0 && (
+                            <span
+                              className="px-2 py-0.5 rounded-full text-[10px] font-medium tabular-nums border"
+                              style={{
+                                backgroundColor: 'var(--bg-tertiary)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {isArabic ? 'فواتير:' : 'Bills:'}{' '}
+                              {formatCurrency(unpaidObligationsBreakdown.fixed, currency)}
+                            </span>
+                          )}
+                          {unpaidObligationsBreakdown.outings > 0 && (
+                            <span
+                              className="px-2 py-0.5 rounded-full text-[10px] font-medium tabular-nums border"
+                              style={{
+                                backgroundColor: 'var(--bg-tertiary)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {isArabic ? 'خروجات:' : 'Outings:'}{' '}
+                              {formatCurrency(unpaidObligationsBreakdown.outings, currency)}
+                            </span>
+                          )}
+                          {unpaidObligationsBreakdown.oneoff > 0 && (
+                            <span
+                              className="px-2 py-0.5 rounded-full text-[10px] font-medium tabular-nums border"
+                              style={{
+                                backgroundColor: 'var(--bg-tertiary)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {isArabic ? 'استثنائية:' : 'One-Off:'}{' '}
+                              {formatCurrency(unpaidObligationsBreakdown.oneoff, currency)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <div className="flex items-center justify-between font-bold">
                         <span className="text-zinc-300">
                           {isArabic ? 'الصافي المتبقي للمصروف اليومي:' : 'Net remaining for Daily Spending:'}
                         </span>
                         <span
-                          className={
+                          className={`tabular-nums ${
                             evaluation.pools.daily.remaining < 0
                               ? 'text-rose-400'
                               : 'text-emerald-400'
-                          }
+                          }`}
                         >
                           {formatCurrency(evaluation.pools.daily.remaining, currency)}
                         </span>
@@ -2179,30 +2373,57 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
                     </div>
                   )}
 
-                {/* True Deficit Message */}
+                {/* True Deficit Message & Clean CTA Button */}
                 {(evaluation.dailyStatus.allowanceState === 'true_deficit' ||
                   evaluation.rebalanceScenarios.hasDeficit) && (
                   <div
                     dir={isMsgArabic ? 'rtl' : 'ltr'}
-                    className="mt-2.5 p-3 rounded-2xl bg-red-500/15 border border-red-500/30 text-xs text-red-200 leading-relaxed flex items-start gap-2"
+                    className="mt-3 p-3.5 rounded-[16px] border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                    style={{
+                      backgroundColor: 'var(--bg-secondary)',
+                      borderColor: 'var(--status-danger)',
+                    }}
                   >
-                    <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                    <span className="whitespace-normal break-words">
-                      {isMsgArabic ? 'الميزانية اليومية دخلت في عجز ' : 'Daily budget is short by '}
-                      <strong className="font-mono tabular-nums">
-                        {formatCurrency(
-                          Math.max(
-                            evaluation.dailyStatus.overBudgetBy,
-                            evaluation.rebalanceScenarios.deficit,
-                            Math.abs(Math.min(0, evaluation.pools.daily.remaining))
-                          ),
-                          currency
-                        )}
-                      </strong>
-                      {isMsgArabic
-                        ? ' — انزل تحت عند اقتراحات التوازن ونرتّبها في ضغطة.'
-                        : ' — scroll to Rebalance Options below to smooth it out.'}
-                    </span>
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div
+                        className="w-8 h-8 rounded-[10px] flex items-center justify-center shrink-0"
+                        style={{
+                          backgroundColor: 'color-mix(in srgb, var(--status-danger) 14%, transparent)',
+                          color: 'var(--status-danger)',
+                        }}
+                      >
+                        <AlertCircle className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div
+                          className="text-xs sm:text-sm font-bold leading-snug"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {isMsgArabic ? 'الميزانية اليومية دخلت في عجز ' : 'Daily budget is short by '}
+                          <span className="font-mono tabular-nums" style={{ color: 'var(--status-danger)' }}>
+                            {formatCurrency(deficitTargetAmount, currency)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                          {isMsgArabic
+                            ? 'تقدر تعالج الفارق بمرونة بين الخروجات أو الادخار أو توزيعه على باقي الشهر.'
+                            : 'Resolve this gap smoothly across Outings, Savings, or the remaining days of your cycle.'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openDeficitRecoverySheet}
+                      className="min-h-[44px] px-4 py-2 rounded-[12px] text-white font-bold text-xs flex items-center justify-center gap-1.5 shrink-0 cursor-pointer active:scale-[0.97] transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-offset-2"
+                      style={{
+                        backgroundColor: 'var(--accent-primary)',
+                        outlineColor: 'var(--accent-primary)',
+                      }}
+                    >
+                      <Zap className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isMsgArabic ? 'عالج العجز' : 'Fix Deficit'}</span>
+                      <ChevronRight className={`w-3.5 h-3.5 shrink-0 ${isMsgArabic ? 'rotate-180' : ''}`} />
+                    </button>
                   </div>
                 )}
               </div>
@@ -3344,135 +3565,85 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
               )}
             </div>
 
-            {/* Rebalance Options (Shown ONLY if there is a deficit) */}
-            {evaluation.rebalanceScenarios.hasDeficit && (
+            {/* Compact Rebalance Launcher Card (Deficit details open in dedicated Apple HIG sub-sheet) */}
+            {(evaluation.rebalanceScenarios.hasDeficit || currentOverride) && (
               <div
                 dir={isMsgArabic ? 'rtl' : 'ltr'}
-                className="p-4 sm:p-5 rounded-3xl bg-red-950/20 border border-red-500/30 space-y-4"
+                className="p-4 rounded-[16px] border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                style={{
+                  backgroundColor: 'var(--bg-secondary)',
+                  borderColor: evaluation.rebalanceScenarios.hasDeficit
+                    ? 'var(--status-danger)'
+                    : 'var(--border-subtle)',
+                }}
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <AlertCircle className="w-4.5 h-4.5 text-red-400 shrink-0" />
-                    <div>
-                      <h4 className="text-xs sm:text-sm font-bold text-white">
-                        {isMsgArabic ? 'إزاي نلمّ العجز ده بسرعة؟' : 'Easy Ways to Balance Your Month'}
-                      </h4>
-                      <p className="text-[11px] text-zinc-400">
-                        {isMsgArabic
-                          ? 'اختار الطريقة اللي تريحك وهنظبّطلك باقي الشهر في ضغطة واحدة:'
-                          : 'Pick whichever tweak feels easiest — we will adjust the rest cleanly:'}
-                      </p>
-                    </div>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className="w-9 h-9 rounded-[12px] flex items-center justify-center shrink-0"
+                    style={{
+                      backgroundColor: evaluation.rebalanceScenarios.hasDeficit
+                        ? 'color-mix(in srgb, var(--status-danger) 14%, transparent)'
+                        : 'var(--accent-soft)',
+                      color: evaluation.rebalanceScenarios.hasDeficit
+                        ? 'var(--status-danger)'
+                        : 'var(--accent-primary)',
+                    }}
+                  >
+                    {evaluation.rebalanceScenarios.hasDeficit ? (
+                      <AlertCircle className="w-4.5 h-4.5" />
+                    ) : (
+                      <CheckCircle2 className="w-4.5 h-4.5" />
+                    )}
                   </div>
-                  <span className="text-xs font-mono tabular-nums font-extrabold text-red-400 bg-red-500/10 px-2.5 py-1 rounded-full border border-red-500/20">
-                    -{formatCurrency(evaluation.rebalanceScenarios.deficit, currency)}
-                  </span>
-                </div>
-
-                {/* Top 3 Overspend Categories */}
-                {topOverspendCategories.length > 0 && (
-                  <div className="p-3 rounded-2xl bg-zinc-950/80 border border-zinc-800 space-y-2">
-                    <div className="text-[11px] font-semibold text-zinc-400">
-                      {isMsgArabic ? 'أكتر حاجات سحبت من الميزانية:' : 'Biggest drains this cycle:'}
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {evaluation.rebalanceScenarios.hasDeficit
+                        ? isMsgArabic
+                          ? `يوجد عجز بقيمة ${formatCurrency(deficitTargetAmount, currency)}`
+                          : `Cycle Deficit: ${formatCurrency(deficitTargetAmount, currency)}`
+                        : isMsgArabic
+                        ? 'تعديل مؤقت نشط على دورة الشهر ده'
+                        : 'Temporary Cycle Adjustment Active'}
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {topOverspendCategories.map((c, i) => (
-                        <div key={i} className="flex items-center justify-between p-2 rounded-xl bg-zinc-900 border border-zinc-800/60 text-xs">
-                          <span className="flex items-center gap-1.5 truncate">
-                            <span>{c.icon}</span>
-                            <span className="text-zinc-200 truncate">{c.name}</span>
-                          </span>
-                          <span className="font-mono tabular-nums font-bold text-red-400 shrink-0">
-                            {formatCurrency(c.amount, currency)}
-                          </span>
-                        </div>
-                      ))}
+                    <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                      {evaluation.rebalanceScenarios.hasDeficit
+                        ? isMsgArabic
+                          ? 'افتح شاشة المعالجة لاختيار خطة مريحة أو توزيع مخصص.'
+                          : 'Open recovery options to pick a preset or custom mix.'
+                        : isMsgArabic
+                        ? 'يمكنك الرجوع لخطتك الأساسية في أي وقت بدون التأثير على الأشهر القادمة.'
+                        : 'You can revert back to your baseline plan anytime.'}
                     </div>
-                  </div>
-                )}
-
-                {/* 3 Rebalance Scenario Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {/* Scenario A: Trim Bills */}
-                  <div className="p-3.5 rounded-2xl bg-zinc-950 border border-purple-500/20 flex flex-col justify-between space-y-3">
-                    <div className="space-y-1.5">
-                      <span className="text-xs font-bold text-purple-400 flex items-center gap-1.5">
-                        <ShoppingBag className="w-3.5 h-3.5" />
-                        {isMsgArabic ? 'اخفض الخروجات أو الفواتير' : 'Trim Outings & Bills'}
-                      </span>
-                      <p className="text-[11px] text-zinc-400 leading-relaxed whitespace-normal break-words">
-                        {isMsgArabic
-                          ? 'نشيل الفرق من مخصص الفواتير أو الخروجات ونسيب يوميتك والتحويش في أمان.'
-                          : 'Trim discretionary planned space first so your daily cash and Savings stay intact.'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleApplyScenario('scenario_a')}
-                      className="w-full min-h-[44px] py-1.5 px-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs transition cursor-pointer"
-                    >
-                      {isMsgArabic ? 'نفّذ الخيار ده' : 'Apply This'}
-                    </button>
-                  </div>
-
-                  {/* Scenario B: Absorb via Savings */}
-                  <div className="p-3.5 rounded-2xl bg-zinc-950 border border-blue-500/20 flex flex-col justify-between space-y-3">
-                    <div className="space-y-1.5">
-                      <span className="text-xs font-bold text-blue-400 flex items-center gap-1.5">
-                        <PiggyBank className="w-3.5 h-3.5" />
-                        {isMsgArabic ? 'غطّي من وسادة التحويش' : 'Cover via Savings Cushion'}
-                      </span>
-                      <p className="text-[11px] text-zinc-400 leading-relaxed whitespace-normal break-words">
-                        {isMsgArabic
-                          ? 'نسحب الفرق من تحويش الشهر ده مؤقتاً عشان مصروفك اليومي يكمل مستريح.'
-                          : 'Use part of this cycle’s Savings target to absorb the bump without squeezing daily spending.'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleApplyScenario('scenario_b')}
-                      className="w-full min-h-[44px] py-1.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition cursor-pointer"
-                    >
-                      {isMsgArabic ? 'نفّذ الخيار ده' : 'Apply This'}
-                    </button>
-                  </div>
-
-                  {/* Scenario C: Reduce Daily Allowance */}
-                  <div className="p-3.5 rounded-2xl bg-zinc-950 border border-emerald-500/20 flex flex-col justify-between space-y-3">
-                    <div className="space-y-1.5">
-                      <span className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
-                        <Wallet className="w-3.5 h-3.5" />
-                        {isMsgArabic ? 'قسّمها على باقي الأيام' : 'Spread Over Remaining Days'}
-                      </span>
-                      <p className="text-[11px] text-zinc-400 leading-relaxed whitespace-normal break-words">
-                        {isMsgArabic
-                          ? 'نوزع الفرق بهدوء على يومية باقي الشهر ومنجيش جنب هدف التحويش خالص.'
-                          : 'Gently lower your daily limit ahead while keeping Savings and Bills targets untouched.'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleApplyScenario('scenario_c')}
-                      className="w-full min-h-[44px] py-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition cursor-pointer"
-                    >
-                      {isMsgArabic ? 'نفّذ الخيار ده' : 'Apply This'}
-                    </button>
                   </div>
                 </div>
-
-                {/* Revert override button if active */}
-                {currentOverride && (
-                  <div className="pt-2 flex justify-end">
+                <div className="flex items-center gap-2 shrink-0">
+                  {currentOverride && (
                     <button
                       type="button"
                       onClick={handleRevertToBaseline}
-                      className="min-h-[44px] px-3.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-amber-300 text-xs font-bold border border-amber-500/30 flex items-center gap-1.5 transition cursor-pointer"
+                      className="min-h-[44px] px-3.5 py-2 rounded-[12px] border text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-transform duration-150"
+                      style={{
+                        backgroundColor: 'var(--bg-tertiary)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
                     >
-                      <RotateCcw className="w-3.5 h-3.5" />
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                       <span>{t('revertToBaseline')}</span>
                     </button>
-                  </div>
-                )}
+                  )}
+                  {evaluation.rebalanceScenarios.hasDeficit && (
+                    <button
+                      type="button"
+                      onClick={openDeficitRecoverySheet}
+                      className="min-h-[44px] px-4 py-2 rounded-[12px] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-transform duration-150"
+                      style={{ backgroundColor: 'var(--accent-primary)' }}
+                    >
+                      <Zap className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isMsgArabic ? 'معالجة العجز' : 'Resolve Deficit'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -3686,6 +3857,443 @@ export const SmartBudgetModal: React.FC<SmartBudgetModalProps> = ({ isOpen, onCl
           </div>
         </div>
       )}
+
+      {/* Apple HIG 120fps Deficit Recovery Sub-Sheet (Theme-Native) */}
+      {showDeficitSheet && (() => {
+        const need = deficitTargetAmount;
+        const basePoolRemAfter = evaluation.dailyStatus.dailyPoolRemainingAfterToday;
+        const remDaysDiv = Math.max(1, evaluation.dailyStatus.remainingDaysInCycle > 1 ? evaluation.dailyStatus.remainingDaysInCycle - 1 : 1);
+        const beforeDaily = evaluation.dailyStatus.remainingDaysInCycle > 1
+          ? evaluation.dailyStatus.upcomingDailyAllowance
+          : Math.max(0, evaluation.dailyStatus.todayRemaining);
+        const calcProjectedAfterDaily = (cutAmount: number) =>
+          Math.max(0, Math.round(((basePoolRemAfter + cutAmount) / remDaysDiv) * 100) / 100);
+
+        const obCut = Math.min(need, maxAdjustableRooms.outings + maxAdjustableRooms.fixed);
+        const savCut = Math.min(need, maxAdjustableRooms.savings);
+        const mixTotal = Math.round((customSavingsCut + customOutingsCut + customFixedCut) * 100) / 100;
+        const mixRatio = need > 0 ? Math.min(1, mixTotal / need) : 1;
+
+        const strategies: Array<{
+          id: 'outings_bills' | 'savings' | 'spread_days' | 'custom';
+          icon: React.ReactNode;
+          title: string;
+          subtitle: string;
+          cutAmount: number;
+          afterDaily: number;
+          disabled?: boolean;
+          badge?: string;
+        }> = [
+          {
+            id: 'outings_bills',
+            icon: <ShoppingBag className="w-4 h-4" />,
+            title: isMsgArabic ? 'تعديل ميزانية الخروجات والفواتير' : 'Trim Outings & Bills Space',
+            subtitle:
+              maxAdjustableRooms.outings + maxAdjustableRooms.fixed >= need && need > 0
+                ? isMsgArabic
+                  ? `تغطية كاملة (${formatCurrency(obCut, currency)}) بدون لمس هدف الادخار.`
+                  : `Covers full ${formatCurrency(obCut, currency)} without touching Savings.`
+                : isMsgArabic
+                ? `متاح منها ${formatCurrency(obCut, currency)} من أصل ${formatCurrency(need, currency)}.`
+                : `Covers ${formatCurrency(obCut, currency)} of ${formatCurrency(need, currency)} needed.`,
+            cutAmount: obCut,
+            afterDaily: calcProjectedAfterDaily(obCut),
+            disabled: maxAdjustableRooms.outings + maxAdjustableRooms.fixed <= 0,
+            badge:
+              maxAdjustableRooms.outings + maxAdjustableRooms.fixed >= need && need > 0
+                ? isMsgArabic ? 'موصى به' : 'Recommended'
+                : undefined,
+          },
+          {
+            id: 'savings',
+            icon: <PiggyBank className="w-4 h-4" />,
+            title: isMsgArabic ? 'ضبط هدف الادخار للشهر ده مؤقتاً' : 'Adjust Savings Target This Cycle',
+            subtitle:
+              maxAdjustableRooms.savings > 0
+                ? isMsgArabic
+                  ? `نخفف الهدف بمقدار ${formatCurrency(savCut, currency)} الشهر ده فقط بدون المساس بالأشهر الجاية.`
+                  : `Temporarily lowers this month’s Savings goal by ${formatCurrency(savCut, currency)}.`
+                : isMsgArabic
+                ? 'لا يوجد رصيد ادخار غير مكتمل يمكن تعديله.'
+                : 'No unfulfilled Savings allocation left to adjust.',
+            cutAmount: savCut,
+            afterDaily: calcProjectedAfterDaily(savCut),
+            disabled: maxAdjustableRooms.savings <= 0,
+          },
+          {
+            id: 'spread_days',
+            icon: <Wallet className="w-4 h-4" />,
+            title: isMsgArabic ? 'الإبقاء على الأهداف وتوزيع العجز على الأيام' : 'Keep Targets & Spread Over Days',
+            subtitle: isMsgArabic
+              ? 'نحافظ على خطة الادخار والفواتير كما هي ونتعامل مع الفارق من اليومية.'
+              : 'Keep Savings & Bills targets intact and pace your daily limit.',
+            cutAmount: 0,
+            afterDaily: beforeDaily,
+          },
+          {
+            id: 'custom',
+            icon: <Sliders className="w-4 h-4" />,
+            title: isMsgArabic ? 'توزيع مخصص بين البنود' : 'Custom Mix Across Pools',
+            subtitle: isMsgArabic
+              ? 'حدّد بنفسك كم تأخذ من الادخار والخروجات والفواتير بالضبط.'
+              : 'Fine-tune exact adjustments across Savings, Outings, and Bills.',
+            cutAmount: mixTotal,
+            afterDaily: calcProjectedAfterDaily(mixTotal),
+            disabled:
+              maxAdjustableRooms.savings + maxAdjustableRooms.outings + maxAdjustableRooms.fixed <= 0,
+          },
+        ];
+
+        const customRows = [
+          {
+            key: 'savings',
+            label: isMsgArabic ? 'تخفيض الادخار' : 'Savings Cushion',
+            max: Math.round(maxAdjustableRooms.savings),
+            value: customSavingsCut,
+            onChange: setCustomSavingsCut,
+          },
+          {
+            key: 'outings',
+            label: isMsgArabic ? 'تخفيض الخروجات' : 'Outings Trim',
+            max: Math.round(maxAdjustableRooms.outings),
+            value: customOutingsCut,
+            onChange: setCustomOutingsCut,
+          },
+          {
+            key: 'fixed',
+            label: isMsgArabic ? 'تخفيض فائض الفواتير' : 'Unspent Bills Trim',
+            max: Math.round(maxAdjustableRooms.fixed),
+            value: customFixedCut,
+            onChange: setCustomFixedCut,
+          },
+        ].filter((r) => r.max > 0);
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            dir={isMsgArabic ? 'rtl' : 'ltr'}
+            className="modal-safe-overlay fixed inset-0 z-[300] flex items-end sm:items-center justify-center sm:p-4 bg-black/60 backdrop-blur-md overscroll-contain transition-opacity duration-200"
+            onClick={() => setShowDeficitSheet(false)}
+          >
+            <div
+              className="relative w-full sm:max-w-lg max-h-[90dvh] flex flex-col rounded-t-[22px] sm:rounded-[22px] border shadow-2xl overflow-hidden"
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)',
+                paddingBottom: 'env(safe-area-inset-bottom)',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Mobile drag handle */}
+              <div className="sm:hidden flex justify-center pt-2.5 pb-1">
+                <div
+                  className="w-10 h-1 rounded-full"
+                  style={{ backgroundColor: 'var(--border-strong)' }}
+                />
+              </div>
+
+              {/* Header */}
+              <div
+                className="px-5 py-4 border-b flex items-center justify-between gap-3 shrink-0"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className="w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0"
+                    style={{
+                      backgroundColor: 'color-mix(in srgb, var(--status-danger) 14%, transparent)',
+                      color: 'var(--status-danger)',
+                    }}
+                  >
+                    <Zap className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {isMsgArabic ? 'معالجة عجز الميزانية' : 'Resolve Budget Deficit'}
+                    </h3>
+                    <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                      <span>{isMsgArabic ? 'الفارق المطلوب تغطيته:' : 'Shortfall to cover:'}</span>
+                      <span className="font-mono tabular-nums font-bold" style={{ color: 'var(--status-danger)' }}>
+                        {formatCurrency(need, currency)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDeficitSheet(false)}
+                  aria-label={isMsgArabic ? 'إغلاق' : 'Close'}
+                  className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center cursor-pointer active:scale-[0.97] transition-transform duration-150"
+                  style={{
+                    backgroundColor: 'var(--bg-tertiary)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Scrollable Body */}
+              <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
+                {/* Diagnosis Card */}
+                <div
+                  className="p-3.5 rounded-[16px] border space-y-2.5"
+                  style={{
+                    backgroundColor: 'var(--bg-primary)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    {isMsgArabic ? 'سبب العجز في الدورة الحالية:' : 'What caused this cycle deficit:'}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {unpaidObligationsBreakdown.savings > 0 && (
+                      <span
+                        className="px-2.5 py-1 rounded-full text-[11px] font-medium tabular-nums border"
+                        style={{
+                          backgroundColor: 'var(--bg-secondary)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {isMsgArabic ? 'هدف ادخار محجوز:' : 'Reserved Savings:'}{' '}
+                        {formatCurrency(unpaidObligationsBreakdown.savings, currency)}
+                      </span>
+                    )}
+                    {unpaidObligationsBreakdown.fixed > 0 && (
+                      <span
+                        className="px-2.5 py-1 rounded-full text-[11px] font-medium tabular-nums border"
+                        style={{
+                          backgroundColor: 'var(--bg-secondary)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {isMsgArabic ? 'فواتير متبقية:' : 'Remaining Bills:'}{' '}
+                        {formatCurrency(unpaidObligationsBreakdown.fixed, currency)}
+                      </span>
+                    )}
+                    {topOverspendCategories.slice(0, 3).map((c, idx) => (
+                      <span
+                        key={idx}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-medium tabular-nums border flex items-center gap-1"
+                        style={{
+                          backgroundColor: 'var(--bg-secondary)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <span>{c.icon}</span>
+                        <span>{c.name}:</span>
+                        <span style={{ color: 'var(--status-danger)' }}>{formatCurrency(c.amount, currency)}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Selectable Recovery Cards */}
+                <div className="space-y-2.5">
+                  {strategies.map((opt) => {
+                    const isSelected = recoveryMode === opt.id;
+                    return (
+                      <div key={opt.id} className="space-y-2">
+                        <button
+                          type="button"
+                          disabled={opt.disabled}
+                          onClick={() => setRecoveryMode(opt.id)}
+                          className="w-full min-h-[44px] p-3.5 rounded-[16px] border text-start cursor-pointer active:scale-[0.99] transition-transform duration-150 disabled:opacity-45 disabled:cursor-not-allowed"
+                          style={{
+                            backgroundColor: isSelected ? 'var(--accent-soft)' : 'var(--bg-primary)',
+                            borderColor: isSelected ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                          }}
+                        >
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <div
+                                className="w-8 h-8 rounded-[10px] flex items-center justify-center shrink-0 mt-0.5"
+                                style={{
+                                  backgroundColor: isSelected ? 'var(--accent-primary)' : 'var(--bg-tertiary)',
+                                  color: isSelected ? '#ffffff' : 'var(--text-secondary)',
+                                }}
+                              >
+                                {opt.icon}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs sm:text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                                    {opt.title}
+                                  </span>
+                                  {opt.badge && (
+                                    <span
+                                      className="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                                      style={{
+                                        backgroundColor: 'color-mix(in srgb, var(--status-success) 16%, transparent)',
+                                        color: 'var(--status-success)',
+                                      }}
+                                    >
+                                      {opt.badge}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                                  {opt.subtitle}
+                                </p>
+                              </div>
+                            </div>
+                            <div
+                              className="w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 mt-1"
+                              style={{
+                                borderColor: isSelected ? 'var(--accent-primary)' : 'var(--border-strong)',
+                                backgroundColor: isSelected ? 'var(--accent-primary)' : 'transparent',
+                              }}
+                            >
+                              {isSelected && <Check className="w-3 h-3 text-white" />}
+                            </div>
+                          </div>
+
+                          {/* Instant Before -> After Daily Allowance Preview */}
+                          <div
+                            className="mt-2.5 pt-2 border-t flex items-center justify-between text-[11px] font-mono tabular-nums"
+                            style={{ borderColor: 'var(--border-subtle)' }}
+                          >
+                            <span style={{ color: 'var(--text-secondary)' }}>
+                              {isMsgArabic ? 'اليومية المتوقعة:' : 'Daily allowance:'}
+                            </span>
+                            <div className="flex items-center gap-1.5 font-bold">
+                              <span style={{ color: 'var(--text-tertiary)' }}>
+                                {formatCurrency(beforeDaily, currency)}
+                              </span>
+                              <span style={{ color: 'var(--text-secondary)' }}>➔</span>
+                              <span
+                                style={{
+                                  color:
+                                    opt.afterDaily > beforeDaily
+                                      ? 'var(--status-success)'
+                                      : 'var(--text-primary)',
+                                }}
+                              >
+                                {formatCurrency(opt.afterDaily, currency)}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+
+                        {/* Custom Mix Sliders Panel */}
+                        {opt.id === 'custom' && isSelected && customRows.length > 0 && (
+                          <div
+                            className="p-3.5 rounded-[16px] border space-y-3"
+                            style={{
+                              backgroundColor: 'var(--bg-primary)',
+                              borderColor: 'var(--border-subtle)',
+                            }}
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-xs font-mono tabular-nums">
+                                <span style={{ color: 'var(--text-secondary)' }}>
+                                  {isMsgArabic ? 'المغطّى من العجز:' : 'Deficit covered:'}
+                                </span>
+                                <span
+                                  className="font-bold"
+                                  style={{
+                                    color:
+                                      mixTotal >= need
+                                        ? 'var(--status-success)'
+                                        : 'var(--accent-primary)',
+                                  }}
+                                >
+                                  {formatCurrency(mixTotal, currency)} / {formatCurrency(need, currency)}
+                                </span>
+                              </div>
+                              <div
+                                className="h-1.5 w-full rounded-full overflow-hidden"
+                                style={{ backgroundColor: 'var(--bg-tertiary)' }}
+                              >
+                                <div
+                                  className="h-full rounded-full transition-transform duration-200"
+                                  style={{
+                                    backgroundColor:
+                                      mixTotal >= need
+                                        ? 'var(--status-success)'
+                                        : 'var(--accent-primary)',
+                                    transformOrigin: isMsgArabic ? 'right center' : 'left center',
+                                    transform: `scaleX(${mixRatio})`,
+                                  }}
+                                />
+                              </div>
+                            </div>
+
+                            {customRows.map((row) => (
+                              <div key={row.key} className="space-y-1">
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                    {row.label}
+                                  </span>
+                                  <span
+                                    className="font-mono tabular-nums font-bold"
+                                    style={{ color: 'var(--accent-primary)' }}
+                                  >
+                                    {formatCurrency(row.value, currency)} / {formatCurrency(row.max, currency)}
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={row.max}
+                                  step={Math.max(1, Math.min(50, Math.floor(row.max / 20) || 1))}
+                                  value={Math.min(row.value, row.max)}
+                                  onChange={(e) => row.onChange(Number(e.target.value) || 0)}
+                                  className="w-full min-h-[44px] cursor-pointer"
+                                  style={{ accentColor: 'var(--accent-primary)' }}
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Sticky Footer */}
+              <div
+                className="px-5 py-3.5 border-t flex items-center gap-2.5 shrink-0"
+                style={{
+                  backgroundColor: 'var(--bg-secondary)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                {currentOverride && (
+                  <button
+                    type="button"
+                    onClick={handleRevertToBaseline}
+                    className="min-h-[48px] px-3.5 rounded-[12px] border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-[0.97] transition-transform duration-150"
+                    style={{
+                      backgroundColor: 'var(--bg-tertiary)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <RotateCcw className="w-4 h-4 shrink-0" />
+                    <span>{isMsgArabic ? 'الأصلية' : 'Baseline'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleApplySelectedRecovery}
+                  className="flex-1 min-h-[48px] px-4 rounded-[12px] text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.97] transition-transform duration-150"
+                  style={{ backgroundColor: 'var(--accent-primary)' }}
+                >
+                  <CheckCircle2 className="w-4.5 h-4.5 shrink-0" />
+                  <span>{isMsgArabic ? 'تطبيق خطة العلاج' : 'Apply Recovery Plan'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

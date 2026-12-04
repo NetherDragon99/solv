@@ -43,7 +43,9 @@ import {
   findLocalProductByCode,
   formatMultiItemsDescription,
   isDecantOrCloneText,
+  isMismatchedLargeSheetOrBoxListing,
   isMultipackOrOfferText,
+  shouldRejectInflatedOnlinePriceForKioskItem,
   loadProductCatalogSync,
   resolvePromptCurrencyLabel,
   saveProductCatalog,
@@ -1337,6 +1339,31 @@ test('28. Single-unit vs multipack/offer & counterfeit perfume price filtering',
   assert.equal(isMultipackOrOfferText('Biscuit Cup Chocolate Box of 10 - 400 EGP', 'Biscuit Cup', 'unit'), true);
   assert.equal(isMultipackOrOfferText('كوباية بسكوت بالشكولاتة كرتونة 12 قطعة - 400 جنيه', 'كوباية بسكوت', 'unit'), true);
   assert.equal(isMultipackOrOfferText('حليب كرتون كامل الدسم من جهينة عبوة متعددة 1 لتر - 295.95 جنيه', 'لبن جهينة كامل الدسم 1 لتر', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('عبوة مناديل صغيرة جو باك من وايت (عبوة من قطعتين) - 40 جنيه', 'باكو مناديل سحب صغير', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('مناديل بيضاء فليكسي ٥٠٠ كبيرة ٣ طبقات - عبوة من ٣ قطع - 91.95 جنيه', 'باكو مناديل سحب صغير', 'unit'), true);
+  assert.equal(isMismatchedLargeSheetOrBoxListing('مناديل بيضاء فليكسي ٥٠٠ كبيرة ٣ طبقات', 'باكو مناديل سحب صغير 100 منديل'), true);
+  assert.equal(isMismatchedLargeSheetOrBoxListing('باكو مناديل جيب 10 أوراق وايت', 'باكو مناديل جيب صغير'), false);
+  assert.equal(
+    shouldRejectInflatedOnlinePriceForKioskItem({
+      name: 'باكو مناديل سحب صغير',
+      packagingType: 'unit',
+      stage1Price: 3,
+      retailChannelHint: 'kiosk_everyday',
+      onlinePrice: 44,
+    }),
+    true
+  );
+  assert.equal(
+    shouldRejectInflatedOnlinePriceForKioskItem({
+      name: 'لبن جهينة كامل الدسم 1 لتر',
+      sizeLabel: '1L',
+      packagingType: 'unit',
+      stage1Price: 48,
+      retailChannelHint: 'supermarket',
+      onlinePrice: 53.5,
+    }),
+    false
+  );
   assert.equal(isMultipackOrOfferText('حليب جهينة كامل الدسم، 1 لتر - 53.5 جنيه', 'لبن جهينة كامل الدسم 1 لتر', 'unit'), false);
   assert.equal(isMultipackOrOfferText('عرض خاص اشتري 2 بسعر 75 جنيه', 'كوباية بسكوت', 'unit'), true);
   assert.equal(isMultipackOrOfferText('كوباية بسكوت بالشكولاتة 70 جم - كارفور مصر', 'كوباية بسكوت', 'unit'), false);

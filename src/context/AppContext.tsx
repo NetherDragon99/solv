@@ -4210,7 +4210,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const fromRole = fromAcc?.accountRole || 'spending';
       const toRole = toAcc?.accountRole || 'spending';
       const isSavingsWithdrawal =
-        (fromRole === 'savings' || fromRole === 'investment') && toRole === 'spending';
+        !tx.isSavingsAllocation &&
+        (tx.budgetPool as string) !== 'savings' &&
+        (fromRole === 'savings' || fromRole === 'investment') &&
+        toRole === 'spending';
 
       if (isSavingsWithdrawal) {
         const choice = tx.savingsWithdrawalChoice || tx.budgetAdjustment?.choice || 'just_moving';

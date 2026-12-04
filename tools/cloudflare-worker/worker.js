@@ -13,7 +13,7 @@
  *   GET  /prices      -> Query single item via ?q=...&barcode=...
  */
 
-const WORKER_VERSION = '1.2.0';
+const WORKER_VERSION = '1.3.0';
 const CACHE_TTL_SECONDS = 3600;
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -756,15 +756,17 @@ function isDecantOrCloneNoise(combinedLower, queryLower, sizeNum, itemKind) {
 
 function isMultipackOrOfferNoise(combinedLower, queryLower, packagingType) {
   if (packagingType && packagingType !== 'unit') return false;
+  const qNorm = normalizeArabicDigits(queryLower);
+  const cNorm = normalizeArabicDigits(combinedLower);
   const queryAllowsPackOrOffer =
-    /(كرتونة|كرتون|باكتة|باكت|عبوة\s*من|مجموعة|عرض|جملة|pack\s*of|box\s*of|carton|bundle|combo|multipack|offer|\b\d+\s*(?:pcs|pieces|قطع|قطعة)\b|[x×]\s*\d+)/i.test(
-      queryLower
+    /(كرتونة|كرتون|باكتة|باكت|عبوة\s*من|مجموعة|عرض|جملة|شدة|قطعتين|عبوتين|علبتين|باكيتين|pack\s*of|box\s*of|carton|bundle|combo|multipack|offer|\b\d+\s*(?:pcs|pieces|قطع|قطعة)\b|[x×]\s*\d+)/i.test(
+      qNorm
     );
   if (queryAllowsPackOrOffer) return false;
 
   if (
-    /(كرتونة|كرتونه|باكتة|باكته|دستة|دسته|بالجملة|جملة|عبوة\s*متعددة|عبوه\s*متعدده|عبوات\s*متعددة|عبوات\s*متعدده|متعددة\s*العبوات|عبوة\s*من\s*\d+|عبوه\s*من\s*\d+|مجموعة\s*من\s*\d+|(?:^|[\s\-–—()،,/])(?:كرتون|باكت)(?=$|[\s\-–—()،,/])|عرض\s*(?:خاص|التوفير|مجمع|قطعتين|\d+\s*\+\s*\d+|\d+\s*قطع)|اشتري\s*\d+|(?:^|[\s\-–—()،,/])\d+\s*(?:قطعة|قطعه|قطع|حبة|حبه|حبات|أكياس|اكياس|علب|عبوات|أكواب|اكواب)(?=$|[\s\-–—()،,/])|\bpack\s*of\s*\d+\b|\bbox\s*of\s*\d+\b|\bcase\s*of\s*\d+\b|\bdisplay\s*box\b|\bcarton\b|\bmultipack\b|\bbundle\b|\bcombo\b|\bwholesale\b|\bflash\s*deal\b|\bbuy\s*\d+\s*get\b|\b\d+\s*(?:pcs|pieces|packs|count|sachets)\b|[x×]\s*(?:[2-9]|\d{2,})\b)/i.test(
-      combinedLower
+    /(كرتونة|كرتونه|باكتة|باكته|دستة|دسته|بالجملة|جملة|شدة|شريط|عبوة\s*متعددة|عبوه\s*متعدده|عبوات\s*متعددة|عبوات\s*متعدده|متعددة\s*العبوات|عبوة\s*من\s*(?:قطعتين|عبوتين|علبتين|باكيتين|باكتين|\d+)|عبوه\s*من\s*(?:قطعتين|عبوتين|علبتين|باكيتين|باكتين|\d+)|مجموعة\s*من\s*(?:قطعتين|عبوتين|علبتين|\d+)|(?:^|[\s\-–—()،,/])(?:كرتون|باكت|قطعتين|عبوتين|علبتين|باكيتين|باكتين)(?=$|[\s\-–—()،,/])|عرض\s*(?:خاص|التوفير|مجمع|قطعتين|\d+\s*\+\s*\d+|\d+\s*قطع)|اشتري\s*\d+|(?:^|[\s\-–—()،,/])\d+\s*(?:قطعة|قطعه|قطع|حبة|حبه|حبات|أكياس|اكياس|علب|عبوات|أكواب|اكواب|باكيت|باكت)(?=$|[\s\-–—()،,/])|\bpack\s*of\s*\d+\b|\bbox\s*of\s*\d+\b|\bcase\s*of\s*\d+\b|\bdisplay\s*box\b|\bcarton\b|\bmultipack\b|\bbundle\b|\bcombo\b|\bwholesale\b|\bflash\s*deal\b|\bbuy\s*\d+\s*get\b|\b\d+\s*(?:pcs|pieces|packs|packets|count|sachets)\b|[x×]\s*(?:[2-9]|\d{2,})\b)/i.test(
+      cNorm
     )
   ) {
     return true;

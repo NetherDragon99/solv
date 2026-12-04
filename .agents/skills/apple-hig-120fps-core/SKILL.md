@@ -1,9 +1,9 @@
 ---
 name: apple-hig-120fps-core
-description: Master Apple HIG-inspired Frontend Design System & 120fps ProMotion engineering standard. Enforces zero native browser UI (no alert/confirm/prompt/select/date inputs), strict Light/Dark CSS color tokens, GPU-only 120fps performance, bespoke SVG brand loaders & skeletons, storytelling hero CTA buttons, high-impact confirmation & unsaved-changes guards, numeric inputs without pre-filled zero, custom Calendar & Analog Clock pickers, universal Mobile-to-TV & notch safe-area support, smart desktop horizontal wheel scrolling, and clean History API routing without hash URLs. Use for every frontend UI, dashboard, web app, or component build.
+description: Master Apple HIG-inspired Frontend Design System, 120fps ProMotion engineering standard, and native-grade list gesture system. Enforces zero native browser UI (no alert/confirm/prompt/select/date inputs), strict Light/Dark CSS color tokens, GPU-only 120fps performance, bespoke SVG brand loaders & skeletons, storytelling hero CTA buttons, high-impact confirmation & unsaved-changes guards, numeric inputs without pre-filled zero, custom Calendar & Analog Clock pickers, universal Mobile-to-TV & notch safe-area support, smart desktop horizontal wheel scrolling, long-press multi-select + stacked multi-item drag reordering + 20% edge swipe + 5s countdown Undo bars, and clean History API routing without hash URLs. Use for every frontend UI, dashboard, web app, list/collection, or component build.
 ---
 
-# Master Skill: Apple HIG Frontend Architecture & 120fps ProMotion Core
+# Master Skill: Apple HIG Frontend Architecture, 120fps ProMotion & Native UI Gestures
 
 ## 0. Workspace Auto-Sync Rule (MANDATORY)
 - Whenever this skill is activated in a project and `.agents/skills/apple-hig-120fps-core/SKILL.md` does not exist (or is outdated), **automatically copy** this complete `SKILL.md` into `.agents/skills/apple-hig-120fps-core/SKILL.md` so it is tracked by Git across all repositories and machines.
@@ -21,7 +21,7 @@ Never allow raw browser controls to break visual immersion:
   - NEVER use raw browser checkboxes, radio buttons, or range sliders. Always build **Custom Styled Toggles, Checkboxes, Radios, and Sliders** with smooth spring transitions (`scale`/`translateX`).
 - **Custom Scrollbars, Tap Highlights & Broken Media Fallbacks:**
   - Style all scrollbars globally (`::-webkit-scrollbar`, `::-webkit-scrollbar-track`, `::-webkit-scrollbar-thumb`, plus `scrollbar-width: thin; scrollbar-color: ...`) to be sleek (`6px`), unobtrusive, rounded (`9999px`), and colored with translucent theme tokens (`var(--border-strong)`), disappearing cleanly when idle.
-  - Set `-webkit-tap-highlight-color: transparent;` globally and apply `user-select: none;` to all interactive UI chrome (buttons, tabs, nav items, badges, icons).
+  - Set `-webkit-tap-highlight-color: transparent;` globally and apply `user-select: none;` to all interactive UI chrome (buttons, tabs, nav items, badges, icons, draggable list items).
   - Style text selection (`::selection`) with `var(--accent-soft)` and `var(--accent-primary)`.
   - Every `<img>` or avatar MUST include an `onError` graceful fallback (initials monogram or theme-matched SVG placeholder) so a broken image icon never appears.
 
@@ -128,14 +128,32 @@ Never use generic spinning circles for app initialization or major loading state
 
 ---
 
-## 8. Clean Routing, History API & State Recall (NO HASH URLs)
+## 8. Native List Interactions: Multi-Select, Stacked Drag-to-Reorder, 20% Swipe & 5s Undo (MANDATORY FOR LISTS/TASKS/COLLECTIONS)
+Whenever a page displays a list of items, tasks, notes, cards, or collection entries:
+- **Long-Press Multi-Select Mode & Floating Bottom Action Bar:**
+  - A long-press (`~450ms` pointer hold with `< 8px` movement) on any list item enters **Selection Mode** (also accessible via desktop hover checkboxes / `Shift + Click` / custom right-click menu), sliding up a safe-area-padded **Floating Bottom Action Bar** (`z-index: 300`) with **Selected Count Badge**, **Select All**, **Deselect All**, **Delete**, **Exit (`ESC`)**, plus domain-relevant actions (Archive, Pin, Move, Tag, Share).
+- **Stacked Multi-Item Drag-and-Drop Reordering (iOS Stack Physics):**
+  - While in **Selection Mode**, a **second long-press** on any selected item initiates **Stacked Reorder Mode** at 120fps (`transform: translate3d()`):
+    1. **Unified Single-Slot Stack:** All selected items gather and stack behind the dragged item into a **single unified deck** matching the exact **width and height of ONE single item** (with layered card edges and a floating numeric count badge), tracking the finger/cursor smoothly.
+    2. **Immediate Gap Collapse & Reflow:** Selected items immediately vacate their original slots; remaining unselected items smoothly collapse and reflow to close those gaps.
+    3. **Dynamic Single-Item Drop Gap & Edge Auto-Scroll:** Moving across the list (with viewport edge auto-scroll) parts remaining items to open a **single-item-sized drop gap** at the hovered insertion point.
+    4. **Sequential Unstack on Drop:** Releasing drops and smoothly unstacks all dragged items **sequentially in order** into that exact slot.
+    5. **Floating Bottom Cancel Drop-Zone (`×`):** Display a floating circular **`×` Cancel Target** at bottom center (`z-index: 350`, scaling up with `--status-danger` on hover). Dropping onto `×` cancels the reorder and smoothly animates all items back to their original slots.
+- **Contextual 20% Edge Swipe Actions:**
+  - Whenever an app benefits from quick item actions (Delete, Archive, Edit, Pin, Complete), dragging an item past **`20%` of its width** arms and executes the assigned action on release (supporting distinct left/right actions, identical actions, or single-direction swipe), respecting `RTL`, disabling during Selection Mode, locking out during vertical scroll (`|deltaY| > |deltaX|`), and exposing desktop hover/context-menu equivalents.
+- **5-Second Undo Toast with Live Countdown & Progress Bar:**
+  - For every reversible removal/archive action (whenever undo is supported), update optimistically and show a bottom **Undo Toast** (`z-index: 400`) with localized status text, a live **5-second countdown (`5s` → `0s`)**, a smooth GPU-animated **5-second depleting progress bar** (`scaleX`), and a **Cancel / Undo** button that restores items to their exact original indices. Finalize commit only after 5s expire. *(Irreversible permanent deletions/resets MUST use Section 5 Confirmation Dialog instead).*
+
+---
+
+## 9. Clean Routing, History API & State Recall (NO HASH URLs)
 - **STRICTLY NO Hash-Based Routing (`/#/route`):** Never use `HashRouter` or `#/...` URL fragments.
 - **HTML5 History API (`BrowserRouter` / `pushState`):** Use clean paths (`/dashboard`, `/orders/123`) via `history.pushState` / `popstate` with SPA fallback rewrites (`404.html` / `vercel.json` / `_redirects`).
 - **Dirty-State Route Interception & Scroll Recall:** Hook route transitions into the Unsaved-Changes Guard. Persist scroll positions, filters, search queries, and open tab states in `history.state` / `sessionStorage` keyed by path so Back/Forward restores exact context instantly.
 
 ---
 
-## 9. Resilience, Offline Awareness & Clean Architecture
+## 10. Resilience, Offline Awareness & Clean Architecture
 - **5 Mandatory States:** Every interactive element defines `Default`, `Hover`, `Active (scale 0.97)`, `Focus-Visible (2px solid var(--accent-primary))`, and `Disabled (opacity: 0.45)`.
 - **Zero Dead Screens:** Sleek `online`/`offline` status pill, clean Empty States (minimal icon + message + CTA), and **Error Boundaries** wrapping dashboard widgets and views so failures show inline Retry cards instead of white screens.
 - **Icons, Touch Targets & Modularity:** All SVGs use `currentColor` (`1.75px–2px` stroke). Minimum `44px × 44px` tap targets on mobile/touch. Clean atomic components with semantic HTML5 landmarks (`<header>`, `<main>`, `<nav>`, `<section>`).

@@ -5,7 +5,6 @@ import {
   HelpCircle,
   Image as ImageIcon,
   Layers,
-  Loader2,
   Minus,
   Plus,
   QrCode,
@@ -31,6 +30,7 @@ import {
   allocateNextTemporaryCode,
   analyzeItemPhotoWithAi,
   analyzePhotoItemsWithAi,
+  type CameraScanProgressUpdate,
   CONFIRMED_PRICE_REFRESH_TTL_MS,
   enqueueOfflineCameraScan,
   findLocalProductByCode,
@@ -136,6 +136,14 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
   const [showManualCodeBox, setShowManualCodeBox] = useState<boolean>(false);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [processingLabel, setProcessingLabel] = useState<string>('');
+  const [scanProgress, setScanProgress] = useState<CameraScanProgressUpdate | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const [frozenFrameUrl, setFrozenFrameUrl] = useState<string | null>(null);
   const [cameraRestartTick, setCameraRestartTick] = useState<number>(0);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -160,7 +168,10 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
   } | null>(null);
 
   useEffect(() => {
-    if (!isOpen) setPendingBillModeChoice(null);
+    if (!isOpen) {
+      setPendingBillModeChoice(null);
+      setScanProgress(null);
+    }
   }, [isOpen]);
 
   const dispatchCameraResult = useCallback(
@@ -710,6 +721,12 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     const addToBasketMode = isMultiBasketMode || basketItems.length > 0;
     setIsProcessing(true);
     setProcessingLabel(t('camCheckingCodeMsg'));
+    setScanProgress({
+      stage: 'preparing',
+      percent: 20,
+      label: isArabic ? 'جاري فحص الكود والكتالوج المحلي...' : 'Checking barcode in local catalog...',
+      detail: cleanCode,
+    });
 
     // Immediately grab a still snapshot from the live camera and STOP the live camera stream!
     let captured: {
@@ -734,6 +751,21 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       // 2. If online, check server for updates or global lookup
       let resolvedEntry = localHit;
       if (isOnline) {
+        setScanProgress({
+          stage: 'identifying',
+          percent: 45,
+          label: localHit?.name
+            ? isArabic
+              ? `تم العثور على "${localHit.name}" — جاري التحقق السحابي...`
+              : `Found "${localHit.name}" — checking cloud catalog...`
+            : isArabic
+            ? 'جاري البحث عن بيانات الباركود عالمياً...'
+            : 'Looking up barcode product details...',
+          detail: cleanCode,
+          detectedItems: localHit?.name
+            ? [{ name: localHit.name, quantity: 1, sizeLabel: localHit.sizeLabel, unitPrice: localHit.localPrice || undefined }]
+            : undefined,
+        });
         const serverHit = await lookupProductFromServerAndGlobal(cleanCode);
         if (serverHit) {
           resolvedEntry = serverHit;
@@ -764,6 +796,19 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
 
         // If unconfirmed legacy guess (or no price yet) while online, refresh via live multi-store consensus!
         if (isOnline && (!isConfirmedSaved || effectiveSavedPrice <= 0)) {
+          setScanProgress({
+            stage: 'pricing',
+            percent: 75,
+            label: isArabic ? 'جاري مقارنة الأسعار الحية في المتاجر...' : 'Comparing live retail prices...',
+            detectedItems: [
+              {
+                name: resolvedEntry.name,
+                quantity: 1,
+                sizeLabel: resolvedEntry.sizeLabel,
+                unitPrice: effectiveSavedPrice > 0 ? effectiveSavedPrice : undefined,
+              },
+            ],
+          });
           const liveHit = await lookupLiveRetailPriceForKnownItem({
             name: resolvedEntry.name,
             brand: resolvedEntry.brand,
@@ -1081,6 +1126,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       setCameraRestartTick((k) => k + 1);
     } finally {
       setIsProcessing(false);
+      setScanProgress(null);
     }
   };
 
@@ -1090,6 +1136,11 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     const priorDetectedBarcode = detectedCode?.rawValue;
     setIsProcessing(true);
     setProcessingLabel(t('camAnalyzingAiMsg'));
+    setScanProgress({
+      stage: 'preparing',
+      percent: 12,
+      label: isArabic ? 'جاري تجهيز الصورة...' : 'Preparing captured photo...',
+    });
 
     try {
       // If live camera and On-Capture flash mode is active, pulse the hardware flash briefly before grabbing frame
@@ -1182,14 +1233,24 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         return;
       }
 
-      // Online: Analyze frozen photo with Gemini AI (supports 1 OR multiple items in one shot!)
+      // Online: Analyze frozen photo with Cloud AI + real-time stage progress
       const aiMulti = await analyzePhotoItemsWithAi({
         base64: processed.base64,
         mimeType: processed.mimeType,
         knownBarcode: embeddedBarcode,
         language: settings.language,
         currencySymbol,
+        onProgress: (update) => {
+          if (isMountedRef.current) {
+            setScanProgress(update);
+            setProcessingLabel(update.label);
+          }
+        },
       });
+
+      // Brief crisp 100% completion beat (~480ms) so the user sees final recognized results before entering tx modal
+      await new Promise((resolve) => window.setTimeout(resolve, 480));
+      if (!isMountedRef.current) return;
 
       const isSingleStandalone =
         aiMulti.items.length === 1 && !addToBasketMode && (aiMulti.items[0].quantity || 1) === 1;
@@ -1444,6 +1505,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       setCameraRestartTick((k) => k + 1);
     } finally {
       setIsProcessing(false);
+      setScanProgress(null);
     }
   };
 
@@ -1680,23 +1742,183 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
               </div>
             )}
 
-            {/* Translucent Loading Overlay Directly Over the Frozen Captured Photo */}
-            {isProcessing && (
-              <div className="absolute inset-0 bg-black/45 flex flex-col items-center justify-center gap-3 p-6 text-center z-20">
-                <div className="px-5 py-4 rounded-2xl bg-[var(--bg-secondary)]/90 border border-[var(--border-strong)] shadow-2xl flex flex-col items-center gap-2.5 max-w-xs w-full">
-                  <Loader2 className="w-9 h-9 text-[var(--accent-primary)] animate-spin" />
-                  <div className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)]">
-                    {processingLabel}
-                  </div>
-                  <div className="h-1 w-full rounded-full bg-[var(--bg-tertiary)] overflow-hidden">
+            {/* Live Step-by-Step Apple HIG Progress Overlay Over the Frozen Photo */}
+            {isProcessing && (() => {
+              const p = scanProgress || {
+                stage: 'preparing' as const,
+                percent: 15,
+                label: processingLabel || t('camAnalyzingAiMsg'),
+              };
+              const stepOrder = ['preparing', 'identifying', 'pricing', 'done'] as const;
+              const currentIdx = Math.max(0, stepOrder.indexOf(p.stage));
+              const stepsList = [
+                { key: 'preparing', title: isArabic ? 'تجهيز الصورة' : 'Prepare Photo' },
+                { key: 'identifying', title: isArabic ? 'التعرف بالذكاء الاصطناعي' : 'AI Recognition' },
+                { key: 'pricing', title: isArabic ? 'مقارنة الأسعار' : 'Compare Prices' },
+              ];
+              return (
+                <div className="modal-safe-overlay fixed sm:absolute inset-0 bg-black/55 backdrop-blur-md flex items-center justify-center p-4 z-20">
+                  <div
+                    className="w-full max-w-sm rounded-[22px] border p-5 shadow-2xl space-y-4"
+                    style={{
+                      backgroundColor: 'var(--bg-secondary)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    {/* Header: Stage Badge + Tabular Percentage */}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className="w-9 h-9 rounded-[12px] flex items-center justify-center shrink-0"
+                          style={{
+                            backgroundColor:
+                              p.stage === 'done'
+                                ? 'color-mix(in srgb, var(--status-success) 16%, transparent)'
+                                : 'var(--accent-soft)',
+                            color: p.stage === 'done' ? 'var(--status-success)' : 'var(--accent-primary)',
+                          }}
+                        >
+                          {p.stage === 'done' ? (
+                            <Check className="w-5 h-5" />
+                          ) : (
+                            <Sparkles className="w-4.5 h-4.5 animate-pulse" />
+                          )}
+                        </div>
+                        <div className="min-w-0 text-start">
+                          <div className="text-xs sm:text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                            {p.label}
+                          </div>
+                          {p.detail && (
+                            <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                              {p.detail}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <span
+                        className="text-xs font-mono tabular-nums font-extrabold px-2.5 py-1 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: 'var(--bg-tertiary)',
+                          color: p.stage === 'done' ? 'var(--status-success)' : 'var(--accent-primary)',
+                        }}
+                      >
+                        {Math.round(p.percent)}%
+                      </span>
+                    </div>
+
+                    {/* True GPU-Composited Progress Bar */}
                     <div
-                      className="h-full w-1/2 rounded-full bg-[var(--accent-primary)] animate-pulse"
-                      style={{ transform: 'translate3d(50%, 0, 0)' }}
-                    />
+                      className="h-1.5 w-full rounded-full overflow-hidden"
+                      style={{ backgroundColor: 'var(--bg-tertiary)' }}
+                    >
+                      <div
+                        className="h-full rounded-full transition-transform duration-300 ease-out"
+                        style={{
+                          backgroundColor: p.stage === 'done' ? 'var(--status-success)' : 'var(--accent-primary)',
+                          transformOrigin: isArabic ? 'right center' : 'left center',
+                          transform: `scaleX(${Math.max(0.05, Math.min(1, p.percent / 100))})`,
+                        }}
+                      />
+                    </div>
+
+                    {/* 3-Step Live Checklist */}
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {stepsList.map((st, idx) => {
+                        const isDoneStep = p.stage === 'done' || currentIdx > idx;
+                        const isActiveStep = p.stage !== 'done' && currentIdx === idx;
+                        return (
+                          <div
+                            key={st.key}
+                            className="px-2 py-1.5 rounded-[10px] border text-center flex flex-col items-center gap-1"
+                            style={{
+                              backgroundColor: isActiveStep
+                                ? 'var(--accent-soft)'
+                                : isDoneStep
+                                ? 'var(--bg-primary)'
+                                : 'var(--bg-tertiary)',
+                              borderColor: isActiveStep
+                                ? 'var(--accent-primary)'
+                                : isDoneStep
+                                ? 'var(--status-success)'
+                                : 'var(--border-subtle)',
+                            }}
+                          >
+                            <div
+                              className="w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold"
+                              style={{
+                                color: isDoneStep
+                                  ? 'var(--status-success)'
+                                  : isActiveStep
+                                  ? 'var(--accent-primary)'
+                                  : 'var(--text-tertiary)',
+                              }}
+                            >
+                              {isDoneStep ? <Check className="w-3.5 h-3.5" /> : idx + 1}
+                            </div>
+                            <span
+                              className="text-[10px] font-semibold leading-tight"
+                              style={{
+                                color:
+                                  isDoneStep || isActiveStep
+                                    ? 'var(--text-primary)'
+                                    : 'var(--text-tertiary)',
+                              }}
+                            >
+                              {st.title}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Live Intermediate Recognized Products & Prices */}
+                    {p.detectedItems && p.detectedItems.length > 0 && (
+                      <div
+                        className="p-3 rounded-[14px] border space-y-2 text-start"
+                        style={{
+                          backgroundColor: 'var(--bg-primary)',
+                          borderColor: 'var(--border-subtle)',
+                        }}
+                      >
+                        <div className="text-[10px] font-bold" style={{ color: 'var(--text-secondary)' }}>
+                          {isArabic ? 'النتايج اللي وصلنالها لحد دلوقتي:' : 'Recognized so far:'}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {p.detectedItems.slice(0, 4).map((di, i) => (
+                            <span
+                              key={i}
+                              className="px-2.5 py-1 rounded-full text-[11px] font-semibold border flex items-center gap-1.5 tabular-nums"
+                              style={{
+                                backgroundColor: 'var(--bg-secondary)',
+                                borderColor: 'var(--border-subtle)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              <span>
+                                {di.name}
+                                {di.sizeLabel ? ` (${di.sizeLabel})` : ''}
+                                {di.quantity > 1 ? ` ×${di.quantity}` : ''}
+                              </span>
+                              {typeof di.unitPrice === 'number' && di.unitPrice > 0 && (
+                                <span className="font-mono font-bold" style={{ color: 'var(--accent-primary)' }}>
+                                  ~{formatCurrency(di.unitPrice, currencySymbol)}
+                                </span>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                        {p.priceSummary && (
+                          <div className="text-[11px] font-semibold pt-0.5 tabular-nums" style={{ color: 'var(--status-success)' }}>
+                            {p.priceSummary}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </>
         )}
       </div>
