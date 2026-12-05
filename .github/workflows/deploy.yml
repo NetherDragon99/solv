@@ -30,15 +30,13 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-
-      - name: Install dependencies
-        run: npm install --legacy-peer-deps
+          node-version: 22
 
       - name: Build Stable Channel
         run: |
           echo "Building Stable channel from main branch..."
-          git checkout origin/main || git checkout main
+          git checkout -f origin/main || git checkout -f main
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Build Beta Channel (if beta branch exists)
