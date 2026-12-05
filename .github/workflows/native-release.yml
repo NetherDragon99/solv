@@ -107,13 +107,18 @@ jobs:
         id: keystore
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           if [ -z "$ANDROID_KEYSTORE_B64" ]; then
             echo "::error::Missing ANDROID_KEYSTORE_B64 secret. Add ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in Repository Settings -> Secrets -> Actions."
             exit 1
           fi
           KEYSTORE_PATH="${RUNNER_TEMP}/solv-release.jks"
-          echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
+          # Strip any accidental comment lines or CR/LF whitespace before base64 decoding
+          printf '%s\n' "$ANDROID_KEYSTORE_B64" | grep -v '^[[:space:]]*#' | tr -d ' \r\n\t' | base64 -d > "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
+          echo "Keystore decoded and verified cleanly."
           echo "path=${KEYSTORE_PATH}" >> "$GITHUB_OUTPUT"
 
       - name: Build signed Android APK & run unit tests
@@ -167,7 +172,6 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-artifacts/* --clobber
           else
-            FLAGS="--title \"$TITLE\" --notes \"$(printf '%b' "$NOTES")\""
             if [ "$PRERELEASE" = "true" ]; then
               gh release create "$TAG" release-artifacts/* --title "$TITLE" --notes "$(printf '%b' "$NOTES")" --prerelease
             else

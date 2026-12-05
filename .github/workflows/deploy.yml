@@ -42,6 +42,9 @@ jobs:
           npm run build
 
       - name: Build Beta Channel (if beta branch exists)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           if git ls-remote --exit-code --heads origin beta > /dev/null 2>&1; then
             echo "Remote 'beta' branch detected. Building Beta channel into dist/beta..."
@@ -51,23 +54,18 @@ jobs:
             cd "$BETA_DIR"
             npm install --legacy-peer-deps
             npx vite build --mode beta --outDir "$GITHUB_WORKSPACE/dist/beta"
+            if [ -f "$BETA_DIR/scripts/generate-releases-manifest.mjs" ]; then
+              node "$BETA_DIR/scripts/generate-releases-manifest.mjs" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/dist/beta"
+            fi
             cd "$GITHUB_WORKSPACE"
             git worktree remove "$BETA_DIR" --force
             echo "Beta build completed successfully."
           else
             echo "No remote 'beta' branch exists yet. Skipping beta build."
             rm -rf dist/beta
-          fi
-
-      - name: Generate static releases-manifest.json from GitHub Releases
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: |
-          if [ -d "dist/beta" ]; then
-            node scripts/generate-releases-manifest.mjs dist dist/beta
-          else
-            node scripts/generate-releases-manifest.mjs dist
+            if [ -f "scripts/generate-releases-manifest.mjs" ]; then
+              node scripts/generate-releases-manifest.mjs dist
+            fi
           fi
 
       - name: Setup Pages
