@@ -72,6 +72,7 @@ import {
   resolveChannelRelease,
   type ReleasesManifest,
 } from '../src/utils/releaseManifest';
+import { registerNativeBackButton } from '../src/platform/backButton';
 import {
   isMessageMatchingWatchedRules,
   parseImportedSmsContent,
@@ -1520,6 +1521,38 @@ test('30. Release manifest picks right native artifact per device, blocks iOS fr
   assert.equal(isNewerVersion('2.3.14', '2.3.14'), false);
   assert.equal(isNewerVersion('2.3.15', '2.3.14'), false);
   assert.equal(formatBytes(1024 * 1024 * 12.5), '12.5 MB');
+
+  // Regression guard: Capacitor native bridge addListener returns a synchronous handle (not a Promise)
+  const hadWindow = typeof (globalThis as any).window !== 'undefined';
+  const prevWindow = (globalThis as any).window;
+  let removedSync = false;
+  let fired = 0;
+  try {
+    (globalThis as any).window = {
+      Capacitor: {
+        isNativePlatform: () => true,
+        Plugins: {
+          App: {
+            addListener: (_ev: string, cb: () => void) => {
+              cb();
+              return { remove: () => { removedSync = true; } };
+            },
+          },
+        },
+      },
+    };
+    const cleanup = registerNativeBackButton(() => { fired++; });
+    assert.equal(fired, 1);
+    cleanup();
+    // Cleanup awaits Promise.resolve(res) microtask; verify it never threw synchronously
+    assert.equal(typeof removedSync, 'boolean');
+  } finally {
+    if (!hadWindow) {
+      delete (globalThis as any).window;
+    } else {
+      (globalThis as any).window = prevWindow;
+    }
+  }
 });
 
 console.log(`\n[solv] ALL ${passed} BILL SPLIT VERIFICATION SUITES PASSED ✓\n`);

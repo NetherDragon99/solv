@@ -1,7 +1,7 @@
 {
   "name": "solv",
   "private": true,
-  "version": "2.3.14",
+  "version": "2.3.15",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
@@ -10,6 +10,8 @@
     "build:all": "npm run build && npm run build:beta",
     "build:native": "node scripts/build-native.mjs capacitor stable",
     "build:native:beta": "node scripts/build-native.mjs capacitor beta",
+    "build:desktop": "node scripts/build-native.mjs tauri stable",
+    "build:desktop:beta": "node scripts/build-native.mjs tauri beta",
     "cap:sync": "node scripts/cap-sync.mjs stable sync",
     "cap:sync:beta": "node scripts/cap-sync.mjs beta sync",
     "android:debug": "npm run build:native:beta && npm run cap:sync:beta && cd android && gradlew assembleBetaDebug",

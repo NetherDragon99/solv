@@ -19,6 +19,25 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.15',
+    isBeta: true,
+    releaseDate: 'December 5, 2026',
+    title: {
+      en: 'Beta v2.3.15: Android Startup Fix + Standalone Apps for Windows, macOS & Linux',
+      ar: 'بيتا v2.3.15: إصلاح فتح تطبيق أندرويد + دعم التطبيق المستقل لويندوز وماك ولينكس',
+    },
+    highlights: {
+      en: [
+        'Fixed Android App Launch Crash: Resolved the startup error on Android phones so the standalone app opens smoothly and handles your phone back button reliably.',
+        'Standalone Desktop Apps for Windows, macOS & Linux: You can now download dedicated installers for Windows, macOS, and Linux right from the Download window—completely independent from any browser, with tray support and offline access.',
+      ],
+      ar: [
+        'إصلاح خطأ فتح تطبيق أندرويد: تم حل المشكلة التي كانت تظهر عند تشغيل تطبيق أندرويد المستقل ليفتح بسلاسة تامة مع عمل زرار الرجوع بشكل سليم.',
+        'تطبيق مستقل لويندوز وماك ولينكس: دلوقتي تقدر تحمّل ملف التطبيق الكامل لأنظمة Windows و macOS و Linux مباشرة من نافذة التحميل، شغّال لوحده تماماً بدون أي متصفح مع أيقونة في شريط المهام وعمل كامل أوفلاين.',
+      ],
+    },
+  },
+  {
     version: '2.3.14',
     isBeta: true,
     releaseDate: 'December 4, 2026',

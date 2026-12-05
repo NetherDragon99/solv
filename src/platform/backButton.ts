@@ -4,12 +4,16 @@
  */
 import { isCapacitorShell } from './runtime';
 
+interface CapPluginHandle {
+  remove?: () => Promise<void> | void;
+}
+
 interface CapAppPlugin {
   addListener?: (
     eventName: 'backButton',
     listenerFunc: (data: { canGoBack: boolean }) => void
-  ) => Promise<{ remove: () => Promise<void> }>;
-  exitApp?: () => Promise<void>;
+  ) => CapPluginHandle | Promise<CapPluginHandle>;
+  exitApp?: () => Promise<void> | void;
 }
 
 function getCapAppPlugin(): CapAppPlugin | null {
@@ -24,30 +28,38 @@ function getCapAppPlugin(): CapAppPlugin | null {
 
 /**
  * Registers the Android hardware Back button with NavigationContext.
- * Returns an unsubscribe cleanup function; no-ops safely outside Capacitor.
+ * Handles both synchronous handles (raw Capacitor.Plugins.App bridge) and Promise handles (@capacitor/app wrapper).
+ * Returns an unsubscribe cleanup function; never throws outside or inside Capacitor.
  */
 export function registerNativeBackButton(onBack: () => void): () => void {
   const plugin = getCapAppPlugin();
   if (!plugin?.addListener) return () => {};
   let removed = false;
-  let handle: { remove: () => Promise<void> } | null = null;
+  let handle: CapPluginHandle | null = null;
 
-  plugin
-    .addListener('backButton', () => {
+  try {
+    const res = plugin.addListener('backButton', () => {
       onBack();
-    })
-    .then((h) => {
-      if (removed) {
-        h.remove().catch(() => {});
-      } else {
-        handle = h;
-      }
-    })
-    .catch(() => {});
+    });
+    Promise.resolve(res)
+      .then((h) => {
+        if (!h) return;
+        if (removed) {
+          Promise.resolve(h.remove?.()).catch(() => {});
+        } else {
+          handle = h;
+        }
+      })
+      .catch(() => {});
+  } catch {
+    // Ignore native bridge mismatch safely
+  }
 
   return () => {
     removed = true;
-    handle?.remove().catch(() => {});
+    try {
+      Promise.resolve(handle?.remove?.()).catch(() => {});
+    } catch {}
   };
 }
 
@@ -56,7 +68,7 @@ export function exitNativeApp(): boolean {
   const plugin = getCapAppPlugin();
   if (!plugin?.exitApp) return false;
   try {
-    plugin.exitApp().catch(() => {});
+    Promise.resolve(plugin.exitApp()).catch(() => {});
     return true;
   } catch {
     return false;

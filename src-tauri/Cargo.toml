@@ -1,0 +1,23 @@
+[package]
+name = "solv"
+version = "2.3.15"
+description = "solv — offline-first personal finance & smart budget app"
+authors = ["solv"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "solv_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "2"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"
