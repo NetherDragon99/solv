@@ -201,9 +201,9 @@ jobs:
             gh release upload "$TAG" release-artifacts/* --repo "$GH_REPO" --clobber
           else
             if [ "$PRERELEASE" = "true" ]; then
-              gh release create "$TAG" release-artifacts/* --repo "$GH_REPO" --title "$TITLE" --notes "$(printf '%b' "$NOTES")" --prerelease
+              gh release create "$TAG" release-artifacts/* --repo "$GH_REPO" --target "${{ github.sha }}" --title "$TITLE" --notes "$(printf '%b' "$NOTES")" --prerelease
             else
-              gh release create "$TAG" release-artifacts/* --repo "$GH_REPO" --title "$TITLE" --notes "$(printf '%b' "$NOTES")"
+              gh release create "$TAG" release-artifacts/* --repo "$GH_REPO" --target "${{ github.sha }}" --title "$TITLE" --notes "$(printf '%b' "$NOTES")"
             fi
           fi
 

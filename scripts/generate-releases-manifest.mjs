@@ -64,6 +64,26 @@ function parseVersionFromTag(tag) {
   return m ? m[1] : String(tag || '').replace(/^(beta-)?v/i, '');
 }
 
+function compareVersionDesc(aVer, bVer) {
+  const aParts = String(aVer || '0.0.0').replace(/[^0-9.]/g, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const bParts = String(bVer || '0.0.0').replace(/[^0-9.]/g, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(aParts.length, bParts.length, 3); i++) {
+    const diff = (bParts[i] || 0) - (aParts[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function sortReleasesByVersionDesc(list) {
+  return [...list].sort((a, b) => {
+    const vDiff = compareVersionDesc(parseVersionFromTag(a.tag_name), parseVersionFromTag(b.tag_name));
+    if (vDiff !== 0) return vDiff;
+    const aTime = Date.parse(a.published_at || a.created_at || '') || 0;
+    const bTime = Date.parse(b.published_at || b.created_at || '') || 0;
+    return bTime - aTime;
+  });
+}
+
 async function fetchText(url) {
   try {
     const headers = { 'User-Agent': 'solv-release-manifest' };
@@ -135,20 +155,32 @@ async function main() {
     };
     if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
 
-    const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=20`, { headers });
+    const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=50`, { headers });
     if (res.ok) {
       const releases = await res.json();
       if (Array.isArray(releases)) {
         const published = releases.filter((r) => !r.draft);
-        const latestBeta = published.find(
-          (r) => r.prerelease || /^beta-v/i.test(String(r.tag_name || ''))
+        const betaCandidates = sortReleasesByVersionDesc(
+          published.filter((r) => r.prerelease || /^beta-v/i.test(String(r.tag_name || '')))
         );
-        const latestStable = published.find(
-          (r) => !r.prerelease && /^v\d+\.\d+\.\d+/i.test(String(r.tag_name || ''))
+        const stableCandidates = sortReleasesByVersionDesc(
+          published.filter((r) => !r.prerelease && /^v\d+\.\d+\.\d+/i.test(String(r.tag_name || '')))
         );
 
-        manifest.channels.beta = await buildChannelEntry(latestBeta);
-        manifest.channels.stable = await buildChannelEntry(latestStable);
+        for (const candidate of betaCandidates) {
+          const entry = await buildChannelEntry(candidate);
+          if (entry) {
+            manifest.channels.beta = entry;
+            break;
+          }
+        }
+        for (const candidate of stableCandidates) {
+          const entry = await buildChannelEntry(candidate);
+          if (entry) {
+            manifest.channels.stable = entry;
+            break;
+          }
+        }
       }
     } else {
       console.warn(`[releases-manifest] GitHub Releases query returned HTTP ${res.status}; emitting empty manifest.`);

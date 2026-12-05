@@ -19,6 +19,23 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.18',
+    isBeta: true,
+    releaseDate: 'December 5, 2026',
+    title: {
+      en: 'Beta v2.3.18: Always Serve the Highest Latest Android Release Version',
+      ar: 'بيتا v2.3.18: ضمان تحميل أحدث وأعلى إصدار دائماً على أندرويد',
+    },
+    highlights: {
+      en: [
+        'Latest Version Selection Fix: The Download window and in-app updater now always pick the highest version number available so you never get offered an older Android file.',
+      ],
+      ar: [
+        'إصلاح اختيار أحدث إصدار: نافذة التحميل ونظام التحديث التلقائي بقوا دايماً يختاروا أعلى رقم إصدار متاح عشان عمره ما يعرضلك نسخة أندرويد قديمة تاني.',
+      ],
+    },
+  },
+  {
     version: '2.3.17',
     isBeta: true,
     releaseDate: 'December 5, 2026',
