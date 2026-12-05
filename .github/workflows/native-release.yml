@@ -362,24 +362,26 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           TAG="${{ needs.meta.outputs.tag }}"
           PRERELEASE="${{ needs.meta.outputs.prerelease }}"
           TITLE="solv ${{ needs.meta.outputs.channel == 'beta' && format('Beta v{0}', needs.meta.outputs.version) || format('v{0}', needs.meta.outputs.version) }}"
           NOTES="Direct standalone installers for **${TITLE}**.\n\n- **Android:** Signed APK verified with \`apksigner\`\n- **Windows:** NSIS \`.exe\` & WiX \`.msi\` installers\n- **macOS:** Universal \`.dmg\` (Apple Silicon & Intel)\n- **Linux:** \`.AppImage\`, \`.deb\`, and \`.rpm\` packages\n\nVerify any installer with its matching \`.sha256\` checksum."
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-artifacts/* --clobber
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --repo "$GH_REPO" --clobber
           else
             if [ "$PRERELEASE" = "true" ]; then
-              gh release create "$TAG" release-artifacts/* --title "$TITLE" --notes "$(printf '%b' "$NOTES")" --prerelease
+              gh release create "$TAG" release-artifacts/* --repo "$GH_REPO" --title "$TITLE" --notes "$(printf '%b' "$NOTES")" --prerelease
             else
-              gh release create "$TAG" release-artifacts/* --title "$TITLE" --notes "$(printf '%b' "$NOTES")"
+              gh release create "$TAG" release-artifacts/* --repo "$GH_REPO" --title "$TITLE" --notes "$(printf '%b' "$NOTES")"
             fi
           fi
 
       - name: Trigger GitHub Pages manifest refresh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh workflow run deploy.yml --ref "${{ needs.meta.outputs.channel == 'beta' && 'beta' || 'main' }}" || true
+          gh workflow run deploy.yml --repo "$GH_REPO" --ref "${{ needs.meta.outputs.channel == 'beta' && 'beta' || 'main' }}" || true
