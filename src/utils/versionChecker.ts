@@ -11,6 +11,11 @@ import {
   isRegistrationForCurrentChannel,
 } from './channel';
 import { isNativeShell } from '../platform/runtime';
+import {
+  isNativeAndroidUpdaterSupported,
+  resolveNativeAndroidUpdatePlan,
+  applyNativeAndroidUpdate,
+} from '../platform/updater';
 import { fetchReleasesManifest, resolveChannelRelease } from './releaseManifest';
 import { openInstallChoice } from './installChoice';
 
@@ -149,9 +154,22 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
     };
   }
 
-  // Native shell (Capacitor Android / Tauri desktop): check static releases-manifest.json (never api.github.com)
+  // Native shell (Capacitor Android): check static ota-{channel}.json + releases-manifest.json (never api.github.com)
   if (isNativeShell()) {
     try {
+      if (isNativeAndroidUpdaterSupported()) {
+        const plan = await resolveNativeAndroidUpdatePlan(CURRENT_APP_VERSION);
+        if (plan) {
+          return {
+            hasUpdate: true,
+            currentVersion: CURRENT_APP_VERSION,
+            latestVersion: plan.version,
+            channel: plan.channel,
+            isBeta: plan.channel === 'beta',
+            source: 'version-file',
+          };
+        }
+      }
       const manifest = await fetchReleasesManifest(5000);
       const resolved = resolveChannelRelease(manifest);
       if (resolved && resolved.release.version && compareVersions(CURRENT_APP_VERSION, resolved.release.version)) {
@@ -273,8 +291,31 @@ export async function applyLatestAppUpdate(onProgress?: (step: string) => void):
     return;
   }
 
-  // Native shells have no Service Worker; open the native installer/download sheet instead.
+  // Native shells have no Service Worker: run native in-app OTA / signed APK updater first.
   if (isNativeShell()) {
+    if (isNativeAndroidUpdaterSupported()) {
+      onProgress?.('downloading');
+      const res = await applyNativeAndroidUpdate(CURRENT_APP_VERSION, (p) => {
+        onProgress?.(`${p.phase}:${p.progress}`);
+      });
+      if (res.status === 'ota_applied') {
+        onProgress?.('reloading');
+        return;
+      }
+      if (res.status === 'installer_launched' || res.status === 'needs_install_permission') {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('solv_native_apk_update_status', {
+              detail: res,
+            })
+          );
+        }
+        return;
+      }
+      if (res.status === 'no_update') {
+        return;
+      }
+    }
     openInstallChoice();
     return;
   }

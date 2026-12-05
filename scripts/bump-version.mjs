@@ -20,12 +20,15 @@ const verPath = path.join(rootDir, 'version.json');
 const args = process.argv.slice(2);
 let explicitVersion = null;
 let explicitChannel = null;
+let bumpNative = false;
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--set' && args[i + 1]) {
     explicitVersion = args[++i];
   } else if (args[i] === '--channel' && args[i + 1]) {
     explicitChannel = args[++i];
+  } else if (args[i] === '--native') {
+    bumpNative = true;
   }
 }
 
@@ -61,12 +64,17 @@ const stableVersion = isBeta
 pkg.version = nextVersion;
 fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
 
+const minNativeVersion = bumpNative
+  ? nextVersion
+  : (ver.minNativeVersion || nextVersion);
+
 const nextVerJson = {
   version: nextVersion,
   channel,
   isBeta,
   stableVersion,
+  minNativeVersion,
 };
 fs.writeFileSync(verPath, JSON.stringify(nextVerJson, null, 2) + '\n', 'utf8');
 
-console.log(`[version:bump] ${currentVersion} -> ${nextVersion} (channel=${channel}, stableVersion=${stableVersion})`);
+console.log(`[version:bump] ${currentVersion} -> ${nextVersion} (channel=${channel}, stableVersion=${stableVersion}, minNativeVersion=${minNativeVersion})`);

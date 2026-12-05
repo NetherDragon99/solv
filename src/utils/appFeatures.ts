@@ -19,6 +19,25 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.17',
+    isBeta: true,
+    releaseDate: 'December 5, 2026',
+    title: {
+      en: 'Beta v2.3.17: Automatic In-App Updates for Android & Instant Release Publishing',
+      ar: 'بيتا v2.3.17: التحديث التلقائي المباشر من داخل تطبيق أندرويد ونشر فوري للإصدارات',
+    },
+    highlights: {
+      en: [
+        'Automatic In-App Updates on Android: When Auto-Update is turned on inside the standalone Android app, everyday improvements now download and apply silently inside the app with built-in rollback protection—no manual re-downloading needed.',
+        'One-Tap Direct App Upgrades: Whenever a bigger Android upgrade is published, the app downloads and verifies it directly inside solv and opens the one-tap Update prompt for you automatically.',
+      ],
+      ar: [
+        'التحديث التلقائي المباشر جوه تطبيق أندرويد: لما خيار التحديث التلقائي يكون شغّال في تطبيق أندرويد المستقل، التحديثات اليومية دلوقتي بتنزل وتتطبق تلقائياً من جوه التطبيق مع حماية تلقائية ضد أي تعطل بدون ما تحتاج تحمّل الملف بنفسك كل مرة.',
+        'ترقية فورية بضغطة واحدة للإصدارات الكبيرة: لو فيه تحديث كبير لتطبيق أندرويد، التطبيق بيحمّله ويتحقق من سلامته من جوه solv ويفتحلك شاشة التحديث بضغطة واحدة تلقائياً.',
+      ],
+    },
+  },
+  {
     version: '2.3.16',
     isBeta: true,
     releaseDate: 'December 5, 2026',

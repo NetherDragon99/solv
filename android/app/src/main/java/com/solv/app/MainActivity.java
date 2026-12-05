@@ -9,6 +9,10 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Guard against bad OTA bundles before Capacitor Bridge loads the WebView
+        SolvUpdaterPlugin.checkBootRollback(this);
+        registerPlugin(SolvUpdaterPlugin.class);
+
         super.onCreate(savedInstanceState);
 
         // Android 15/16+ Edge-to-Edge layout with transparent system bars and OLED-safe defaults

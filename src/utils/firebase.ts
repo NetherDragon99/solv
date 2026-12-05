@@ -29,7 +29,7 @@ import {
 } from 'firebase/database';
 import { AppData, Account, Transaction } from '../types';
 import { getItemFromIndexedDB, saveItemToIndexedDB } from './indexedDB';
-import { isCapacitorShell } from '../platform/runtime';
+import { isCapacitorShell, DIST_CHANNEL } from '../platform/runtime';
 
 export const firebaseConfig = {
   apiKey: atob('QUl6YVN5RHZtY01iZ0o2bHJvVXdhOUc0UFhVZ2dGLXZ3NzBDX3Q4'),
@@ -228,12 +228,16 @@ async function signInWithNativeAndroidGoogle(requestDriveScopes: boolean): Promi
   return { user: cred.user, accessToken };
 }
 
+function isNativeAndroidAuthShell(): boolean {
+  return isCapacitorShell() || DIST_CHANNEL === 'direct';
+}
+
 /**
  * Sign In With Google (Native Android picker in Capacitor, Popup + Redirect Fallback on Web/PWA)
  * Captures and securely persists OAuth Access Token for Google Drive sync.
  */
 export async function loginWithGoogle(): Promise<User> {
-  if (isCapacitorShell()) {
+  if (isNativeAndroidAuthShell()) {
     const { user, accessToken } = await signInWithNativeAndroidGoogle(false);
     if (accessToken) {
       setGoogleDriveAccessToken(accessToken);
@@ -285,7 +289,7 @@ export async function loginWithGoogle(): Promise<User> {
  * Handle Google OAuth Redirect on app startup to retrieve Drive access token
  */
 export async function checkAndHandleGoogleRedirect(): Promise<User | null> {
-  if (isCapacitorShell()) return null;
+  if (isNativeAndroidAuthShell()) return null;
   try {
     const cred = await getRedirectResult(auth);
     if (cred) {
@@ -322,7 +326,7 @@ export async function requestGoogleDriveStorageAccess(
 ): Promise<{ success: boolean; token: string | null }> {
   const uid = targetUid || auth.currentUser?.uid || getCachedAuthUser()?.uid;
   try {
-    if (isCapacitorShell()) {
+    if (isNativeAndroidAuthShell()) {
       const { user, accessToken } = await signInWithNativeAndroidGoogle(true);
       if (accessToken) {
         setGoogleDriveAccessToken(accessToken);
@@ -377,7 +381,7 @@ export async function logoutUser(): Promise<void> {
     }
   } catch {}
   try {
-    if (isCapacitorShell()) {
+    if (isNativeAndroidAuthShell()) {
       const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
       await FirebaseAuthentication.signOut();
     }

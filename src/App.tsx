@@ -282,6 +282,8 @@ import { SchemaGuardNotice } from './components/SchemaGuardNotice';
 import { BetaInstallBanner } from './components/BetaInstallBanner';
 import { InstallChoiceHost } from './components/InstallChoiceModal';
 import { reconcileBetaChannelStartup, purgeOtherChannelCaches } from './utils/autoUpdateService';
+import { isNativeShell } from './platform/runtime';
+import { notifyNativeAppReady, resumePendingNativeApkInstall } from './platform/updater';
 
 // Run channel reconciliation and cross-channel cache cleanup immediately at module load
 // (before any React tree mounts) so the right SW scope is active from the first paint.
@@ -964,9 +966,31 @@ const MainAppContent: React.FC = () => {
   }, [settings.language]);
   // Auto-check for newest updates on every app open and resume
   useEffect(() => {
+    // Mark current Android OTA bundle healthy on clean mount (clears 2-boot rollback guard)
+    notifyNativeAppReady().catch(() => {});
+
     let checkInProgress = false;
 
+    const triggerApplyUpdate = () => {
+      setUpdating(true);
+      Promise.resolve(applyLatestAppUpdate())
+        .catch((err) => {
+          console.warn('Apply update failed:', err);
+        })
+        .finally(() => {
+          if (isNativeShell()) {
+            setUpdating(false);
+          }
+        });
+    };
+
     const performUpdateCheck = async () => {
+      // Resume any verified APK waiting for "Allow installs from solv" permission
+      if (isNativeShell()) {
+        const resumed = await resumePendingNativeApkInstall().catch(() => 'none' as const);
+        if (resumed === 'installer_launched') return;
+      }
+
       if (checkInProgress || updating || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
       checkInProgress = true;
       try {
@@ -981,7 +1005,7 @@ const MainAppContent: React.FC = () => {
               'info'
             );
             setTimeout(() => {
-              applyLatestAppUpdate();
+              triggerApplyUpdate();
             }, 1200);
           } else {
             showToast(
@@ -992,8 +1016,7 @@ const MainAppContent: React.FC = () => {
               {
                 label: settings.language === 'ar' ? 'تحديث الآن' : 'Update Now',
                 onClick: () => {
-                  setUpdating(true);
-                  applyLatestAppUpdate();
+                  triggerApplyUpdate();
                 },
               },
               10000
@@ -1007,6 +1030,20 @@ const MainAppContent: React.FC = () => {
       }
     };
 
+    const onNativeApkUpdateStatus = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ status?: string; version?: string }>).detail;
+      if (detail?.status === 'needs_install_permission') {
+        showToast(
+          settings.language === 'ar'
+            ? 'فعّل خيار السماح بتثبيت التطبيقات من solv ثم ارجع للتطبيق ليكمل التحديث تلقائياً.'
+            : 'Enable "Allow from this source" for solv, then return to finish installing the update.',
+          'info',
+          undefined,
+          9000
+        );
+      }
+    };
+
     performUpdateCheck();
 
     const onVisibilityChange = () => {
@@ -1017,10 +1054,12 @@ const MainAppContent: React.FC = () => {
 
     window.addEventListener('focus', performUpdateCheck);
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('solv_native_apk_update_status', onNativeApkUpdateStatus);
 
     return () => {
       window.removeEventListener('focus', performUpdateCheck);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('solv_native_apk_update_status', onNativeApkUpdateStatus);
     };
   }, [settings.language]);
 

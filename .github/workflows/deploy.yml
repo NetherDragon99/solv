@@ -52,6 +52,9 @@ jobs:
             cd "$BETA_DIR"
             npm install --legacy-peer-deps
             npx vite build --mode beta --outDir "$GITHUB_WORKSPACE/dist/beta"
+            if [ -f "$BETA_DIR/scripts/build-ota-bundle.mjs" ]; then
+              node "$BETA_DIR/scripts/build-ota-bundle.mjs" beta "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/dist/beta"
+            fi
             if [ -f "$BETA_DIR/scripts/generate-releases-manifest.mjs" ]; then
               node "$BETA_DIR/scripts/generate-releases-manifest.mjs" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/dist/beta"
             fi

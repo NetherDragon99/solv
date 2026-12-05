@@ -12,6 +12,8 @@ on:
           - beta
           - stable
   push:
+    branches:
+      - beta
     tags:
       - 'beta-v*'
       - 'v*'
@@ -36,10 +38,13 @@ jobs:
 
       - name: Resolve release channel & version
         id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             CHANNEL="${{ github.event.inputs.channel }}"
-          elif [[ "${{ github.ref_name }}" == beta-v* ]]; then
+          elif [[ "${{ github.ref_name }}" == beta* ]]; then
             CHANNEL="beta"
           else
             CHANNEL="stable"
@@ -59,26 +64,38 @@ jobs:
             APK_NAME="solv-v${VERSION}-android-universal.apk"
           fi
 
+          SHOULD_BUILD="true"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "branch" ]; then
+            if gh release view "$TAG" --repo "$GH_REPO" --json assets -q ".assets[].name" 2>/dev/null | grep -Fxq "$APK_NAME"; then
+              echo "Release $TAG already has $APK_NAME — skipping duplicate branch build."
+              SHOULD_BUILD="false"
+            fi
+          fi
+
           echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
           echo "flavor=${FLAVOR}" >> "$GITHUB_OUTPUT"
           echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Resolved: channel=${CHANNEL}, version=${VERSION}, tag=${TAG}, apk=${APK_NAME}"
+          echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: channel=${CHANNEL}, version=${VERSION}, tag=${TAG}, apk=${APK_NAME}, should_build=${SHOULD_BUILD}"
 
       - name: Set up Node.js
+        if: steps.meta.outputs.should_build == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
       - name: Set up JDK 21 (Temurin)
+        if: steps.meta.outputs.should_build == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Set up Android SDK (API 36 & Build-Tools 36.0.0)
+        if: steps.meta.outputs.should_build == 'true'
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name "sdkmanager" -type f 2>/dev/null | head -n 1)
@@ -92,6 +109,7 @@ jobs:
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
 
       - name: Cache Gradle packages
+        if: steps.meta.outputs.should_build == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -101,9 +119,11 @@ jobs:
           restore-keys: gradle-${{ runner.os }}-
 
       - name: Install Node dependencies
+        if: steps.meta.outputs.should_build == 'true'
         run: npm install --legacy-peer-deps
 
       - name: Build native web bundle & sync Capacitor Android
+        if: steps.meta.outputs.should_build == 'true'
         run: |
           if [ "${{ steps.meta.outputs.channel }}" = "beta" ]; then
             npm run build:native:beta
@@ -114,6 +134,7 @@ jobs:
           fi
 
       - name: Decode Android release keystore
+        if: steps.meta.outputs.should_build == 'true'
         id: keystore
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -130,6 +151,7 @@ jobs:
           echo "path=${KEYSTORE_PATH}" >> "$GITHUB_OUTPUT"
 
       - name: Build signed Android APK & run unit tests
+        if: steps.meta.outputs.should_build == 'true'
         working-directory: android
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
@@ -142,6 +164,7 @@ jobs:
           ./gradlew "test${FLAVOR}DebugUnitTest" "assemble${FLAVOR}Release"
 
       - name: Verify APK signature & compute SHA-256
+        if: steps.meta.outputs.should_build == 'true'
         run: |
           mkdir -p release-artifacts
           FLAVOR_LOWER=$(echo "${{ steps.meta.outputs.flavor }}" | tr '[:upper:]' '[:lower:]')
@@ -160,10 +183,11 @@ jobs:
           cat "release-artifacts/${APK_NAME}.sha256"
 
       - name: Cleanup temporary keystore
-        if: always()
+        if: always() && steps.meta.outputs.should_build == 'true'
         run: rm -f "${RUNNER_TEMP}/solv-release.jks"
 
       - name: Publish GitHub Release
+        if: steps.meta.outputs.should_build == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -171,7 +195,7 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           PRERELEASE="${{ steps.meta.outputs.prerelease }}"
           TITLE="solv ${{ steps.meta.outputs.channel == 'beta' && format('Beta v{0}', steps.meta.outputs.version) || format('v{0}', steps.meta.outputs.version) }}"
-          NOTES="Direct standalone Android APK for **${TITLE}**.\n\n- **Android:** Signed APK verified with \`apksigner\` (includes native Google Sign-In & offline support)\n- **Windows / macOS / Linux / iOS:** Install directly as a lightweight standalone PWA from the web app.\n\nVerify file integrity with the attached \`.sha256\` checksum."
+          NOTES="Direct standalone Android APK for **${TITLE}**.\n\n- **Android:** Signed APK verified with \`apksigner\` (includes native Google Sign-In, silent in-app OTA updates & one-tap in-app APK updater)\n- **Windows / macOS / Linux / iOS:** Install directly as a lightweight standalone PWA from the web app.\n\nVerify file integrity with the attached \`.sha256\` checksum."
 
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release-artifacts/* --repo "$GH_REPO" --clobber
@@ -184,6 +208,7 @@ jobs:
           fi
 
       - name: Trigger GitHub Pages manifest refresh
+        if: steps.meta.outputs.should_build == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
