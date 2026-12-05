@@ -7,6 +7,7 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -28,6 +29,7 @@ import {
 } from 'firebase/database';
 import { AppData, Account, Transaction } from '../types';
 import { getItemFromIndexedDB, saveItemToIndexedDB } from './indexedDB';
+import { isCapacitorShell } from '../platform/runtime';
 
 export const firebaseConfig = {
   apiKey: atob('QUl6YVN5RHZtY01iZ0o2bHJvVXdhOUc0UFhVZ2dGLXZ3NzBDX3Q4'),
@@ -188,11 +190,69 @@ export async function ensureFirebaseAuth(): Promise<User | null> {
   }
 }
 
+async function signInWithNativeAndroidGoogle(requestDriveScopes: boolean): Promise<{
+  user: User;
+  accessToken: string | null;
+}> {
+  const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+  const scopes = requestDriveScopes
+    ? ['https://www.googleapis.com/auth/drive.appdata', 'https://www.googleapis.com/auth/drive.file']
+    : undefined;
+
+  let result;
+  try {
+    result = await FirebaseAuthentication.signInWithGoogle({
+      scopes,
+      useCredentialManager: !requestDriveScopes,
+    });
+  } catch (primaryErr: any) {
+    const errMsg = String(primaryErr?.message || primaryErr || '').toLowerCase();
+    const wasCancelled = errMsg.includes('cancel');
+    if (!requestDriveScopes && !wasCancelled) {
+      // Fallback to legacy GoogleSignInClient on devices without Credential Manager provider
+      result = await FirebaseAuthentication.signInWithGoogle({
+        useCredentialManager: false,
+      });
+    } else {
+      throw primaryErr;
+    }
+  }
+
+  const idToken = result?.credential?.idToken;
+  const accessToken = result?.credential?.accessToken || null;
+  if (!idToken) {
+    throw new Error('Google Sign-In did not return a valid ID token');
+  }
+  const oauthCred = GoogleAuthProvider.credential(idToken, accessToken || undefined);
+  const cred = await signInWithCredential(auth, oauthCred);
+  return { user: cred.user, accessToken };
+}
+
 /**
- * Sign In With Google (Popup with Redirect Fallback for mobile/PWA)
+ * Sign In With Google (Native Android picker in Capacitor, Popup + Redirect Fallback on Web/PWA)
  * Captures and securely persists OAuth Access Token for Google Drive sync.
  */
 export async function loginWithGoogle(): Promise<User> {
+  if (isCapacitorShell()) {
+    const { user, accessToken } = await signInWithNativeAndroidGoogle(false);
+    if (accessToken) {
+      setGoogleDriveAccessToken(accessToken);
+    }
+    if (user) {
+      try {
+        localStorage.setItem('mm_drive_perm_prompted_' + user.uid, 'true');
+      } catch {}
+      setCachedAuthUser({
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+        phoneNumber: user.phoneNumber,
+      });
+    }
+    return user;
+  }
+
   try {
     const cred = await signInWithPopup(auth, googleProvider);
     const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
@@ -225,6 +285,7 @@ export async function loginWithGoogle(): Promise<User> {
  * Handle Google OAuth Redirect on app startup to retrieve Drive access token
  */
 export async function checkAndHandleGoogleRedirect(): Promise<User | null> {
+  if (isCapacitorShell()) return null;
   try {
     const cred = await getRedirectResult(auth);
     if (cred) {
@@ -261,6 +322,18 @@ export async function requestGoogleDriveStorageAccess(
 ): Promise<{ success: boolean; token: string | null }> {
   const uid = targetUid || auth.currentUser?.uid || getCachedAuthUser()?.uid;
   try {
+    if (isCapacitorShell()) {
+      const { user, accessToken } = await signInWithNativeAndroidGoogle(true);
+      if (accessToken) {
+        setGoogleDriveAccessToken(accessToken);
+      }
+      if (uid || user?.uid) {
+        try {
+          localStorage.setItem('mm_drive_perm_prompted_' + (uid || user?.uid), 'true');
+        } catch {}
+      }
+      return { success: Boolean(accessToken), token: accessToken };
+    }
     const cred = await signInWithPopup(auth, googleProvider);
     const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
     const token = oauthCred?.accessToken || null;
@@ -301,6 +374,12 @@ export async function logoutUser(): Promise<void> {
   try {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('app_user_signed_out'));
+    }
+  } catch {}
+  try {
+    if (isCapacitorShell()) {
+      const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+      await FirebaseAuthentication.signOut();
     }
   } catch {}
   try {

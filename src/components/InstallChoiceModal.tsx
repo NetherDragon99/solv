@@ -46,7 +46,7 @@ interface InstallChoiceModalProps {
   onClose: () => void;
 }
 
-const PLATFORM_ORDER: NativePlatform[] = ['android', 'windows', 'macos', 'linux'];
+const PLATFORM_ORDER: NativePlatform[] = ['android'];
 
 export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, onClose }) => {
   const { settings, showToast, t } = useApp();
@@ -631,11 +631,11 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
                 </div>
               )}
 
-              {/* Main Two-Choice Cards (shown in browser tabs) */}
+              {/* Main Choice Cards (Android: Full APK vs Light PWA; Desktop/iOS: Light PWA primary) */}
               {!runningStandalone && (
                 <div className="space-y-3">
-                  {/* Choice 1: Full Standalone Native App (except iOS/iPadOS where Apple requires PWA) */}
-                  {!isIOS && device.platform !== 'ios' ? (
+                  {/* Choice 1: Full Standalone Native App (Android APK) */}
+                  {device.platform === 'android' ? (
                     <div
                       className="p-4 rounded-[22px] border space-y-3 text-start"
                       style={{
@@ -652,11 +652,7 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
                               color: 'var(--accent-primary)',
                             }}
                           >
-                            {device.platform === 'android' ? (
-                              <Smartphone className="w-5 h-5" />
-                            ) : (
-                              <Laptop className="w-5 h-5" />
-                            )}
+                            <Smartphone className="w-5 h-5" />
                           </div>
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -682,31 +678,6 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
                           </div>
                         </div>
                       </div>
-
-                      {/* Linux Format Picker Pills */}
-                      {device.platform === 'linux' && linuxArtifacts.length > 1 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {linuxArtifacts.map((art) => {
-                            const fmt = art.format.toLowerCase();
-                            const active = fmt === selectedLinuxFormat;
-                            return (
-                              <button
-                                key={`${art.format}-${art.arch}`}
-                                type="button"
-                                onClick={() => setSelectedLinuxFormat(fmt)}
-                                className="min-h-[34px] px-3 rounded-full text-xs font-bold border transition cursor-pointer"
-                                style={{
-                                  backgroundColor: active ? 'var(--accent-primary)' : 'var(--bg-secondary)',
-                                  borderColor: active ? 'var(--accent-primary)' : 'var(--border-subtle)',
-                                  color: active ? 'var(--text-on-accent)' : 'var(--text-secondary)',
-                                }}
-                              >
-                                {artifactDisplayName(art)}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
 
                       {loadingManifest ? (
                         <div
@@ -769,7 +740,7 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
                         </div>
                       )}
                     </div>
-                  ) : (
+                  ) : isIOS || device.platform === 'ios' ? (
                     /* iPhone / iPad Notice */
                     <div
                       className="p-3.5 rounded-[18px] border text-start space-y-1"
@@ -785,14 +756,17 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
                         {t('installIosOnlyPwaDesc')}
                       </p>
                     </div>
-                  )}
+                  ) : null}
 
-                  {/* Choice 2: Light Web App (PWA) */}
+                  {/* Choice 2: Light Web App (PWA) — primary on Desktop/iOS, lightweight alternative on Android */}
                   <div
                     className="p-4 rounded-[22px] border space-y-3 text-start"
                     style={{
                       backgroundColor: 'var(--bg-primary)',
-                      borderColor: 'var(--border-subtle)',
+                      borderColor:
+                        device.platform === 'android'
+                          ? 'var(--border-subtle)'
+                          : 'color-mix(in srgb, var(--accent-primary) 45%, transparent)',
                     }}
                   >
                     <div className="flex items-start gap-2.5">
@@ -833,13 +807,29 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
                       disabled={!isOnline}
                       onClick={handlePwaInstallClick}
                       className="w-full min-h-[44px] px-4 py-2.5 rounded-[14px] border font-bold text-xs flex items-center justify-center gap-2 transition active:scale-[0.98] disabled:opacity-50 cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--bg-secondary)',
-                        borderColor: 'var(--border-strong)',
-                        color: 'var(--text-primary)',
-                      }}
+                      style={
+                        device.platform === 'android'
+                          ? {
+                              backgroundColor: 'var(--bg-secondary)',
+                              borderColor: 'var(--border-strong)',
+                              color: 'var(--text-primary)',
+                            }
+                          : {
+                              backgroundColor: 'var(--accent-primary)',
+                              borderColor: 'var(--accent-primary)',
+                              color: 'var(--text-on-accent)',
+                            }
+                      }
                     >
-                      <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-primary)' }} />
+                      <Sparkles
+                        className="w-4 h-4 shrink-0"
+                        style={{
+                          color:
+                            device.platform === 'android'
+                              ? 'var(--accent-primary)'
+                              : 'var(--text-on-accent)',
+                        }}
+                      />
                       <span>{t('installPwaNowBtn')}</span>
                     </button>
 

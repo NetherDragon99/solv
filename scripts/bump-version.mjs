@@ -69,18 +69,4 @@ const nextVerJson = {
 };
 fs.writeFileSync(verPath, JSON.stringify(nextVerJson, null, 2) + '\n', 'utf8');
 
-// Keep Tauri desktop config & Cargo.toml versions in sync automatically
-const tauriConfPath = path.join(rootDir, 'src-tauri', 'tauri.conf.json');
-if (fs.existsSync(tauriConfPath)) {
-  const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
-  tauriConf.version = nextVersion;
-  fs.writeFileSync(tauriConfPath, JSON.stringify(tauriConf, null, 2) + '\n', 'utf8');
-}
-const cargoTomlPath = path.join(rootDir, 'src-tauri', 'Cargo.toml');
-if (fs.existsSync(cargoTomlPath)) {
-  const cargoText = fs.readFileSync(cargoTomlPath, 'utf8');
-  const nextCargo = cargoText.replace(/^(version\s*=\s*")[^"]+(")/m, `$1${nextVersion}$2`);
-  fs.writeFileSync(cargoTomlPath, nextCargo, 'utf8');
-}
-
 console.log(`[version:bump] ${currentVersion} -> ${nextVersion} (channel=${channel}, stableVersion=${stableVersion})`);

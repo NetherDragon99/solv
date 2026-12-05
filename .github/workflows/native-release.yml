@@ -25,20 +25,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  meta:
-    name: Resolve Release Metadata
+  android:
+    name: Android APK (Direct Download)
     runs-on: ubuntu-latest
-    outputs:
-      channel: ${{ steps.meta.outputs.channel }}
-      version: ${{ steps.meta.outputs.version }}
-      tag: ${{ steps.meta.outputs.tag }}
-      prerelease: ${{ steps.meta.outputs.prerelease }}
-      flavor: ${{ steps.meta.outputs.flavor }}
-      identifier: ${{ steps.meta.outputs.identifier }}
-      prefix: ${{ steps.meta.outputs.prefix }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve release channel & version
         id: meta
@@ -56,15 +50,13 @@ jobs:
             TAG="beta-v${VERSION}"
             PRERELEASE="true"
             FLAVOR="Beta"
-            IDENTIFIER="com.solv.app.beta"
-            PREFIX="solv-beta-v${VERSION}"
+            APK_NAME="solv-beta-v${VERSION}-android-universal.apk"
           else
             VERSION=$(node -p "require('./version.json').stableVersion || require('./package.json').version")
             TAG="v${VERSION}"
             PRERELEASE="false"
             FLAVOR="Stable"
-            IDENTIFIER="com.solv.app"
-            PREFIX="solv-v${VERSION}"
+            APK_NAME="solv-v${VERSION}-android-universal.apk"
           fi
 
           echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
@@ -72,19 +64,8 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
           echo "flavor=${FLAVOR}" >> "$GITHUB_OUTPUT"
-          echo "identifier=${IDENTIFIER}" >> "$GITHUB_OUTPUT"
-          echo "prefix=${PREFIX}" >> "$GITHUB_OUTPUT"
-          echo "Resolved: channel=${CHANNEL}, version=${VERSION}, tag=${TAG}, id=${IDENTIFIER}"
-
-  android:
-    name: Android APK (Direct Download)
-    needs: meta
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Resolved: channel=${CHANNEL}, version=${VERSION}, tag=${TAG}, apk=${APK_NAME}"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -124,7 +105,7 @@ jobs:
 
       - name: Build native web bundle & sync Capacitor Android
         run: |
-          if [ "${{ needs.meta.outputs.channel }}" = "beta" ]; then
+          if [ "${{ steps.meta.outputs.channel }}" = "beta" ]; then
             npm run build:native:beta
             npm run cap:sync:beta
           else
@@ -157,19 +138,19 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
-          FLAVOR="${{ needs.meta.outputs.flavor }}"
+          FLAVOR="${{ steps.meta.outputs.flavor }}"
           ./gradlew "test${FLAVOR}DebugUnitTest" "assemble${FLAVOR}Release"
 
       - name: Verify APK signature & compute SHA-256
         run: |
           mkdir -p release-artifacts
-          FLAVOR_LOWER=$(echo "${{ needs.meta.outputs.flavor }}" | tr '[:upper:]' '[:lower:]')
+          FLAVOR_LOWER=$(echo "${{ steps.meta.outputs.flavor }}" | tr '[:upper:]' '[:lower:]')
           APK_SRC=$(find "android/app/build/outputs/apk/${FLAVOR_LOWER}/release" -name "*.apk" | head -n 1)
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
             echo "::error::Built release APK not found!"
             exit 1
           fi
-          APK_NAME="${{ needs.meta.outputs.prefix }}-android-universal.apk"
+          APK_NAME="${{ steps.meta.outputs.apk_name }}"
           APK_DEST="release-artifacts/${APK_NAME}"
           cp "$APK_SRC" "$APK_DEST"
 
@@ -182,192 +163,15 @@ jobs:
         if: always()
         run: rm -f "${RUNNER_TEMP}/solv-release.jks"
 
-      - name: Upload Android release artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-android
-          path: release-artifacts/*
-
-  desktop:
-    name: Desktop (${{ matrix.platform }})
-    needs: meta
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows
-            os: windows-latest
-            rust_targets: ''
-          - platform: macos
-            os: macos-latest
-            rust_targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
-          - platform: linux
-            os: ubuntu-22.04
-            rust_targets: ''
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install Linux system dependencies (WebKitGTK & AppIndicator)
-        if: matrix.platform == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            build-essential \
-            curl \
-            wget \
-            file \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libfuse2
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_targets }}
-
-      - name: Cache Rust build artifacts
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-
-      - name: Install Node dependencies
-        run: npm install --legacy-peer-deps
-
-      - name: Build desktop web bundle
-        run: |
-          if [ "${{ needs.meta.outputs.channel }}" = "beta" ]; then
-            npm run build:desktop:beta
-          else
-            npm run build:desktop
-          fi
-        shell: bash
-
-      - name: Prepare channel Tauri config override
-        shell: bash
-        run: |
-          node -e "
-            const fs = require('fs');
-            fs.writeFileSync('tauri-override.json', JSON.stringify({
-              identifier: '${{ needs.meta.outputs.identifier }}',
-              version: '${{ needs.meta.outputs.version }}'
-            }, null, 2));
-          "
-
-      - name: Build Windows installers (.exe & .msi)
-        if: matrix.platform == 'windows'
-        shell: bash
-        run: |
-          npx --yes @tauri-apps/cli@2 build --bundles nsis,msi --config tauri-override.json
-          mkdir -p release-artifacts
-          PREFIX="${{ needs.meta.outputs.prefix }}"
-          EXE_SRC=$(find src-tauri/target/release/bundle/nsis -maxdepth 1 -name "*.exe" | head -n 1)
-          MSI_SRC=$(find src-tauri/target/release/bundle/msi -maxdepth 1 -name "*.msi" | head -n 1)
-          if [ -n "$EXE_SRC" ]; then
-            cp "$EXE_SRC" "release-artifacts/${PREFIX}-windows-x64-setup.exe"
-          fi
-          if [ -n "$MSI_SRC" ]; then
-            cp "$MSI_SRC" "release-artifacts/${PREFIX}-windows-x64.msi"
-          fi
-          cd release-artifacts
-          for f in *; do
-            sha256sum "$f" > "${f}.sha256"
-          done
-          ls -la
-
-      - name: Build macOS Universal installer (.dmg)
-        if: matrix.platform == 'macos'
-        shell: bash
-        env:
-          CI: 'true'
-        run: |
-          npx --yes @tauri-apps/cli@2 icon public/pwa-512x512.png
-          npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin --bundles dmg --config tauri-override.json
-          mkdir -p release-artifacts
-          PREFIX="${{ needs.meta.outputs.prefix }}"
-          DMG_SRC=$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name "*.dmg" | head -n 1)
-          if [ -z "$DMG_SRC" ]; then
-            echo "::error::Built macOS DMG not found!"
-            exit 1
-          fi
-          DMG_NAME="${PREFIX}-macos-universal.dmg"
-          cp "$DMG_SRC" "release-artifacts/${DMG_NAME}"
-          cd release-artifacts
-          shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256"
-          ls -la
-
-      - name: Build Linux packages (.AppImage, .deb, .rpm)
-        if: matrix.platform == 'linux'
-        shell: bash
-        env:
-          NO_STRIP: 'true'
-          APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: |
-          npx --yes @tauri-apps/cli@2 icon public/pwa-512x512.png
-          npx --yes @tauri-apps/cli@2 build --bundles deb,rpm --config tauri-override.json
-          npx --yes @tauri-apps/cli@2 build --bundles appimage --config tauri-override.json || echo "::warning::AppImage bundling failed; keeping .deb and .rpm"
-          mkdir -p release-artifacts
-          PREFIX="${{ needs.meta.outputs.prefix }}"
-          APP_SRC=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name "*.AppImage" 2>/dev/null | head -n 1 || true)
-          DEB_SRC=$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name "*.deb" 2>/dev/null | head -n 1 || true)
-          RPM_SRC=$(find src-tauri/target/release/bundle/rpm -maxdepth 1 -name "*.rpm" 2>/dev/null | head -n 1 || true)
-          if [ -n "$APP_SRC" ]; then
-            cp "$APP_SRC" "release-artifacts/${PREFIX}-linux-x86_64.AppImage"
-          fi
-          if [ -n "$DEB_SRC" ]; then
-            cp "$DEB_SRC" "release-artifacts/${PREFIX}-linux-x86_64.deb"
-          fi
-          if [ -n "$RPM_SRC" ]; then
-            cp "$RPM_SRC" "release-artifacts/${PREFIX}-linux-x86_64.rpm"
-          fi
-          cd release-artifacts
-          for f in *; do
-            sha256sum "$f" > "${f}.sha256"
-          done
-          ls -la
-
-      - name: Upload ${{ matrix.platform }} release artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-${{ matrix.platform }}
-          path: release-artifacts/*
-
-  publish:
-    name: Publish Multi-Platform GitHub Release
-    needs: [meta, android, desktop]
-    if: ${{ !cancelled() && needs.android.result == 'success' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-artifacts
-          merge-multiple: true
-
-      - name: List collected artifacts
-        run: ls -lh release-artifacts
-
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          TAG="${{ needs.meta.outputs.tag }}"
-          PRERELEASE="${{ needs.meta.outputs.prerelease }}"
-          TITLE="solv ${{ needs.meta.outputs.channel == 'beta' && format('Beta v{0}', needs.meta.outputs.version) || format('v{0}', needs.meta.outputs.version) }}"
-          NOTES="Direct standalone installers for **${TITLE}**.\n\n- **Android:** Signed APK verified with \`apksigner\`\n- **Windows:** NSIS \`.exe\` & WiX \`.msi\` installers\n- **macOS:** Universal \`.dmg\` (Apple Silicon & Intel)\n- **Linux:** \`.AppImage\`, \`.deb\`, and \`.rpm\` packages\n\nVerify any installer with its matching \`.sha256\` checksum."
+          TAG="${{ steps.meta.outputs.tag }}"
+          PRERELEASE="${{ steps.meta.outputs.prerelease }}"
+          TITLE="solv ${{ steps.meta.outputs.channel == 'beta' && format('Beta v{0}', steps.meta.outputs.version) || format('v{0}', steps.meta.outputs.version) }}"
+          NOTES="Direct standalone Android APK for **${TITLE}**.\n\n- **Android:** Signed APK verified with \`apksigner\` (includes native Google Sign-In & offline support)\n- **Windows / macOS / Linux / iOS:** Install directly as a lightweight standalone PWA from the web app.\n\nVerify file integrity with the attached \`.sha256\` checksum."
 
           if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release-artifacts/* --repo "$GH_REPO" --clobber
@@ -384,4 +188,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh workflow run deploy.yml --repo "$GH_REPO" --ref "${{ needs.meta.outputs.channel == 'beta' && 'beta' || 'main' }}" || true
+          gh workflow run deploy.yml --repo "$GH_REPO" --ref "${{ steps.meta.outputs.channel == 'beta' && 'beta' || 'main' }}" || true

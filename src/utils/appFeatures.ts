@@ -19,6 +19,25 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.16',
+    isBeta: true,
+    releaseDate: 'December 5, 2026',
+    title: {
+      en: 'Beta v2.3.16: Smooth Google Sign-In on Android App & Focused Android + Web App Downloads',
+      ar: 'بيتا v2.3.16: تسجيل دخول سلس بحساب جوجل على تطبيق أندرويد + تبسيط التحميل لأندرويد والويب',
+    },
+    highlights: {
+      en: [
+        'Seamless Google Sign-In on Android: Signing into your account inside the standalone Android app now opens your phone’s native Google account picker directly—no browser errors or dead-end tabs.',
+        'Focused Android App & Light Web App Downloads: Android phones offer both the full standalone app and the lightweight web app, while computers and iPhones go straight to instant lightweight app installation for faster, lighter updates.',
+      ],
+      ar: [
+        'تسجيل دخول جوجل بسلاسة على تطبيق أندرويد: دلوقتي لما تسجل دخولك بحسابك من جوه تطبيق أندرويد المستقل بيفتحلك اختيار حساب جوجل الأصلي بتاع الموبايل مباشرة بدون أي رسائل خطأ أو فتح للمتصفح.',
+        'تبسيط التحميل والتركيز على أندرويد والنسخة الخفيفة: على موبايلات أندرويد بتختار بين التطبيق المستقل الكامل أو النسخة الخفيفة، وعلى الكمبيوتر والآيفون التثبيت بقى مباشر وسريع بالنسخة الخفيفة بدون ملفات تقيلة.',
+      ],
+    },
+  },
+  {
     version: '2.3.15',
     isBeta: true,
     releaseDate: 'December 5, 2026',
