@@ -220,7 +220,18 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libfuse2
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -279,7 +290,10 @@ jobs:
       - name: Build macOS Universal installer (.dmg)
         if: matrix.platform == 'macos'
         shell: bash
+        env:
+          CI: 'true'
         run: |
+          npx --yes @tauri-apps/cli@2 icon public/pwa-512x512.png
           npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin --bundles dmg --config tauri-override.json
           mkdir -p release-artifacts
           PREFIX="${{ needs.meta.outputs.prefix }}"
@@ -301,12 +315,14 @@ jobs:
           NO_STRIP: 'true'
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
-          npx --yes @tauri-apps/cli@2 build --bundles appimage,deb,rpm --config tauri-override.json
+          npx --yes @tauri-apps/cli@2 icon public/pwa-512x512.png
+          npx --yes @tauri-apps/cli@2 build --bundles deb,rpm --config tauri-override.json
+          npx --yes @tauri-apps/cli@2 build --bundles appimage --config tauri-override.json || echo "::warning::AppImage bundling failed; keeping .deb and .rpm"
           mkdir -p release-artifacts
           PREFIX="${{ needs.meta.outputs.prefix }}"
-          APP_SRC=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name "*.AppImage" | head -n 1)
-          DEB_SRC=$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name "*.deb" | head -n 1)
-          RPM_SRC=$(find src-tauri/target/release/bundle/rpm -maxdepth 1 -name "*.rpm" | head -n 1)
+          APP_SRC=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name "*.AppImage" 2>/dev/null | head -n 1 || true)
+          DEB_SRC=$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name "*.deb" 2>/dev/null | head -n 1 || true)
+          RPM_SRC=$(find src-tauri/target/release/bundle/rpm -maxdepth 1 -name "*.rpm" 2>/dev/null | head -n 1 || true)
           if [ -n "$APP_SRC" ]; then
             cp "$APP_SRC" "release-artifacts/${PREFIX}-linux-x86_64.AppImage"
           fi
@@ -331,6 +347,7 @@ jobs:
   publish:
     name: Publish Multi-Platform GitHub Release
     needs: [meta, android, desktop]
+    if: ${{ !cancelled() && needs.android.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all platform artifacts
