@@ -207,15 +207,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
           'info'
         );
         setTimeout(() => {
-          applyLatestAppUpdate((step) => {
-            if (step === 'service_worker') {
-              setUpdateStep(isArabic ? 'تحديث مشغل الخدمة...' : 'Updating Service Worker...');
-            } else if (step === 'cache_cleanup') {
-              setUpdateStep(isArabic ? 'مسح الذاكرة المؤقتة القديمة...' : 'Clearing outdated caches...');
-            } else if (step === 'reloading') {
-              setUpdateStep(isArabic ? 'إعادة تشغيل التطبيق بالنسخة الجديدة...' : 'Reloading into new version...');
-            }
-          });
+          Promise.resolve(
+            applyLatestAppUpdate((step) => {
+              if (step === 'service_worker') {
+                setUpdateStep(isArabic ? 'تحديث مشغل الخدمة...' : 'Updating Service Worker...');
+              } else if (step === 'cache_cleanup') {
+                setUpdateStep(isArabic ? 'مسح الذاكرة المؤقتة القديمة...' : 'Clearing outdated caches...');
+              } else if (step.startsWith('downloading')) {
+                const pct = step.includes(':') ? step.split(':')[1] : '';
+                setUpdateStep(
+                  isArabic
+                    ? `جاري تحميل التحديث الداخلي${pct ? ` (${pct}%)` : '...'}`
+                    : `Downloading internal update${pct ? ` (${pct}%)` : '...'}`
+                );
+              } else if (step.startsWith('verifying')) {
+                setUpdateStep(isArabic ? 'جاري التحقق من سلامة التحديث...' : 'Verifying update integrity...');
+              } else if (step.startsWith('extracting')) {
+                setUpdateStep(isArabic ? 'جاري تجهيز التحديث الداخلي...' : 'Preparing internal update...');
+              } else if (step === 'reloading') {
+                setUpdateStep(isArabic ? 'إعادة تشغيل التطبيق بالنسخة الجديدة...' : 'Reloading into new version...');
+              }
+            })
+          )
+            .catch(() => {})
+            .finally(() => {
+              setUpdateStep(null);
+              setIsCheckingUpdate(false);
+            });
         }, 500);
       } else {
         setUpdateStep(null);

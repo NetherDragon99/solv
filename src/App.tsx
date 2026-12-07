@@ -283,7 +283,12 @@ import { BetaInstallBanner } from './components/BetaInstallBanner';
 import { InstallChoiceHost } from './components/InstallChoiceModal';
 import { reconcileBetaChannelStartup, purgeOtherChannelCaches } from './utils/autoUpdateService';
 import { isNativeShell } from './platform/runtime';
-import { notifyNativeAppReady, resumePendingNativeApkInstall } from './platform/updater';
+import {
+  isNativeAndroidUpdaterSupported,
+  notifyNativeAppReady,
+  resumePendingNativeApkInstall,
+  stageNativeOtaInBackground,
+} from './platform/updater';
 
 // Run channel reconciliation and cross-channel cache cleanup immediately at module load
 // (before any React tree mounts) so the right SW scope is active from the first paint.
@@ -994,6 +999,46 @@ const MainAppContent: React.FC = () => {
       if (checkInProgress || updating || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
       checkInProgress = true;
       try {
+        // Native Android: silent background OTA download + non-intrusive "Update Now" confirmation toast
+        if (isNativeAndroidUpdaterSupported()) {
+          if (isAutoUpdateEnabled()) {
+            const staged = await stageNativeOtaInBackground(CURRENT_APP_VERSION);
+            if (staged.status === 'ota_staged' && staged.version) {
+              showToast(
+                settings.language === 'ar'
+                  ? `تم تحميل التحديث الداخلي (v${staged.version}) في الخلفية وجاهز للتطبيق!`
+                  : `Internal update (v${staged.version}) downloaded & ready to apply!`,
+                'info',
+                {
+                  label: settings.language === 'ar' ? 'تحديث الآن' : 'Update Now',
+                  onClick: () => {
+                    triggerApplyUpdate();
+                  },
+                },
+                15000
+              );
+              return;
+            }
+            if (staged.status === 'apk_available' && staged.version) {
+              showToast(
+                settings.language === 'ar'
+                  ? `يتوفر تحديث رئيسي جديد لتطبيق أندرويد (v${staged.version})`
+                  : `A new Android app upgrade (v${staged.version}) is available`,
+                'info',
+                {
+                  label: settings.language === 'ar' ? 'تحديث الآن' : 'Update Now',
+                  onClick: () => {
+                    triggerApplyUpdate();
+                  },
+                },
+                15000
+              );
+              return;
+            }
+            return;
+          }
+        }
+
         const res = await checkForAppUpdates();
         if (res.hasUpdate) {
           if (isAutoUpdateEnabled()) {
@@ -1031,7 +1076,7 @@ const MainAppContent: React.FC = () => {
     };
 
     const onNativeApkUpdateStatus = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ status?: string; version?: string }>).detail;
+      const detail = (ev as CustomEvent<{ status?: string; version?: string; error?: string }>).detail;
       if (detail?.status === 'needs_install_permission') {
         showToast(
           settings.language === 'ar'
@@ -1040,6 +1085,15 @@ const MainAppContent: React.FC = () => {
           'info',
           undefined,
           9000
+        );
+      } else if (detail?.status === 'error') {
+        showToast(
+          settings.language === 'ar'
+            ? 'تعذر تحميل التحديث الداخلي الآن، جرب مرة أخرى لاحقاً.'
+            : 'Could not download the internal update right now. Please try again shortly.',
+          'error',
+          undefined,
+          6000
         );
       }
     };

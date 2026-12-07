@@ -23,7 +23,14 @@ import {
 } from 'lucide-react';
 import { format16DigitId } from '../utils/userId';
 import { isRealPhotoUrl } from '../utils/shareFolders';
-import { CURRENT_APP_VERSION, formatFullVersionWithBuild } from '../utils/versionChecker';
+import {
+  CURRENT_APP_VERSION,
+  formatFullVersionWithBuild,
+  formatVersionLabel,
+  checkForAppUpdates,
+  applyLatestAppUpdate,
+} from '../utils/versionChecker';
+import { isNativeShell } from '../platform/runtime';
 import { auth, loginWithGoogle } from '../utils/firebase';
 import { signOut } from 'firebase/auth';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -222,6 +229,27 @@ export const Sidebar: React.FC = () => {
             ? `أنت في وضع الأوفلاين — البيانات والملفات جاهزة (${status.cachedCount})`
             : `You are offline — app cache verified (${status.cachedCount} files)`,
           'info'
+        );
+        return;
+      }
+
+      if (isNativeShell()) {
+        const res = await checkForAppUpdates();
+        if (res.hasUpdate) {
+          showToast(
+            isArabic
+              ? `جاري تحميل التحديث الداخلي (v${res.latestVersion})...`
+              : `Downloading internal update (v${res.latestVersion})...`,
+            'info'
+          );
+          await applyLatestAppUpdate();
+          return;
+        }
+        showToast(
+          isArabic
+            ? `تطبيقك مُحدّث بالكامل على أحدث إصدار (${formatVersionLabel(CURRENT_APP_VERSION)})`
+            : `Your app is already up to date (${formatVersionLabel(CURRENT_APP_VERSION)})`,
+          'success'
         );
         return;
       }

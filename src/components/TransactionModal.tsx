@@ -32,6 +32,21 @@ import {
 
 const TYPES: TransactionType[] = ['income', 'expense', 'transfer'];
 
+type TransferBudgetChoice = 'normal' | 'savings' | 'fixed' | 'oneoff' | 'outings';
+
+function resolveTransferBudgetChoice(
+  source: { budgetPool?: ExpenseBudgetPool | string; isSavingsAllocation?: boolean } | null | undefined,
+  destIsSavingsOrInv: boolean
+): TransferBudgetChoice {
+  const raw = source?.budgetPool as string | undefined;
+  if (raw === 'fixed') return 'fixed';
+  if (raw === 'outings') return 'outings';
+  if (raw === 'oneoff' || raw === 'emergency') return 'oneoff';
+  if (raw === 'savings' || source?.isSavingsAllocation === true) return 'savings';
+  if (source?.isSavingsAllocation === false) return 'normal';
+  return destIsSavingsOrInv ? 'savings' : 'normal';
+}
+
 function notifyBudgetAlertIfNeeded(
   evaluation: SmartBudgetEvaluation,
   showToast: (
@@ -228,7 +243,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [budgetPool, setBudgetPool] = useState<ExpenseBudgetPool>('daily');
   const userManuallyPickedPoolRef = useRef<boolean>(false);
   const [isSalary, setIsSalary] = useState<boolean>(false);
-  const [isSavingsAllocation, setIsSavingsAllocation] = useState<boolean>(false);
+  const [transferBudgetChoice, setTransferBudgetChoice] = useState<TransferBudgetChoice>('normal');
+  const userManuallyPickedTransferChoiceRef = useRef<boolean>(false);
+  const isSavingsAllocation = transferBudgetChoice === 'savings';
   const [savingsWithdrawalChoice, setSavingsWithdrawalChoice] = useState<SavingsWithdrawalChoice | undefined>(undefined);
   const [showWithdrawalPrompt, setShowWithdrawalPrompt] = useState<boolean>(false);
   const [transferFeeMode, setTransferFeeMode] = useState<TransferFeeMode>('none');
@@ -718,11 +735,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setConvertToBillEnabled(Boolean(!isSharedMode && activeEditingTx.billSplit?.id));
       const destAcc = accounts.find((a) => a.id === activeEditingTx.toAccountId);
       const destIsSavingsOrInv = destAcc?.accountRole === 'savings' || destAcc?.accountRole === 'investment';
-      setIsSavingsAllocation(
-        activeEditingTx.isSavingsAllocation !== undefined
-          ? Boolean(activeEditingTx.isSavingsAllocation)
-          : destIsSavingsOrInv
-      );
+      userManuallyPickedTransferChoiceRef.current =
+        activeEditingTx.type === 'transfer' &&
+        (activeEditingTx.isSavingsAllocation !== undefined || Boolean(activeEditingTx.budgetPool));
+      setTransferBudgetChoice(resolveTransferBudgetChoice(activeEditingTx, destIsSavingsOrInv));
       setSavingsWithdrawalChoice(
         activeEditingTx.savingsWithdrawalChoice || activeEditingTx.budgetAdjustment?.choice
       );
@@ -861,9 +877,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setBudgetPool(normalizeExpenseBudgetPool(r.budgetPool, true));
       const recDestAcc = accounts.find((a) => a.id === (r.toAccountId || fallbackTo?.id));
       const recDestIsSavings = recDestAcc?.accountRole === 'savings' || recDestAcc?.accountRole === 'investment';
-      setIsSavingsAllocation(
-        r.isSavingsAllocation !== undefined ? Boolean(r.isSavingsAllocation) : recDestIsSavings
-      );
+      userManuallyPickedTransferChoiceRef.current =
+        r.type === 'transfer' && (r.isSavingsAllocation !== undefined || Boolean(r.budgetPool));
+      setTransferBudgetChoice(resolveTransferBudgetChoice(r, recDestIsSavings));
       setSavingsWithdrawalChoice(r.savingsWithdrawalChoice);
       const hasTax = Boolean(r.taxAmount && r.taxAmount > 0);
       const isRecTransfer = r.type === 'transfer';
@@ -965,8 +981,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setAccountId(defaultAcc);
       const otherAcc = accounts.find((a) => a.id === draft?.toAccountId) || accounts.find((a) => a.id !== defaultAcc);
       setToAccountId(otherAcc ? otherAcc.id : '');
-      setIsSavingsAllocation(
-        otherAcc?.accountRole === 'savings' || otherAcc?.accountRole === 'investment'
+      userManuallyPickedTransferChoiceRef.current = false;
+      setTransferBudgetChoice(
+        otherAcc?.accountRole === 'savings' || otherAcc?.accountRole === 'investment' ? 'savings' : 'normal'
       );
       setSavingsWithdrawalChoice(undefined);
       if (draft?.taxOrFeeAmount && draft.taxOrFeeAmount > 0) {
@@ -1181,21 +1198,20 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     if (prevDestIdRef.current === currentDestId) return;
     prevDestIdRef.current = currentDestId;
 
-    // If editing an existing transfer, preserve and reflect its saved toggle state accurately
+    // If user already picked a transfer purpose manually, respect their choice
+    if (userManuallyPickedTransferChoiceRef.current) return;
+
+    // If editing an existing transfer, preserve and reflect its saved purpose accurately
     if (activeEditingTx && activeEditingTx.type === 'transfer') {
-      if (activeEditingTx.isSavingsAllocation !== undefined) {
-        setIsSavingsAllocation(Boolean(activeEditingTx.isSavingsAllocation));
-        return;
-      }
-      if ((activeEditingTx.budgetPool as string) === 'savings') {
-        setIsSavingsAllocation(true);
-        return;
-      }
+      const destRole = selectedToAccount?.accountRole || 'spending';
+      setTransferBudgetChoice(
+        resolveTransferBudgetChoice(activeEditingTx, destRole === 'savings' || destRole === 'investment')
+      );
       return;
     }
 
     const destRole = selectedToAccount?.accountRole || 'spending';
-    setIsSavingsAllocation(destRole === 'savings' || destRole === 'investment');
+    setTransferBudgetChoice(destRole === 'savings' || destRole === 'investment' ? 'savings' : 'normal');
   }, [effectiveIsOpen, selectedToAccount?.id, selectedToAccount?.accountRole, activeEditingTx]);
 
   const handleTypeSelect = useCallback((newType: TransactionType) => {
@@ -1288,11 +1304,12 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       const destination = accounts.find((a) => a.id !== accountId);
       if (destination) {
         setToAccountId(destination.id);
-        if (activeEditingTx && activeEditingTx.type === 'transfer' && activeEditingTx.isSavingsAllocation !== undefined) {
-          setIsSavingsAllocation(Boolean(activeEditingTx.isSavingsAllocation));
-        } else {
-          const destRole = destination.accountRole || 'spending';
-          setIsSavingsAllocation(destRole === 'savings' || destRole === 'investment');
+        const destRole = destination.accountRole || 'spending';
+        const destIsSav = destRole === 'savings' || destRole === 'investment';
+        if (activeEditingTx && activeEditingTx.type === 'transfer') {
+          setTransferBudgetChoice(resolveTransferBudgetChoice(activeEditingTx, destIsSav));
+        } else if (!userManuallyPickedTransferChoiceRef.current) {
+          setTransferBudgetChoice(destIsSav ? 'savings' : 'normal');
         }
       }
     }
@@ -1775,7 +1792,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         type === 'transfer' ? toAccountId : '',
         type === 'transfer' ? '' : categoryId,
         description.trim(), recurringFrequency, curAdv,
-        type === 'transfer' ? Boolean(isSavingsAllocation) : false,
+        type === 'transfer' ? transferBudgetChoice : 'normal',
         type === 'transfer' ? (savingsWithdrawalChoice || '') : '',
         transferFeeMode || 'none',
         manualFeeInputType,
@@ -1784,10 +1801,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         type === 'transfer' ? (transferFeeBudgetPool || 'daily') : 'daily',
         type === 'expense' ? (budgetPool || 'fixed') : '',
       ]);
+      const recDestAccForSig = accounts.find((a) => a.id === r.toAccountId);
+      const recDestSavForSig =
+        recDestAccForSig?.accountRole === 'savings' || recDestAccForSig?.accountRole === 'investment';
       const origSig = JSON.stringify([
         r.type, r.amount, r.taxAmount || 0, r.startDate, r.startTime || '09:00', r.accountId,
         r.toAccountId || '', r.categoryId || '', r.description || '', r.frequency, origAdv,
-        r.type === 'transfer' ? Boolean(r.isSavingsAllocation) : false,
+        r.type === 'transfer' ? resolveTransferBudgetChoice(r, recDestSavForSig) : 'normal',
         r.type === 'transfer' ? (r.savingsWithdrawalChoice || '') : '',
         r.type === 'transfer'
           ? (r.transferFeeMode || (r.transferFee && r.transferFee > 0 ? 'manual' : 'none'))
@@ -1828,7 +1848,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       }
     }
     if (type === 'transfer') {
-      if (Boolean(activeEditingTx.isSavingsAllocation) !== isSavingsAllocation) return true;
+      const origDestAcc = accounts.find((a) => a.id === activeEditingTx.toAccountId);
+      const origDestSav = origDestAcc?.accountRole === 'savings' || origDestAcc?.accountRole === 'investment';
+      if (resolveTransferBudgetChoice(activeEditingTx, origDestSav) !== transferBudgetChoice) return true;
       const origChoice = activeEditingTx.savingsWithdrawalChoice || activeEditingTx.budgetAdjustment?.choice;
       if ((origChoice || undefined) !== savingsWithdrawalChoice) return true;
       const origFee = activeEditingTx.transferFee || 0;
@@ -1895,7 +1917,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     activeEditingTx, editingRecurring, linkedRecurringRule, isSharedMode, isRecurring, type, amountStr, calculatedTaxFee, date, hasTime, time, accountId, toAccountId, categoryId, description,
     recurringFrequency, isAdvancedSchedule, useWeekdayFilter, selectedDaysOfWeek, intervalWeeks, useMonthDayFilter,
     selectedDaysOfMonth, timesOfDay, hasCustomTimes, weekdayTimes, monthDayTimes, budgetPool, isSalary,
-    isSavingsAllocation, savingsWithdrawalChoice, transferFeeMode, calculatedTransferFee, transferFeeBudgetPool, manualFeeInputType, manualFeeRawNumeric, manualFeeStr,
+    transferBudgetChoice, isSavingsAllocation, savingsWithdrawalChoice, transferFeeMode, calculatedTransferFee, transferFeeBudgetPool, manualFeeInputType, manualFeeRawNumeric, manualFeeStr,
     debtEnabled, debtMode, debtEntriesDraft, selectedSettlementKeys,
   ]);
 
@@ -1936,13 +1958,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         budgetPool:
           type === 'expense'
             ? budgetPool
-            : type === 'transfer' && isSavingsAllocation
-            ? 'savings'
+            : type === 'transfer' && transferBudgetChoice !== 'normal'
+            ? transferBudgetChoice
             : undefined,
         isSalary: type === 'income' ? isSalary : undefined,
-        isSavingsAllocation: type === 'transfer' ? Boolean(isSavingsAllocation) : undefined,
+        isSavingsAllocation: type === 'transfer' ? transferBudgetChoice === 'savings' : undefined,
         savingsWithdrawalChoice:
-          type === 'transfer' && isSavingsWithdrawal && !isSavingsAllocation
+          type === 'transfer' && isSavingsWithdrawal && transferBudgetChoice === 'normal'
             ? savingsWithdrawalChoice || 'just_moving'
             : undefined,
         isRecurring,
@@ -1965,6 +1987,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     date,
     toAccountId,
     budgetPool,
+    transferBudgetChoice,
     isSavingsAllocation,
     isSalary,
     isSavingsWithdrawal,
@@ -2081,7 +2104,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     }
 
     const effectiveWithdrawalChoice =
-      type === 'transfer' && isSavingsWithdrawal && !isSavingsAllocation
+      type === 'transfer' && isSavingsWithdrawal && transferBudgetChoice === 'normal'
         ? (chosenWithdrawalChoice || savingsWithdrawalChoice || 'just_moving')
         : undefined;
 
@@ -2146,9 +2169,14 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       categoryName: type === 'transfer' ? undefined : selectedCategory?.name,
       categoryIcon: type === 'transfer' ? undefined : selectedCategory?.icon,
       description: description.trim(),
-      budgetPool: type === 'expense' ? budgetPool : (type === 'transfer' && isSavingsAllocation ? 'savings' : undefined),
+      budgetPool:
+        type === 'expense'
+          ? budgetPool
+          : type === 'transfer' && transferBudgetChoice !== 'normal'
+          ? transferBudgetChoice
+          : undefined,
       isSalary: type === 'income' ? isSalary : undefined,
-      isSavingsAllocation: type === 'transfer' ? Boolean(isSavingsAllocation) : undefined,
+      isSavingsAllocation: type === 'transfer' ? transferBudgetChoice === 'savings' : undefined,
       savingsWithdrawalChoice: effectiveWithdrawalChoice,
       transferFee: type === 'transfer' && calculatedTransferFee > 0 ? calculatedTransferFee : undefined,
       transferFeeMode: type === 'transfer' ? transferFeeMode : undefined,
@@ -2189,8 +2217,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         advancedSchedule: advConfig,
         useWeekdayFilter: advConfig?.useWeekdayFilter,
         useMonthDayFilter: advConfig?.useMonthDayFilter,
-        budgetPool: type === 'expense' ? budgetPool : (type === 'transfer' && isSavingsAllocation ? 'savings' : undefined),
-        isSavingsAllocation: type === 'transfer' ? Boolean(isSavingsAllocation) : undefined,
+        budgetPool:
+          type === 'expense'
+            ? budgetPool
+            : type === 'transfer' && transferBudgetChoice !== 'normal'
+            ? transferBudgetChoice
+            : undefined,
+        isSavingsAllocation: type === 'transfer' ? transferBudgetChoice === 'savings' : undefined,
         savingsWithdrawalChoice: effectiveWithdrawalChoice,
         transferFee: type === 'transfer' && calculatedTransferFee > 0 ? calculatedTransferFee : undefined,
         transferFeeMode: type === 'transfer' ? transferFeeMode : undefined,
@@ -2459,7 +2492,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
   const handleSave = () => {
     if (!canSave) return;
-    if (!isSharedMode && !editingRecurring && type === 'transfer' && isSavingsWithdrawal && !isSavingsAllocation && !savingsWithdrawalChoice) {
+    if (!isSharedMode && !editingRecurring && type === 'transfer' && isSavingsWithdrawal && transferBudgetChoice === 'normal' && !savingsWithdrawalChoice) {
       setShowWithdrawalPrompt(true);
       return;
     }
@@ -3462,49 +3495,86 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 </div>
               )}
 
-              {/* Savings / Investment Allocation Toggle & Withdrawal 3-Choice Selector */}
+              {/* Transfer Purpose / Smart Budget Pool 5-Choice Selector & Withdrawal Prompt */}
               {!isSharedMode && !isTransferSameAccount && (
                 <div className="mt-3 space-y-2.5">
-                  {/* Savings / Investment Allocation Toggle - Always visible on every Transfer */}
-                  <button
-                    type="button"
-                    onClick={() => setIsSavingsAllocation((prev) => !prev)}
-                    className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl border text-left rtl:text-right transition cursor-pointer ${
-                      isSavingsAllocation
-                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200 shadow-sm'
-                        : 'bg-zinc-900/80 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0 pr-2 rtl:pr-0 rtl:pl-2">
-                      <div
-                        className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 transition ${
-                          isSavingsAllocation
-                            ? 'bg-emerald-600 text-white shadow'
-                            : 'bg-zinc-800 text-zinc-400'
-                        }`}
-                      >
-                        <PiggyBank className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-white truncate">
-                          {t('savingsInvestmentAllocation')}
-                        </div>
-                        <div className="text-[10px] text-zinc-400 truncate">
-                          {t('savingsInvestmentAllocationDesc')}
-                        </div>
-                      </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between px-0.5">
+                      <span className="text-xs font-semibold text-zinc-400">
+                        {t('transferPurposeLabel')}
+                      </span>
                     </div>
-                    <div
-                      className={`w-10 h-5.5 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
-                        isSavingsAllocation ? 'bg-emerald-600 justify-end' : 'bg-zinc-800 justify-start'
-                      }`}
-                    >
-                      <div className="w-4.5 h-4.5 rounded-full bg-white shadow-md transform transition" />
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          {
+                            id: 'normal' as TransferBudgetChoice,
+                            icon: '🔄',
+                            label: t('transferChoiceNormal'),
+                            activeCls: 'bg-blue-500/20 border-blue-500/50 text-blue-200 shadow-sm',
+                          },
+                          {
+                            id: 'savings' as TransferBudgetChoice,
+                            icon: '💰',
+                            label: t('transferChoiceSavings'),
+                            activeCls: 'bg-emerald-500/20 border-emerald-500/50 text-emerald-200 shadow-sm',
+                          },
+                          {
+                            id: 'fixed' as TransferBudgetChoice,
+                            icon: '🧾',
+                            label: t('transferChoiceFixed'),
+                            activeCls: 'bg-purple-500/20 border-purple-500/50 text-purple-200 shadow-sm',
+                          },
+                          {
+                            id: 'oneoff' as TransferBudgetChoice,
+                            icon: '✨',
+                            label: t('transferChoiceOneOff'),
+                            activeCls: 'bg-sky-500/20 border-sky-500/50 text-sky-200 shadow-sm',
+                          },
+                          {
+                            id: 'outings' as TransferBudgetChoice,
+                            icon: '☕',
+                            label: t('transferChoiceOutings'),
+                            activeCls: 'bg-amber-500/20 border-amber-500/50 text-amber-200 shadow-sm',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const isSelected = transferBudgetChoice === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              userManuallyPickedTransferChoiceRef.current = true;
+                              setTransferBudgetChoice(opt.id);
+                            }}
+                            className={`py-2 px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer min-w-0 ${
+                              isSelected
+                                ? opt.activeCls
+                                : 'bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            <span className="shrink-0">{opt.icon}</span>
+                            <span className="truncate">{opt.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                  </button>
+                    <div className="text-[11px] text-zinc-400 px-1 pt-0.5 leading-snug">
+                      {transferBudgetChoice === 'savings'
+                        ? t('transferChoiceSavingsHint')
+                        : transferBudgetChoice === 'fixed'
+                        ? t('transferChoiceFixedHint')
+                        : transferBudgetChoice === 'oneoff'
+                        ? t('transferChoiceOneOffHint')
+                        : transferBudgetChoice === 'outings'
+                        ? t('transferChoiceOutingsHint')
+                        : t('transferChoiceNormalHint')}
+                    </div>
+                  </div>
 
-                  {/* Inline 3-Choice Withdrawal Selector when transferring OUT of 'savings'/'investment' to 'spending' AND not tagged as savings */}
-                  {isSavingsWithdrawal && !isSavingsAllocation && (
+                  {/* Inline 3-Choice Withdrawal Selector when transferring OUT of 'savings'/'investment' to 'spending' as a normal transfer */}
+                  {isSavingsWithdrawal && transferBudgetChoice === 'normal' && (
                     <div className="p-3 rounded-2xl bg-amber-950/20 border border-amber-500/30 space-y-2">
                       <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
                         <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400" />

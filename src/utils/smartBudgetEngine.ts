@@ -131,6 +131,17 @@ export function isSavingsTransaction(
   return false;
 }
 
+export function getExplicitTransferSpendingPool(
+  tx: Transaction
+): 'fixed' | 'outings' | 'oneoff' | null {
+  if (!tx) return null;
+  const rawPool = tx.budgetPool as string | undefined;
+  if (rawPool === 'fixed') return 'fixed';
+  if (rawPool === 'outings') return 'outings';
+  if (rawPool === 'oneoff' || rawPool === 'emergency') return 'oneoff';
+  return null;
+}
+
 export function getTransactionBudgetPool(
   tx: Transaction,
   fixedCategoryIds?: string[],
@@ -147,8 +158,10 @@ export function getTransactionBudgetPool(
     return null;
   }
 
-  // Transfers belong to savings ONLY when flagged as savings
+  // Transfers: explicit spending pool (fixed/outings/oneoff) or savings ALWAYS wins
   if (tx.type === 'transfer' || Boolean(tx.toAccountId)) {
+    const explicitTransferPool = getExplicitTransferSpendingPool(tx);
+    if (explicitTransferPool) return explicitTransferPool;
     return isSavingsTransaction(tx, categories, fixedCategoryIds) ? 'savings' : null;
   }
 
@@ -940,12 +953,15 @@ export function evaluateSmartBudget(
         const fromIncluded = isIncludedBudgetAccount(fromAcc);
         const toIncluded = isIncludedBudgetAccount(toAcc);
         const toRole = toAcc?.accountRole || 'spending';
+        const explicitTransferPool = getExplicitTransferSpendingPool(tx);
         const isExplicitSavings =
-          tx.isSavingsAllocation === true ||
-          (tx as any).isSavings === true ||
-          (tx as any).isSaving === true ||
-          (tx.budgetPool as string) === 'savings';
+          !explicitTransferPool &&
+          (tx.isSavingsAllocation === true ||
+            (tx as any).isSavings === true ||
+            (tx as any).isSaving === true ||
+            (tx.budgetPool as string) === 'savings');
         const isLegacyAutoExternalSavings =
+          !explicitTransferPool &&
           tx.isSavingsAllocation === undefined &&
           !tx.budgetPool &&
           fromIncluded &&
@@ -954,11 +970,11 @@ export function evaluateSmartBudget(
         const isSavingsDeposit =
           tx.isSavingsAllocation !== false && (isExplicitSavings || isLegacyAutoExternalSavings);
 
-        if (fromIsLinked && !toIsLinked && isSavingsDeposit) {
+        if (fromIsLinked && !toIsLinked && (isSavingsDeposit || Boolean(explicitTransferPool))) {
           trackedBudgetOutflowsFromLinkedMinor += principalMinor;
         }
-        // Track non-savings shifts between Excluded and Included accounts for badge telemetry
-        if (!isSavingsDeposit) {
+        // Track non-savings/non-pool shifts between Excluded and Included accounts for badge telemetry
+        if (!isSavingsDeposit && !explicitTransferPool) {
           if (!fromIncluded && toIsLinked) {
             fromTodayPrivateTransferDeltaMinor += principalMinor;
           } else if (fromIsLinked && toAcc && !toIncluded) {
@@ -1120,22 +1136,38 @@ export function evaluateSmartBudget(
       const fromIncluded = isIncludedBudgetAccount(acc);
       const toIncluded = isIncludedBudgetAccount(toAcc);
 
+      const explicitTransferPool = getExplicitTransferSpendingPool(tx);
+
       const isExplicitSavingsAllocation =
-        tx.isSavingsAllocation === true ||
-        (tx as any).isSavings === true ||
-        (tx as any).isSaving === true ||
-        (tx.budgetPool as string) === 'savings';
+        !explicitTransferPool &&
+        (tx.isSavingsAllocation === true ||
+          (tx as any).isSavings === true ||
+          (tx as any).isSaving === true ||
+          (tx.budgetPool as string) === 'savings');
 
       const isExplicitSavingsOptOut = tx.isSavingsAllocation === false;
 
       const isLegacyAutoExternalSavings =
+        !explicitTransferPool &&
         tx.isSavingsAllocation === undefined &&
         !tx.budgetPool &&
         fromIncluded &&
         !toIncluded &&
         isSavingsOrInvestmentRole(toRole);
 
-      // 1. Explicit Savings Allocation ALWAYS wins (even if source account had a savings role)
+      // 1a. Explicit Transfer Smart Budget Pool ('fixed' | 'outings' | 'oneoff') ALWAYS wins
+      if (explicitTransferPool) {
+        if (calculationMode !== 'from_today' || cleanTxDate >= fromDateStr) {
+          cycleTxs.push({
+            ...tx,
+            date: cleanTxDate,
+            budgetPool: explicitTransferPool,
+          });
+        }
+        continue;
+      }
+
+      // 1b. Explicit Savings Allocation ALWAYS wins (even if source account had a savings role)
       if (isExplicitSavingsAllocation || (!isExplicitSavingsOptOut && isLegacyAutoExternalSavings)) {
         savingsDepositedMinor += principalMinor;
         savingsTransactions.push(tx);

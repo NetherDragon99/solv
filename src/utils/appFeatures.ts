@@ -19,6 +19,25 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.19',
+    isBeta: true,
+    releaseDate: 'December 7, 2026',
+    title: {
+      en: 'Beta v2.3.19: 5 Smart Budget Transfer Choices & Silent Internal Android Updates',
+      ar: 'بيتا v2.3.19: اختيار نوع التحويل وربطه بالسمارت بادجت + تحديث داخلي صامت لأندرويد',
+    },
+    highlights: {
+      en: [
+        'Choose Any Smart Budget Pool for Transfers: When creating or editing a Transfer, pick between Normal Transfer, Savings, Fixed Obligations, One-Off, or Outings—directly linked to Smart Budget progress, live impact previews, and filters.',
+        'Silent Background Android Updates with Update Now Button: Regular updates now download quietly in the background without rebuilding or downloading a whole new Android file—simply tap Update Now when ready (or let it apply automatically next time you open solv), and Check & Refresh in the sidebar checks internal updates directly.',
+      ],
+      ar: [
+        'تحديد نوع التحويل وربطه بالسمارت بادجت: دلوقتي وإنت بتعمل أو تعدّل أي تحويل تقدر تختار بوضوح بين (تحويل عادي • تحويش/ادخار • التزامات ثابتة • مرة واحدة • خروجات)، وكل اختيار بيسمّع فوراً في السمارت بادجت وتحليل الأثر والفلاتر.',
+        'تحديث داخلي صامت لأندرويد بدون ملف جديد كل مرة: التحديثات العادية بقت تتحمّل في الخلفية بهدوء ويظهرلك إشعار فيه زرار "تحديث الآن" (ولو تجاهلته بيتطبق تلقائياً أول ما تفتح التطبيق تاني)، وكمان زرار "فحص وتحديث" في القائمة الجانبية بقى يفحص ويطبّق التحديث الداخلي مباشرة.',
+      ],
+    },
+  },
+  {
     version: '2.3.18',
     isBeta: true,
     releaseDate: 'December 5, 2026',

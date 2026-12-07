@@ -1205,4 +1205,122 @@ test('15. Explicit Savings toggle wins over account roles and internal linked tr
   assert.equal(ev.rebalanceScenarios.hasDeficit, false, 'Zero phantom deficit');
 });
 
+// ============================================================================
+// 16. 5-Choice Transfer Smart Budget Pools (Normal / Savings / Fixed / One-Off / Outings)
+// ============================================================================
+test('16. Transfers tagged as fixed/oneoff/outings/savings ALWAYS attribute to chosen Smart Budget pool without double-counting', () => {
+  const asOf = new Date(2026, 11, 7, 12, 0, 0); // Dec 7, 2026
+  const accBank = pubAcc('acc_bank', 5000);
+  const accWallet = pubAcc('acc_wallet', 2000);
+  const accPriv = privAcc('acc_priv', 3000);
+  const accounts = [accBank, accWallet, accPriv];
+
+  const txFixedLinked = mkTx({
+    id: 'tr_fixed',
+    type: 'transfer',
+    amount: 1200,
+    date: '2026-12-02',
+    accountId: 'acc_bank',
+    toAccountId: 'acc_wallet',
+    budgetPool: 'fixed',
+    isSavingsAllocation: false,
+  });
+  const txOneOffPriv = mkTx({
+    id: 'tr_oneoff',
+    type: 'transfer',
+    amount: 600,
+    date: '2026-12-03',
+    accountId: 'acc_bank',
+    toAccountId: 'acc_priv',
+    budgetPool: 'oneoff',
+    isSavingsAllocation: false,
+  });
+  const txOutingsLinked = mkTx({
+    id: 'tr_outings',
+    type: 'transfer',
+    amount: 350,
+    date: '2026-12-04',
+    accountId: 'acc_bank',
+    toAccountId: 'acc_wallet',
+    budgetPool: 'outings',
+    isSavingsAllocation: false,
+  });
+  const txSavingsPriv = mkTx({
+    id: 'tr_savings',
+    type: 'transfer',
+    amount: 1000,
+    date: '2026-12-05',
+    accountId: 'acc_bank',
+    toAccountId: 'acc_priv',
+    budgetPool: 'savings',
+    isSavingsAllocation: true,
+  });
+  const txNormalLinked = mkTx({
+    id: 'tr_normal',
+    type: 'transfer',
+    amount: 400,
+    date: '2026-12-06',
+    accountId: 'acc_bank',
+    toAccountId: 'acc_wallet',
+    isSavingsAllocation: false,
+  });
+
+  // getTransactionBudgetPool attribution check
+  assert.equal(getTransactionBudgetPool(txFixedLinked), 'fixed', 'Fixed transfer resolves to fixed pool');
+  assert.equal(getTransactionBudgetPool(txOneOffPriv), 'oneoff', 'One-off transfer resolves to oneoff pool');
+  assert.equal(getTransactionBudgetPool(txOutingsLinked), 'outings', 'Outings transfer resolves to outings pool');
+  assert.equal(getTransactionBudgetPool(txSavingsPriv), 'savings', 'Savings transfer resolves to savings pool');
+  assert.equal(getTransactionBudgetPool(txNormalLinked), null, 'Normal transfer resolves to null (no pool)');
+
+  const cfg: SmartBudgetConfig = {
+    startDay: 1,
+    calculationMode: 'full_cycle',
+    plannedIncome: 10000,
+    savings: { type: 'fixed', value: 1000 },
+    plannedFixedObligations: 2000,
+    outingsBudget: 500,
+    oneOffBudget: 800,
+    oneOffFundingSource: 'daily',
+    includedAccountIds: ['acc_bank', 'acc_wallet'],
+    baseCurrency: 'EGP',
+  };
+
+  const ev = evaluateSmartBudget(
+    [txFixedLinked, txOneOffPriv, txOutingsLinked, txSavingsPriv, txNormalLinked],
+    accounts,
+    cfg,
+    asOf
+  );
+
+  // Explicit pool transfers land in their exact pools with ZERO double-counting as private shift
+  approxEqual(ev.pools.fixed.spent, 1200, 0.01, 'Fixed transfer counts 1200 in Fixed Obligations');
+  approxEqual(ev.pools.oneoff.spent, 600, 0.01, 'One-Off transfer to private account counts 600 in One-Off');
+  approxEqual(ev.pools.outings.spent, 350, 0.01, 'Outings transfer counts 350 in Outings');
+  approxEqual(ev.pools.savings.netSaved, 1000, 0.01, 'Savings transfer counts 1000 in Savings');
+  approxEqual(ev.pools.total.income, 10000, 0.01, 'One-Off transfer to private does NOT double-deduct cycle income');
+
+  // Impact preview on a Fixed transfer reports Fixed pool impact cleanly
+  const impact = analyzeTransactionImpact(
+    {
+      type: 'transfer',
+      amount: 500,
+      date: '2026-12-07',
+      accountId: 'acc_bank',
+      toAccountId: 'acc_wallet',
+      budgetPool: 'fixed',
+      isSavingsAllocation: false,
+    },
+    null,
+    [txFixedLinked, txOneOffPriv, txOutingsLinked, txSavingsPriv, txNormalLinked],
+    accounts,
+    cfg,
+    'ar_eg',
+    asOf
+  );
+  assert.ok(impact, 'Impact report generated for fixed transfer');
+  assert.equal(impact!.metrics.poolKey, 'fixed', 'Impact analyzer routes fixed transfer to fixed pool');
+  approxEqual(impact!.metrics.poolBefore, 800, 0.01, 'Fixed pool had 800 remaining before 500 transfer');
+  approxEqual(impact!.metrics.poolAfter, 300, 0.01, 'Fixed pool has 300 remaining after 500 transfer');
+});
+
 console.log(`\n[solv] ALL ${passed} VERIFICATION SUITES PASSED ✓\n`);

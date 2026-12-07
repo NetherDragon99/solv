@@ -51,7 +51,15 @@ export interface NativeUpdateProgress {
 }
 
 export interface NativeUpdateApplyResult {
-  status: 'ota_applied' | 'installer_launched' | 'needs_install_permission' | 'no_update' | 'fallback_modal' | 'error';
+  status:
+    | 'ota_applied'
+    | 'ota_staged'
+    | 'apk_available'
+    | 'installer_launched'
+    | 'needs_install_permission'
+    | 'no_update'
+    | 'fallback_modal'
+    | 'error';
   version?: string;
   error?: string;
 }
@@ -79,6 +87,7 @@ interface SolvUpdaterBridge {
 
 let cachedPlugin: SolvUpdaterBridge | null = null;
 let nativeUpdateInFlight = false;
+let stagedOtaVersionInSession: string | null = null;
 
 async function getUpdaterPlugin(): Promise<SolvUpdaterBridge | null> {
   if (!isCapacitorShell() || getPlatform() !== 'android') return null;
@@ -256,6 +265,59 @@ export async function resolveNativeAndroidUpdatePlan(currentVersion: string): Pr
 }
 
 /**
+ * Silently downloads, SHA-256 verifies, and stages an OTA web bundle in the background
+ * WITHOUT reloading or interrupting the user (`reloadNow: false`).
+ * - If OTA is staged cleanly, returns `{ status: 'ota_staged', version }` so the UI can show
+ *   a non-intrusive "Update Now" confirmation toast (and if ignored, the update applies on next launch).
+ * - If a newer native APK is required instead, returns `{ status: 'apk_available', version }`.
+ */
+export async function stageNativeOtaInBackground(
+  currentVersion: string
+): Promise<NativeUpdateApplyResult> {
+  if (nativeUpdateInFlight) {
+    return { status: 'no_update' };
+  }
+  const plugin = await getUpdaterPlugin();
+  if (!plugin) {
+    return { status: 'fallback_modal' };
+  }
+
+  nativeUpdateInFlight = true;
+  try {
+    const plan = await resolveNativeAndroidUpdatePlan(currentVersion);
+    if (!plan) {
+      return { status: 'no_update' };
+    }
+
+    if (plan.kind === 'apk') {
+      return { status: 'apk_available', version: plan.version };
+    }
+
+    if (stagedOtaVersionInSession === plan.version) {
+      return { status: 'ota_staged', version: plan.version };
+    }
+
+    incrementOtaRetryCount(plan.version);
+    await plugin.downloadAndApplyOta({
+      url: plan.url,
+      sha256: plan.sha256,
+      version: plan.version,
+      reloadNow: false,
+    });
+    stagedOtaVersionInSession = plan.version;
+    return { status: 'ota_staged', version: plan.version };
+  } catch (err: any) {
+    console.warn('[NativeUpdater] Background OTA staging failed:', err);
+    return {
+      status: 'error',
+      error: err?.message || String(err),
+    };
+  } finally {
+    nativeUpdateInFlight = false;
+  }
+}
+
+/**
  * Executes the resolved update directly inside Android:
  * - OTA: downloads zip, verifies SHA-256, extracts, reloads WebView seamlessly
  * - APK: downloads signed APK, verifies SHA-256, launches native FileProvider installer
@@ -291,13 +353,16 @@ export async function applyNativeAndroidUpdate(
     }
 
     if (plan.kind === 'ota') {
-      incrementOtaRetryCount(plan.version);
+      if (stagedOtaVersionInSession !== plan.version) {
+        incrementOtaRetryCount(plan.version);
+      }
       await plugin.downloadAndApplyOta({
         url: plan.url,
         sha256: plan.sha256,
         version: plan.version,
         reloadNow: true,
       });
+      stagedOtaVersionInSession = plan.version;
       return { status: 'ota_applied', version: plan.version };
     }
 

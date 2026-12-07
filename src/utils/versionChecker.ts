@@ -315,6 +315,19 @@ export async function applyLatestAppUpdate(onProgress?: (step: string) => void):
       if (res.status === 'no_update') {
         return;
       }
+      if (res.status === 'error') {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('solv_native_apk_update_status', {
+              detail: res,
+            })
+          );
+        }
+        return;
+      }
+      if (res.status !== 'fallback_modal') {
+        return;
+      }
     }
     openInstallChoice();
     return;
