@@ -55,6 +55,12 @@ public class SolvUpdaterPlugin extends Plugin {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean busy = new AtomicBoolean(false);
 
+    @Override
+    protected void handleOnDestroy() {
+        executor.shutdownNow();
+        super.handleOnDestroy();
+    }
+
     /**
      * Called in MainActivity.onCreate() BEFORE super.onCreate() so Capacitor's Bridge
      * rolls back cleanly to built-in APK assets if an OTA bundle failed to boot twice.
@@ -257,6 +263,41 @@ public class SolvUpdaterPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void applyStagedOta(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            SharedPreferences capPrefs = ctx.getSharedPreferences(WebView.WEBVIEW_PREFS_NAME, Activity.MODE_PRIVATE);
+            String stagedPath = capPrefs.getString(WebView.CAP_SERVER_PATH, null);
+            if (stagedPath == null || stagedPath.isEmpty() || !new File(stagedPath, "index.html").exists()) {
+                JSObject ret = new JSObject();
+                ret.put("applied", false);
+                call.resolve(ret);
+                return;
+            }
+            if (getActivity() != null && getBridge() != null) {
+                final String targetPath = stagedPath;
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        getBridge().setServerBasePath(targetPath);
+                    } catch (Exception ex) {
+                        Logger.error(TAG, "applyStagedOta failed to reload bridge", ex);
+                    }
+                });
+                JSObject ret = new JSObject();
+                ret.put("applied", true);
+                ret.put("path", targetPath);
+                call.resolve(ret);
+                return;
+            }
+            JSObject ret = new JSObject();
+            ret.put("applied", false);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("applyStagedOta failed: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
     public void downloadAndInstallApk(PluginCall call) {
         String urlStr = call.getString("url");
         String expectedSha256 = call.getString("sha256");
@@ -264,6 +305,10 @@ public class SolvUpdaterPlugin extends Plugin {
 
         if (urlStr == null || !urlStr.startsWith("https://")) {
             call.reject("Invalid APK URL");
+            return;
+        }
+        if (expectedSha256 == null || !expectedSha256.matches("^[0-9a-fA-F]{64}$")) {
+            call.reject("Missing or invalid APK SHA-256 checksum");
             return;
         }
         String safeVersion = (version != null ? version : "latest").replaceAll("[^0-9A-Za-z._-]", "");
@@ -296,13 +341,11 @@ public class SolvUpdaterPlugin extends Plugin {
                 apkFile = new File(updatesCache, "solv-" + finalSafeVersion + ".apk");
                 downloadFileWithProgress(urlStr, apkFile, "apk");
 
-                if (expectedSha256 != null && expectedSha256.matches("^[0-9a-fA-F]{64}$")) {
-                    emitProgress("apk", "verifying", 100);
-                    String actualSha = computeSha256(apkFile);
-                    if (!actualSha.equalsIgnoreCase(expectedSha256)) {
-                        safeDelete(apkFile);
-                        throw new SecurityException("APK SHA-256 verification failed");
-                    }
+                emitProgress("apk", "verifying", 100);
+                String actualSha = computeSha256(apkFile);
+                if (!actualSha.equalsIgnoreCase(expectedSha256)) {
+                    safeDelete(apkFile);
+                    throw new SecurityException("APK SHA-256 verification failed");
                 }
 
                 final File verifiedApk = apkFile;
@@ -417,6 +460,7 @@ public class SolvUpdaterPlugin extends Plugin {
     private void downloadFileWithProgress(String urlStr, File destFile, String kind) throws IOException {
         String currentUrl = urlStr;
         HttpURLConnection conn = null;
+        boolean connected = false;
         for (int redirect = 0; redirect < MAX_REDIRECTS; redirect++) {
             URL url = new URL(currentUrl);
             if (!"https".equalsIgnoreCase(url.getProtocol())) {
@@ -435,6 +479,7 @@ public class SolvUpdaterPlugin extends Plugin {
                 || code == 308) {
                 String location = conn.getHeaderField("Location");
                 conn.disconnect();
+                conn = null;
                 if (location == null || location.isEmpty()) {
                     throw new IOException("Empty redirect location");
                 }
@@ -445,9 +490,10 @@ public class SolvUpdaterPlugin extends Plugin {
                 conn.disconnect();
                 throw new IOException("Download failed with HTTP " + code);
             }
+            connected = true;
             break;
         }
-        if (conn == null) throw new IOException("Too many redirects");
+        if (!connected || conn == null) throw new IOException("Too many redirects");
 
         long total = conn.getContentLengthLong();
         long downloaded = 0;

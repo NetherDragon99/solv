@@ -67,6 +67,7 @@ export interface NativeUpdateApplyResult {
 interface SolvUpdaterBridge {
   getAppInfo(): Promise<NativeAppInfo>;
   notifyAppReady(): Promise<{ ok: boolean }>;
+  applyStagedOta?(): Promise<{ applied: boolean; path?: string }>;
   downloadAndApplyOta(opts: {
     url: string;
     sha256: string;
@@ -88,6 +89,26 @@ interface SolvUpdaterBridge {
 let cachedPlugin: SolvUpdaterBridge | null = null;
 let nativeUpdateInFlight = false;
 let stagedOtaVersionInSession: string | null = null;
+let lastNotifiedUpdateKey: string | null = null;
+let cachedDetectedUpdatePlan: NativeUpdatePlan | null = null;
+
+function broadcastDetectedPlan(plan: NativeUpdatePlan | null): void {
+  cachedDetectedUpdatePlan = plan;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('solv_native_update_available', { detail: plan }));
+  }
+}
+
+export function getLastDetectedNativeUpdatePlan(): NativeUpdatePlan | null {
+  return cachedDetectedUpdatePlan;
+}
+
+export function markNativeUpdateNotified(kind: 'ota' | 'apk', version: string): boolean {
+  const key = `${kind}:${version}`;
+  if (lastNotifiedUpdateKey === key) return false;
+  lastNotifiedUpdateKey = key;
+  return true;
+}
 
 async function getUpdaterPlugin(): Promise<SolvUpdaterBridge | null> {
   if (!isCapacitorShell() || getPlatform() !== 'android') return null;
@@ -224,15 +245,17 @@ export async function resolveNativeAndroidUpdatePlan(currentVersion: string): Pr
   ]);
 
   const installedNativeVer = appInfo?.nativeVersionName || currentVersion;
+  const needsNewerApkForOta = Boolean(
+    otaManifest && isNewerVersion(installedNativeVer, otaManifest.minNativeVersion)
+  );
 
   // 1. Prefer silent OTA web-bundle update if installed APK satisfies minNativeVersion
   if (otaManifest && isNewerVersion(currentVersion, otaManifest.version)) {
-    const needsNewerApk = isNewerVersion(installedNativeVer, otaManifest.minNativeVersion);
     const wasRolledBack = Boolean(appInfo?.lastRolledBackVersion && appInfo.lastRolledBackVersion === otaManifest.version);
     const retriesExhausted = getOtaRetryCount(otaManifest.version) >= 2;
 
-    if (!needsNewerApk && !wasRolledBack && !retriesExhausted) {
-      return {
+    if (!needsNewerApkForOta && !wasRolledBack && !retriesExhausted) {
+      const otaPlan: NativeUpdatePlan = {
         kind: 'ota',
         version: otaManifest.version,
         channel: otaManifest.channel,
@@ -240,17 +263,26 @@ export async function resolveNativeAndroidUpdatePlan(currentVersion: string): Pr
         sha256: otaManifest.sha256,
         sizeBytes: otaManifest.sizeBytes,
       };
+      broadcastDetectedPlan(otaPlan);
+      return otaPlan;
     }
   }
 
   // 2. Otherwise check if a newer signed Android APK is published in releases-manifest.json
+  //    Trigger whenever either the running web version OR the installed native APK is older than the published APK.
   const resolved = resolveChannelRelease(releasesManifest);
-  if (resolved && resolved.release.version && isNewerVersion(currentVersion, resolved.release.version)) {
+  if (
+    resolved &&
+    resolved.release.version &&
+    (isNewerVersion(currentVersion, resolved.release.version) ||
+      isNewerVersion(installedNativeVer, resolved.release.version) ||
+      needsNewerApkForOta)
+  ) {
     const apk = resolved.release.artifacts.find(
       (a) => a.platform === 'android' && a.format.toLowerCase() === 'apk'
     );
-    if (apk) {
-      return {
+    if (apk && isNewerVersion(installedNativeVer, resolved.release.version)) {
+      const apkPlan: NativeUpdatePlan = {
         kind: 'apk',
         version: resolved.release.version,
         channel: resolved.channel,
@@ -258,9 +290,12 @@ export async function resolveNativeAndroidUpdatePlan(currentVersion: string): Pr
         sha256: apk.sha256,
         sizeBytes: apk.sizeBytes,
       };
+      broadcastDetectedPlan(apkPlan);
+      return apkPlan;
     }
   }
 
+  broadcastDetectedPlan(null);
   return null;
 }
 
@@ -343,9 +378,16 @@ export async function applyNativeAndroidUpdate(
       return { status: 'no_update' };
     }
 
-    if (onProgress && typeof plugin.addListener === 'function') {
+    const emitLiveProgress = (p: NativeUpdateProgress) => {
+      onProgress?.(p);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('solv_native_update_progress', { detail: { ...p, version: plan.version } }));
+      }
+    };
+
+    if (typeof plugin.addListener === 'function') {
       try {
-        const res = plugin.addListener('updateProgress', onProgress);
+        const res = plugin.addListener('updateProgress', emitLiveProgress);
         listenerHandle = await Promise.resolve(res);
       } catch {
         // Non-fatal
@@ -353,9 +395,21 @@ export async function applyNativeAndroidUpdate(
     }
 
     if (plan.kind === 'ota') {
+      // If already staged in this session, switch immediately without re-downloading!
+      if (stagedOtaVersionInSession === plan.version && typeof plugin.applyStagedOta === 'function') {
+        try {
+          const stagedRes = await plugin.applyStagedOta();
+          if (stagedRes?.applied) {
+            return { status: 'ota_applied', version: plan.version };
+          }
+        } catch {
+          // Fall through to full downloadAndApplyOta if staged directory was cleared
+        }
+      }
       if (stagedOtaVersionInSession !== plan.version) {
         incrementOtaRetryCount(plan.version);
       }
+      emitLiveProgress({ kind: 'ota', phase: 'downloading', progress: 0 });
       await plugin.downloadAndApplyOta({
         url: plan.url,
         sha256: plan.sha256,
@@ -366,6 +420,7 @@ export async function applyNativeAndroidUpdate(
       return { status: 'ota_applied', version: plan.version };
     }
 
+    emitLiveProgress({ kind: 'apk', phase: 'downloading', progress: 0 });
     const apkRes = await plugin.downloadAndInstallApk({
       url: plan.url,
       sha256: plan.sha256,
@@ -383,6 +438,9 @@ export async function applyNativeAndroidUpdate(
     };
   } finally {
     nativeUpdateInFlight = false;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('solv_native_update_progress', { detail: null }));
+    }
     if (listenerHandle?.remove) {
       try {
         await listenerHandle.remove();

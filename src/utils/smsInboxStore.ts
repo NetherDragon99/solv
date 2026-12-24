@@ -3,6 +3,13 @@ import { TransactionType } from '../types';
 import { getItemFromIndexedDB, saveItemToIndexedDB } from './indexedDB';
 import { ensureFirebaseAuth, firebaseConfig, rtdb } from './firebase';
 import {
+  isNativeSmsSupported,
+  readNativeSmsMessages,
+  updateNativeSmsConfig,
+  type NativeAutoProcessMode,
+  type NativeSmsMessageRecord,
+} from '../platform/sms';
+import {
   allocateNextTemporaryCode,
   analyzeItemPhotoWithAi,
   callGeminiJsonPrompt,
@@ -40,7 +47,8 @@ export interface DeviceSmsMessage {
   domain?: string;
   body: string;
   receivedAt: number;
-  source: 'webhook' | 'share' | 'paste' | 'import' | 'camera_queue';
+  source: 'webhook' | 'share' | 'paste' | 'import' | 'camera_queue' | 'native_sms' | 'native_notification';
+  packageName?: string;
   status: SmsMessageStatus;
   proposal?: ParsedSmsTransactionProposal;
   linkedTransactionId?: string;
@@ -68,6 +76,11 @@ export interface SmsInboxStorageBundle {
   inboxToken: string;
   watchedSenders: WatchedSenderRule[];
   messages: DeviceSmsMessage[];
+  smsEnabled?: boolean;
+  notificationsEnabled?: boolean;
+  autoProcessMode?: NativeAutoProcessMode;
+  overlayEnabled?: boolean;
+  lastNativeSmsSyncAt?: number;
 }
 
 const LOCAL_SMS_KEY = 'mm_sms_inbox_v1';
@@ -110,6 +123,15 @@ export function loadSmsInboxSync(): SmsInboxStorageBundle {
               : generateSecretToken(),
           watchedSenders: Array.isArray(parsed.watchedSenders) ? parsed.watchedSenders : [],
           messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+          smsEnabled: Boolean(parsed.smsEnabled),
+          notificationsEnabled: Boolean(parsed.notificationsEnabled),
+          autoProcessMode:
+            parsed.autoProcessMode === 'watched_only' || parsed.autoProcessMode === 'off'
+              ? parsed.autoProcessMode
+              : 'all_financial',
+          overlayEnabled: Boolean(parsed.overlayEnabled),
+          lastNativeSmsSyncAt:
+            typeof parsed.lastNativeSmsSyncAt === 'number' ? parsed.lastNativeSmsSyncAt : undefined,
         };
         return memorySmsBundle;
       }
@@ -119,6 +141,10 @@ export function loadSmsInboxSync(): SmsInboxStorageBundle {
     inboxToken: generateSecretToken(),
     watchedSenders: [],
     messages: [],
+    smsEnabled: false,
+    notificationsEnabled: false,
+    autoProcessMode: 'all_financial',
+    overlayEnabled: false,
   };
   saveSmsInbox(memorySmsBundle);
   return memorySmsBundle;
@@ -153,6 +179,11 @@ export async function hydrateSmsInboxFromIndexedDB(): Promise<SmsInboxStorageBun
         inboxToken: local.inboxToken || idb.inboxToken || generateSecretToken(),
         watchedSenders: Array.from(watchedMap.values()),
         messages: mergedMessages,
+        smsEnabled: local.smsEnabled ?? idb.smsEnabled ?? false,
+        notificationsEnabled: local.notificationsEnabled ?? idb.notificationsEnabled ?? false,
+        autoProcessMode: local.autoProcessMode ?? idb.autoProcessMode ?? 'all_financial',
+        overlayEnabled: local.overlayEnabled ?? idb.overlayEnabled ?? false,
+        lastNativeSmsSyncAt: Math.max(local.lastNativeSmsSyncAt || 0, idb.lastNativeSmsSyncAt || 0) || undefined,
       };
       memorySmsBundle = merged;
       return merged;
@@ -350,15 +381,20 @@ export async function ingestSmsMessages(
     body: string;
     receivedAt?: number;
     source: DeviceSmsMessage['source'];
+    packageName?: string;
+    forceAnalyze?: boolean;
+    overlayAction?: NativeSmsMessageRecord['overlayAction'];
   }>,
   language: 'ar' | 'en' = 'ar'
 ): Promise<DeviceSmsMessage[]> {
   const bundle = loadSmsInboxSync();
+  const autoMode: NativeAutoProcessMode = bundle.autoProcessMode || 'all_financial';
   const existingSignatures = new Set(
     bundle.messages.map(
       (m) => `${m.sender.trim().toLowerCase()}|${m.body.trim()}|${Math.floor(m.receivedAt / 60000)}`
     )
   );
+  const existingIds = new Set(bundle.messages.map((m) => m.id));
 
   const newlyAdded: DeviceSmsMessage[] = [];
   for (const raw of incoming) {
@@ -370,12 +406,57 @@ export async function ingestSmsMessages(
         ? raw.receivedAt
         : Date.now();
     const sig = `${sender.toLowerCase()}|${body}|${Math.floor(receivedAt / 60000)}`;
-    if (existingSignatures.has(sig)) continue;
+    if ((raw.id && existingIds.has(raw.id)) || existingSignatures.has(sig)) continue;
     existingSignatures.add(sig);
 
     const domain = extractDomainFromSenderOrBody(sender, body);
     const isWatched = isMessageMatchingWatchedRules({ sender, domain, body }, bundle.watchedSenders);
+    const heuristic = parseSmsLocallyHeuristic(sender, body);
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+
+    let initialStatus: SmsMessageStatus = 'unanalyzed';
+    let initialProposal: ParsedSmsTransactionProposal | undefined;
+
+    if (raw.overlayAction === 'rejected') {
+      initialStatus = 'rejected';
+      if (heuristic.isFinancialTransaction) initialProposal = heuristic;
+    } else if (raw.overlayAction === 'quick_approve' || raw.overlayAction === 'open_edit') {
+      initialStatus = 'pending_approval';
+      initialProposal = heuristic.isFinancialTransaction
+        ? heuristic
+        : {
+            isFinancialTransaction: true,
+            type: 'expense',
+            amount: 0,
+            merchantOrTitle: sender,
+          };
+    } else if (raw.forceAnalyze) {
+      if (heuristic.isFinancialTransaction) {
+        initialStatus = 'pending_approval';
+        initialProposal = heuristic;
+      } else {
+        initialStatus = isOnline ? 'analyzing' : 'queued_offline';
+      }
+    } else if (autoMode === 'off') {
+      initialStatus = 'unanalyzed';
+    } else if (autoMode === 'watched_only') {
+      if (isWatched) {
+        if (heuristic.isFinancialTransaction) {
+          initialStatus = 'pending_approval';
+          initialProposal = heuristic;
+        } else {
+          initialStatus = isOnline ? 'analyzing' : 'queued_offline';
+        }
+      }
+    } else {
+      // 'all_financial': auto-detect every financial alert (filtering OTP/promo), plus watched senders
+      if (heuristic.isFinancialTransaction) {
+        initialStatus = 'pending_approval';
+        initialProposal = heuristic;
+      } else if (isWatched) {
+        initialStatus = isOnline ? 'analyzing' : 'queued_offline';
+      }
+    }
 
     const msg: DeviceSmsMessage = {
       id: raw.id || `sms_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -384,7 +465,9 @@ export async function ingestSmsMessages(
       body,
       receivedAt,
       source: raw.source,
-      status: isWatched ? (isOnline ? 'analyzing' : 'queued_offline') : 'unanalyzed',
+      packageName: raw.packageName,
+      status: initialStatus,
+      proposal: initialProposal,
     };
     newlyAdded.push(msg);
   }
@@ -396,7 +479,7 @@ export async function ingestSmsMessages(
     .slice(0, 500);
   saveSmsInbox(bundle);
 
-  // Run AI analysis asynchronously for watched messages when online
+  // Run AI analysis asynchronously for messages queued as 'analyzing' when online
   const toAnalyze = newlyAdded.filter((m) => m.status === 'analyzing');
   for (const m of toAnalyze) {
     await processSingleMessageWithAi(m.id, language);
@@ -551,6 +634,7 @@ export function addWatchedSenderRule(
   };
   bundle.watchedSenders = [rule, ...bundle.watchedSenders];
   saveSmsInbox(bundle);
+  void updateNativeSmsConfig({ watchedSenders: bundle.watchedSenders.map((w) => w.pattern) });
   return rule;
 }
 
@@ -558,6 +642,7 @@ export function removeWatchedSenderRule(ruleId: string): void {
   const bundle = loadSmsInboxSync();
   bundle.watchedSenders = bundle.watchedSenders.filter((r) => r.id !== ruleId);
   saveSmsInbox(bundle);
+  void updateNativeSmsConfig({ watchedSenders: bundle.watchedSenders.map((w) => w.pattern) });
 }
 
 export async function analyzeExistingMessagesForRule(
@@ -604,6 +689,93 @@ export function markSmsMessageRejected(msgId: string): void {
     m.id === msgId ? { ...m, status: 'rejected' } : m
   );
   saveSmsInbox(bundle);
+}
+
+export function markSmsMessagesRejected(msgIds: string[]): void {
+  if (!msgIds || msgIds.length === 0) return;
+  const idSet = new Set(msgIds);
+  const bundle = loadSmsInboxSync();
+  bundle.messages = bundle.messages.map((m) =>
+    idSet.has(m.id) ? { ...m, status: 'rejected' } : m
+  );
+  saveSmsInbox(bundle);
+}
+
+export function markAllPendingSmsRejected(): number {
+  const bundle = loadSmsInboxSync();
+  let count = 0;
+  bundle.messages = bundle.messages.map((m) => {
+    if (m.status === 'pending_approval') {
+      count++;
+      return { ...m, status: 'rejected' };
+    }
+    return m;
+  });
+  if (count > 0) saveSmsInbox(bundle);
+  return count;
+}
+
+export async function syncNativeSmsSettingsToAndroid(
+  language: 'ar' | 'en',
+  currency: string = '£'
+): Promise<void> {
+  if (!isNativeSmsSupported()) return;
+  const b = loadSmsInboxSync();
+  await updateNativeSmsConfig({
+    smsEnabled: Boolean(b.smsEnabled),
+    notificationsEnabled: Boolean(b.notificationsEnabled),
+    autoProcessMode: b.autoProcessMode || 'all_financial',
+    overlayEnabled: Boolean(b.overlayEnabled),
+    watchedSenders: b.watchedSenders.map((w) => w.pattern),
+    language,
+    currency,
+  });
+}
+
+export async function updateNativeSmsPreferences(
+  patch: Partial<Pick<SmsInboxStorageBundle, 'smsEnabled' | 'notificationsEnabled' | 'autoProcessMode' | 'overlayEnabled'>>,
+  language: 'ar' | 'en',
+  currency: string = '£'
+): Promise<SmsInboxStorageBundle> {
+  const bundle = loadSmsInboxSync();
+  const next: SmsInboxStorageBundle = {
+    ...bundle,
+    ...patch,
+  };
+  saveSmsInbox(next);
+  await syncNativeSmsSettingsToAndroid(language, currency);
+  return next;
+}
+
+export async function syncRecentDeviceSmsFromAndroid(
+  language: 'ar' | 'en' = 'ar',
+  opts: { daysBack?: number; limit?: number } = {}
+): Promise<DeviceSmsMessage[]> {
+  if (!isNativeSmsSupported()) return [];
+  const daysBack = opts.daysBack ?? 14;
+  const sinceMs = daysBack > 0 ? Date.now() - daysBack * 86_400_000 : 0;
+  const rawList = await readNativeSmsMessages({
+    sinceMs,
+    limit: opts.limit ?? 80,
+  });
+  if (rawList.length === 0) return [];
+
+  const added = await ingestSmsMessages(
+    rawList.map((r) => ({
+      id: r.id,
+      sender: r.sender,
+      body: r.body,
+      receivedAt: r.receivedAt,
+      source: r.source,
+      packageName: r.packageName,
+    })),
+    language
+  );
+
+  const b = loadSmsInboxSync();
+  b.lastNativeSmsSyncAt = Date.now();
+  saveSmsInbox(b);
+  return added;
 }
 
 export function injectPendingProposalCard(card: DeviceSmsMessage): void {

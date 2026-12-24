@@ -1,7 +1,7 @@
 {
-  "version": "2.3.19",
+  "version": "2.3.20",
   "channel": "beta",
   "isBeta": true,
   "stableVersion": "2.3.0",
-  "minNativeVersion": "2.3.17"
+  "minNativeVersion": "2.3.20"
 }

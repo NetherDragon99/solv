@@ -5,6 +5,7 @@ import { cleanNumericId, format16DigitId, getOrCreateNumericId } from './userId'
 import { Account, Category, Transaction } from '../types';
 import { getTransferHistoricalBalances } from './balanceEngine';
 import { encodeShareSnapshot } from './sharing';
+import { getPublicAppBaseUrl } from './channel';
 import { savePreMigrationSnapshot } from './indexedDB';
 import {
   queueOfflineShareUpdate,
@@ -5483,8 +5484,7 @@ export function subscribeToMyInbox(
 export const listenToMyNumericIdInbox = subscribeToMyInbox;
 
 export function generateShareUrl(folder: ShareFolder): string {
-  if (typeof window === 'undefined') return '';
-  const base = `${window.location.origin}${window.location.pathname}`;
+  const base = getPublicAppBaseUrl();
   if (folder.shareLinkToken) {
     return `${base}?share=link_${encodeURIComponent(folder.shareLinkToken)}`;
   }

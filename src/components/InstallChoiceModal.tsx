@@ -16,7 +16,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useAppData, useAppActions } from '../context/AppContext';
 import { useBackInterceptor } from '../context/NavigationContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import {
@@ -32,12 +32,19 @@ import {
   formatBytes,
   isNewerVersion,
   pickArtifactsForDevice,
-  PUBLIC_WEB_BASE_URL,
   resolveChannelRelease,
   type NativePlatform,
   type ReleaseArtifact,
   type ReleasesManifest,
 } from '../utils/releaseManifest';
+import { getPublicAppBaseUrl } from '../utils/channel';
+import {
+  applyNativeAndroidUpdate,
+  getNativeAppInfo,
+  isNativeAndroidUpdaterSupported,
+  type NativeAppInfo,
+} from '../platform/updater';
+import { openExternalUrlPlatform, shareTextPlatform } from '../platform/nativeShare';
 import { CURRENT_APP_VERSION } from '../utils/versionChecker';
 import { OPEN_INSTALL_CHOICE_EVENT } from '../utils/installChoice';
 
@@ -49,7 +56,8 @@ interface InstallChoiceModalProps {
 const PLATFORM_ORDER: NativePlatform[] = ['android'];
 
 export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, onClose }) => {
-  const { settings, showToast, t } = useApp();
+  const { settings, t } = useAppData();
+  const { showToast } = useAppActions();
   const isArabic = settings.language === 'ar';
   const { isInstalled, isIOS, deferredPrompt, offlineStatus } = usePWAInstall();
 
@@ -69,6 +77,7 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
   const [selectedLinuxFormat, setSelectedLinuxFormat] = useState<string>('appimage');
   const [downloadedArtifact, setDownloadedArtifact] = useState<ReleaseArtifact | null>(null);
   const [showPwaManualSteps, setShowPwaManualSteps] = useState<boolean>(false);
+  const [nativeAppInfo, setNativeAppInfo] = useState<NativeAppInfo | null>(null);
 
   const handleClose = useCallback(() => {
     setDownloadedArtifact(null);
@@ -100,6 +109,14 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
         if (active) setDevice(info);
       })
       .catch(() => {});
+
+    if (isNativeAndroidUpdaterSupported()) {
+      getNativeAppInfo()
+        .then((info) => {
+          if (active) setNativeAppInfo(info);
+        })
+        .catch(() => {});
+    }
 
     // Check installed companion app if browser exposes getInstalledRelatedApps
     try {
@@ -164,8 +181,13 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
 
   const hasNativeUpdateAvailable = useMemo(() => {
     if (!device.isNative || !resolvedRelease || !effectivePrimaryArtifact) return false;
-    return isNewerVersion(CURRENT_APP_VERSION, resolvedRelease.release.version);
-  }, [device.isNative, resolvedRelease, effectivePrimaryArtifact]);
+    const latestVer = resolvedRelease.release.version;
+    if (isNewerVersion(CURRENT_APP_VERSION, latestVer)) return true;
+    if (nativeAppInfo?.nativeVersionName && isNewerVersion(nativeAppInfo.nativeVersionName, latestVer)) {
+      return true;
+    }
+    return false;
+  }, [device.isNative, resolvedRelease, effectivePrimaryArtifact, nativeAppInfo]);
 
   const runningStandalone = isInstalled || isStandaloneApp() || device.isNative;
 
@@ -191,7 +213,7 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
 
   const shareUrl = useMemo(() => {
     if (typeof window === 'undefined' || device.isNative) {
-      return PUBLIC_WEB_BASE_URL;
+      return getPublicAppBaseUrl();
     }
     return window.location.href;
   }, [device.isNative]);
@@ -206,18 +228,8 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
   };
 
   const handleShareLink = async () => {
-    try {
-      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-        await navigator.share({
-          title: 'solv',
-          text: t('installShareText'),
-          url: shareUrl,
-        });
-        return;
-      }
-    } catch {
-      // User cancelled share or unsupported — fall back to copy
-    }
+    const shared = await shareTextPlatform(t('installShareText'), 'solv', shareUrl);
+    if (shared) return;
     await handleCopyText(shareUrl, t('installLinkCopied'));
   };
 
@@ -230,12 +242,41 @@ export const InstallChoiceModal: React.FC<InstallChoiceModalProps> = ({ isOpen, 
     }
   };
 
-  const triggerArtifactDownload = (artifact: ReleaseArtifact) => {
+  const triggerArtifactDownload = async (artifact: ReleaseArtifact) => {
     if (!isOnline) {
       showToast(t('installOfflineNotice'), 'error');
       return;
     }
+
+    // Inside Android native shell, download & launch Android installer directly (with live progress),
+    // falling back to opening the direct HTTPS APK link in Android's browser if anything fails.
+    if (
+      device.isNative &&
+      isNativeAndroidUpdaterSupported() &&
+      artifact.platform === 'android' &&
+      artifact.format.toLowerCase() === 'apk'
+    ) {
+      handleClose();
+      const res = await applyNativeAndroidUpdate(CURRENT_APP_VERSION);
+      if (res.status === 'installer_launched' || res.status === 'needs_install_permission') {
+        if (res.status === 'needs_install_permission') {
+          window.dispatchEvent(
+            new CustomEvent('solv_native_apk_update_status', { detail: res })
+          );
+        }
+        return;
+      }
+      if (res.status === 'error' || res.status === 'fallback_modal') {
+        await openExternalUrlPlatform(artifact.url);
+      }
+      return;
+    }
+
     setDownloadedArtifact(artifact);
+    if (device.isNative) {
+      await openExternalUrlPlatform(artifact.url);
+      return;
+    }
     try {
       const a = document.createElement('a');
       a.href = artifact.url;

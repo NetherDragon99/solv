@@ -32,6 +32,7 @@ import {
   getCanonicalSharePath,
 } from '../utils/shareFolders';
 import { cleanNumericId } from '../utils/userId';
+import { getPublicAppBaseUrl } from '../utils/channel';
 import {
   formatCurrency,
   formatTime12h,
@@ -236,16 +237,19 @@ export const StandaloneShareView: React.FC<StandaloneShareViewProps> = ({
     };
   }, [shareId, offlineFallbackSnapshot, isArabic]);
 
-  const handleCopyLink = () => {
+  const handleCopyLink = async () => {
     try {
+      const publicBase = getPublicAppBaseUrl();
       const cleanUrl = shareId
-        ? `${window.location.origin}${window.location.pathname}?share=${encodeURIComponent(shareId)}`
-        : window.location.href;
-      navigator.clipboard.writeText(cleanUrl);
+        ? `${publicBase}?share=${encodeURIComponent(shareId)}`
+        : publicBase;
+      await navigator.clipboard.writeText(cleanUrl);
       setIsCopied(true);
       showToast?.(isArabic ? 'تم نسخ الرابط المباشر!' : 'Live share link copied!', 'success');
       setTimeout(() => setIsCopied(false), 2000);
-    } catch {}
+    } catch {
+      showToast?.(isArabic ? 'تعذر نسخ الرابط تلقائياً' : 'Could not copy link', 'error');
+    }
   };
 
   const accounts: Account[] = folder?.payload?.accounts || [];
@@ -368,7 +372,7 @@ export const StandaloneShareView: React.FC<StandaloneShareViewProps> = ({
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-black text-white flex flex-col items-center justify-center p-6" dir={isArabic ? 'rtl' : 'ltr'}>
+      <div className="min-h-[100dvh] bg-black text-white flex flex-col items-center justify-center p-6" dir={isArabic ? 'rtl' : 'ltr'}>
         <div className="w-16 h-16 rounded-3xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-3xl animate-pulse">
           📁
         </div>
@@ -381,7 +385,7 @@ export const StandaloneShareView: React.FC<StandaloneShareViewProps> = ({
 
   if (error || !folder) {
     return (
-      <div className="min-h-screen bg-black text-white flex flex-col items-center justify-center p-6 text-center" dir={isArabic ? 'rtl' : 'ltr'}>
+      <div className="min-h-[100dvh] bg-black text-white flex flex-col items-center justify-center p-6 text-center" dir={isArabic ? 'rtl' : 'ltr'}>
         <div className="w-16 h-16 rounded-3xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-3xl mb-4 shadow-xl">
           🔒
         </div>
@@ -420,8 +424,8 @@ export const StandaloneShareView: React.FC<StandaloneShareViewProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-white flex flex-col items-center selection:bg-blue-600 selection:text-white" dir={isArabic ? 'rtl' : 'ltr'}>
-      <div className="w-full max-w-none md:max-w-7xl landscape:max-w-none min-h-screen bg-black flex flex-col shadow-2xl relative">
+    <div className="min-h-[100dvh] bg-zinc-950 text-white flex flex-col items-center selection:bg-blue-600 selection:text-white" dir={isArabic ? 'rtl' : 'ltr'}>
+      <div className="w-full max-w-none md:max-w-7xl landscape:max-w-none min-h-[100dvh] bg-black flex flex-col shadow-2xl relative">
         {/* Top Header Bar: Clean Flexbox Container (No Absolute Positioning, Prominent Space Name Center, Refresh Far Right) */}
         <header className="app-header-sticky-safe sticky top-0 z-30 px-3 sm:px-6 py-3 bg-black/95 backdrop-blur-xl border-b border-zinc-800/80 flex items-center justify-between gap-3 w-full">
           {/* Left Actions: Open in App / Copy Link */}

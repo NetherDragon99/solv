@@ -9,7 +9,7 @@ import { registerSW } from 'virtual:pwa-register';
 import { isNativeShell } from '../platform/runtime';
 import { getItemFromIndexedDB, saveItemToIndexedDB, saveFullDataToIndexedDB } from './indexedDB';
 import { loadInitialData } from './storage';
-import { loadRecurringTransactions } from './recurring';
+import { loadRecurringTransactions, saveRecurringTransactions } from './recurring';
 import { CURRENT_APP_VERSION, formatVersionLabel, isAutoUpdateEnabled } from './versionChecker';
 import {
   IS_BETA_BUILD,
@@ -221,7 +221,7 @@ export async function restoreFromPreUpdateSnapshot(snapshotId?: string): Promise
     if (target.transactions) localStorage.setItem('pwa_finance_transactions', JSON.stringify(target.transactions));
     if (target.settings) localStorage.setItem('pwa_finance_settings', JSON.stringify(target.settings));
     if (target.recurringTransactions) {
-      localStorage.setItem('recurring_transactions', JSON.stringify(target.recurringTransactions));
+      saveRecurringTransactions(target.recurringTransactions);
     }
 
     await saveFullDataToIndexedDB({

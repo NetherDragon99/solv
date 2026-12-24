@@ -19,11 +19,7 @@ import {
 import {
   getCategoryChartColor,
   computeLargestRemainderPercentages,
-  CURATED_CHART_PALETTE,
 } from '../utils/chartColors';
-
-// Export for backwards compatibility
-export const DONUT_COLORS = [...CURATED_CHART_PALETTE];
 
 const InsightsViewBase: React.FC<{ isBarsVisible?: boolean }> = () => {
   const { accounts, transactions, settings, t } = useAppData();

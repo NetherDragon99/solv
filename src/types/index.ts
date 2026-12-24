@@ -303,6 +303,7 @@ export interface RecurringTransaction {
   lastRun?: number;
   lastProcessed?: number;
   effectiveFrom?: number;
+  skippedOccurrences?: string[];
   useWeekdayFilter?: boolean;
   useMonthDayFilter?: boolean;
   advancedSchedule?: AdvancedScheduleConfig;

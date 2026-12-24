@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Live Shared Account • Personal Finance Tracker</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Shared Account • solv</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <style>
     :root {
@@ -338,8 +338,6 @@
       }
     });
 
-    let currentUnsub = null;
-
     function formatMoney(amount, currency = '£') {
       const num = Number(amount) || 0;
       return `${currency}${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -412,7 +410,28 @@
       const txCount = document.getElementById('tx-count');
       const lastUpdated = document.getElementById('last-updated');
 
-      listEl.innerHTML = '<div class="loading-spinner"></div>';
+      const renderMessage = (text, color, boxStyle) => {
+        listEl.textContent = '';
+        const div = document.createElement('div');
+        div.style.textAlign = 'center';
+        div.style.color = color;
+        div.style.fontSize = '13px';
+        if (boxStyle) {
+          div.style.padding = '30px';
+          div.style.background = '#18181b';
+          div.style.borderRadius = '16px';
+          div.style.border = '1px solid #27272a';
+        } else {
+          div.style.padding = '40px 16px';
+        }
+        div.textContent = text;
+        listEl.appendChild(div);
+      };
+
+      listEl.textContent = '';
+      const spinner = document.createElement('div');
+      spinner.className = 'loading-spinner';
+      listEl.appendChild(spinner);
 
       const accountRef = ref(db, `shared_accounts/${sharedId}`);
 
@@ -421,7 +440,7 @@
           accName.textContent = 'Account Not Found / Inactive';
           accBalance.textContent = '£0.00';
           ownerBadge.textContent = 'This shared account link may have expired or was revoked.';
-          listEl.innerHTML = '<div style="text-align: center; padding: 40px 16px; color: #71717a; font-size: 13px;">No shared account found matching ID: ' + sharedId + '</div>';
+          renderMessage(`No shared account found matching ID: ${sharedId}`, '#71717a', false);
           txCount.textContent = '0';
           return;
         }
@@ -460,14 +479,14 @@
 
         accIncome.textContent = `+${formatMoney(totalInc)}`;
         accExpense.textContent = `-${formatMoney(totalExp)}`;
-        txCount.textContent = transactions.length;
+        txCount.textContent = String(transactions.length);
 
         if (transactions.length === 0) {
-          listEl.innerHTML = '<div style="text-align: center; padding: 30px; color: #71717a; font-size: 13px; background: #18181b; border-radius: 16px; border: 1px solid #27272a;">No transactions recorded for this account yet.</div>';
+          renderMessage('No transactions recorded for this account yet.', '#71717a', true);
           return;
         }
 
-        let html = '';
+        const frag = document.createDocumentFragment();
         transactions.forEach((tx) => {
           const isIncome = tx.type === 'income';
           const isTransfer = tx.type === 'transfer';
@@ -479,24 +498,42 @@
           const timeStr = tx.time ? ` • ${tx.time}` : '';
           const noteStr = tx.description && tx.description !== tx.categoryName ? ` • ${tx.description}` : '';
 
-          html += `
-            <div class="tx-item">
-              <div class="tx-icon">${icon}</div>
-              <div class="tx-details">
-                <div class="tx-name">${title}</div>
-                <div class="tx-sub">${dateStr}${timeStr}${noteStr}</div>
-              </div>
-              <div class="tx-amount ${colorClass}">
-                ${sign}${formatMoney(tx.amount)}
-              </div>
-            </div>
-          `;
+          const item = document.createElement('div');
+          item.className = 'tx-item';
+
+          const iconEl = document.createElement('div');
+          iconEl.className = 'tx-icon';
+          iconEl.textContent = String(icon);
+
+          const detailsEl = document.createElement('div');
+          detailsEl.className = 'tx-details';
+
+          const nameEl = document.createElement('div');
+          nameEl.className = 'tx-name';
+          nameEl.textContent = String(title);
+
+          const subEl = document.createElement('div');
+          subEl.className = 'tx-sub';
+          subEl.textContent = `${dateStr}${timeStr}${noteStr}`;
+
+          detailsEl.appendChild(nameEl);
+          detailsEl.appendChild(subEl);
+
+          const amountEl = document.createElement('div');
+          amountEl.className = `tx-amount ${colorClass}`;
+          amountEl.textContent = `${sign}${formatMoney(tx.amount)}`;
+
+          item.appendChild(iconEl);
+          item.appendChild(detailsEl);
+          item.appendChild(amountEl);
+          frag.appendChild(item);
         });
 
-        listEl.innerHTML = html;
+        listEl.textContent = '';
+        listEl.appendChild(frag);
       }, (error) => {
         console.error('Firebase error:', error);
-        listEl.innerHTML = `<div style="text-align: center; padding: 20px; color: #ef4444; font-size: 13px;">Error loading data: ${error.message}</div>`;
+        renderMessage(`Error loading data: ${error?.message || 'Unknown error'}`, '#ef4444', false);
       });
     }
 

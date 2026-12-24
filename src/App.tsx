@@ -82,8 +82,16 @@ import {
   hydrateSmsInboxFromIndexedDB,
   ingestSmsMessages,
   loadSmsInboxSync,
-  subscribeToSmsWebhookDropbox,
+  markSmsMessageAccepted,
+  syncNativeSmsSettingsToAndroid,
+  syncRecentDeviceSmsFromAndroid,
 } from './utils/smsInboxStore';
+import {
+  drainNativeSmsQueue,
+  getPendingOverlayOpenMessageId,
+  isNativeSmsSupported,
+  subscribeToNativeSmsEvents,
+} from './platform/sms';
 import { hydrateProductCatalogFromIndexedDB } from './utils/cameraCatalog';
 import { formatDateToYYYYMMDD, formatTimeToHHMM } from './utils/dateCycle';
 
@@ -281,13 +289,17 @@ import { isStoredSchemaNewer } from './utils/schemaGuard';
 import { SchemaGuardNotice } from './components/SchemaGuardNotice';
 import { BetaInstallBanner } from './components/BetaInstallBanner';
 import { InstallChoiceHost } from './components/InstallChoiceModal';
+import { openInstallChoice } from './utils/installChoice';
 import { reconcileBetaChannelStartup, purgeOtherChannelCaches } from './utils/autoUpdateService';
 import { isNativeShell } from './platform/runtime';
+import { subscribeToNativeDeepLinks } from './platform/deepLinks';
 import {
   isNativeAndroidUpdaterSupported,
+  markNativeUpdateNotified,
   notifyNativeAppReady,
   resumePendingNativeApkInstall,
   stageNativeOtaInBackground,
+  type NativeUpdateProgress,
 } from './platform/updater';
 
 // Run channel reconciliation and cross-channel cache cleanup immediately at module load
@@ -351,14 +363,17 @@ const MainAppContent: React.FC = () => {
     editingShareId,
     setEditingShareId,
     openAddTxModal,
+    addTransaction,
     isTxMultiSelect,
     clearTxSelection,
     isCategoryMultiSelect,
     clearCategorySelection,
     activeSharedId,
     activeSharedSnapshot,
+    openSharedLiveView,
     closeSharedLiveView,
     activeLiveBillId,
+    openLiveBillView,
     closeLiveBillView,
     isBillSplitOpen,
     closeBillSplit,
@@ -384,70 +399,18 @@ const MainAppContent: React.FC = () => {
     t,
   } = useApp();
 
+  const isNativeAndroidSms = isNativeSmsSupported();
+  const filterVisibleProposals = (messages: DeviceSmsMessage[]) =>
+    messages.filter(
+      (m) =>
+        m.status === 'pending_approval' &&
+        m.proposal?.isFinancialTransaction &&
+        (isNativeAndroidSms || m.source === 'camera_queue')
+    );
+
   const [pendingSmsProposals, setPendingSmsProposals] = useState<DeviceSmsMessage[]>(() =>
-    loadSmsInboxSync().messages.filter(
-      (m) => m.status === 'pending_approval' && m.proposal?.isFinancialTransaction
-    )
+    filterVisibleProposals(loadSmsInboxSync().messages)
   );
-
-  useEffect(() => {
-    hydrateProductCatalogFromIndexedDB().catch(() => {});
-    hydrateSmsInboxFromIndexedDB()
-      .then((b) => {
-        setPendingSmsProposals(
-          b.messages.filter(
-            (m) => m.status === 'pending_approval' && m.proposal?.isFinancialTransaction
-          )
-        );
-      })
-      .catch(() => {});
-
-    const syncPending = () => {
-      const b = loadSmsInboxSync();
-      setPendingSmsProposals(
-        b.messages.filter(
-          (m) => m.status === 'pending_approval' && m.proposal?.isFinancialTransaction
-        )
-      );
-    };
-    window.addEventListener('sms_inbox_updated', syncPending);
-
-    // Web Share Target ingestion (?shared_sms=...&shared_sender=...)
-    try {
-      const url = new URL(window.location.href);
-      const sharedSms = url.searchParams.get('shared_sms');
-      const sharedSender = url.searchParams.get('shared_sender') || 'Shared SMS';
-      if (sharedSms && sharedSms.trim()) {
-        url.searchParams.delete('shared_sms');
-        url.searchParams.delete('shared_sender');
-        url.searchParams.delete('shared_url');
-        window.history.replaceState(window.history.state, '', url.pathname + url.search);
-        ingestSmsMessages(
-          [{ sender: sharedSender, body: sharedSms, receivedAt: Date.now(), source: 'share' }],
-          settings.language
-        ).then(() => {
-          setIsDeviceMessagesOpen(true);
-        });
-      }
-    } catch {}
-
-    const unsubWebhook = subscribeToSmsWebhookDropbox(settings.language);
-    const onReconnect = () => {
-      flushOfflineQueuedMessagesAndScans(settings.language, settings.currencySymbol || '£').catch(
-        () => {}
-      );
-    };
-    window.addEventListener('online', onReconnect);
-    if (navigator.onLine) {
-      onReconnect();
-    }
-
-    return () => {
-      window.removeEventListener('sms_inbox_updated', syncPending);
-      window.removeEventListener('online', onReconnect);
-      unsubWebhook();
-    };
-  }, [settings.language, settings.currencySymbol, setIsDeviceMessagesOpen]);
 
   const handleOpenMessageAsDraft = (msg: DeviceSmsMessage) => {
     const p = msg.proposal;
@@ -482,6 +445,270 @@ const MainAppContent: React.FC = () => {
         : undefined,
     });
   };
+
+  const quickApproveDepsRef = useRef({
+    accounts,
+    categories,
+    settings,
+    addTransaction,
+    showToast,
+    handleOpenMessageAsDraft,
+  });
+  quickApproveDepsRef.current = {
+    accounts,
+    categories,
+    settings,
+    addTransaction,
+    showToast,
+    handleOpenMessageAsDraft,
+  };
+
+  const handleQuickApproveMessages = (msgs: DeviceSmsMessage[]) => {
+    const { accounts: curAccs, categories: curCats, settings: curSettings, addTransaction: addTx, showToast: toast } =
+      quickApproveDepsRef.current;
+    const isAr = curSettings.language === 'ar';
+    const validMsgs = msgs.filter((m) => m && m.proposal && m.proposal.amount > 0);
+    if (validMsgs.length === 0) {
+      if (msgs[0]) quickApproveDepsRef.current.handleOpenMessageAsDraft(msgs[0]);
+      return;
+    }
+
+    const defaultAccount = curAccs.find((a) => !a.isPrivate) || curAccs[0];
+    if (!defaultAccount) {
+      toast(isAr ? 'أضف حساباً أولاً لتسجيل المعاملة' : 'Create an account first to save transactions', 'error');
+      return;
+    }
+
+    let addedCount = 0;
+    for (const msg of validMsgs) {
+      const p = msg.proposal!;
+      const msgDate = new Date(msg.receivedAt || Date.now());
+      let account = defaultAccount;
+      if (p.accountHint) {
+        const hint = p.accountHint.toLowerCase();
+        const found = curAccs.find(
+          (a) =>
+            a.name.toLowerCase().includes(hint) ||
+            hint.includes(a.name.toLowerCase()) ||
+            (a.notes && a.notes.toLowerCase().includes(hint))
+        );
+        if (found) account = found;
+      }
+
+      const txType = p.type === 'transfer' && curAccs.length < 2 ? 'expense' : p.type;
+      let toAccountId: string | undefined;
+      if (txType === 'transfer') {
+        const toAcc =
+          (p.toAccountHint
+            ? curAccs.find(
+                (a) =>
+                  a.id !== account.id &&
+                  a.name.toLowerCase().includes(p.toAccountHint!.toLowerCase())
+              )
+            : undefined) || curAccs.find((a) => a.id !== account.id);
+        toAccountId = toAcc?.id;
+      }
+
+      let matchedCat = undefined;
+      if (txType !== 'transfer') {
+        const typeCats = curCats.filter((c) => c.type === txType);
+        if (p.categoryHint) {
+          const ch = p.categoryHint.toLowerCase();
+          matchedCat = typeCats.find(
+            (c) => c.name.toLowerCase().includes(ch) || ch.includes(c.name.toLowerCase())
+          );
+        }
+        if (!matchedCat) matchedCat = typeCats[0];
+      }
+
+      const createdId = addTx({
+        type: txType,
+        amount: p.amount,
+        taxAmount: txType !== 'transfer' && p.feeOrTax && p.feeOrTax > 0 ? p.feeOrTax : undefined,
+        transferFee: txType === 'transfer' && p.feeOrTax && p.feeOrTax > 0 ? p.feeOrTax : undefined,
+        date: formatDateToYYYYMMDD(msgDate),
+        time: formatTimeToHHMM(msgDate),
+        accountId: account.id,
+        toAccountId,
+        categoryId: matchedCat?.id,
+        categoryName: matchedCat?.name,
+        categoryIcon: matchedCat?.icon,
+        description: p.merchantOrTitle || msg.sender || msg.body.slice(0, 80),
+      });
+      markSmsMessageAccepted(msg.id, createdId);
+      addedCount++;
+    }
+
+    if (addedCount > 0) {
+      toast(
+        isAr
+          ? addedCount === 1
+            ? 'تمت إضافة المعاملة بنجاح ✓'
+            : `تمت إضافة ${addedCount} معاملات بنجاح ✓`
+          : addedCount === 1
+          ? 'Transaction added ✓'
+          : `Added ${addedCount} transactions ✓`,
+        'success'
+      );
+    }
+  };
+
+  useEffect(() => {
+    hydrateProductCatalogFromIndexedDB().catch(() => {});
+    hydrateSmsInboxFromIndexedDB()
+      .then((b) => {
+        setPendingSmsProposals(filterVisibleProposals(b.messages));
+      })
+      .catch(() => {});
+
+    const syncPending = () => {
+      const b = loadSmsInboxSync();
+      setPendingSmsProposals(filterVisibleProposals(b.messages));
+    };
+    window.addEventListener('sms_inbox_updated', syncPending);
+
+    // Native Android SMS / NotificationListener / Truecaller Overlay bridge
+    let unsubNativeSms = () => {};
+    const runNativeSync = async () => {
+      if (!isNativeAndroidSms) return;
+      try {
+        await syncNativeSmsSettingsToAndroid(settings.language, settings.currencySymbol || '£');
+        const [drained, openEditId] = await Promise.all([
+          drainNativeSmsQueue(),
+          getPendingOverlayOpenMessageId(),
+        ]);
+
+        if (drained.length > 0) {
+          const added = await ingestSmsMessages(
+            drained.map((d) => ({
+              id: d.id,
+              sender: d.sender,
+              body: d.body,
+              receivedAt: d.receivedAt,
+              source: d.source,
+              packageName: d.packageName,
+              overlayAction: d.overlayAction,
+            })),
+            settings.language
+          );
+
+          const quickApprovedIds = new Set(
+            drained.filter((d) => d.overlayAction === 'quick_approve').map((d) => d.id)
+          );
+          const editTargetIds = new Set(
+            drained.filter((d) => d.overlayAction === 'open_edit').map((d) => d.id)
+          );
+          if (openEditId) editTargetIds.add(openEditId);
+
+          const latestBundle = loadSmsInboxSync();
+          const toQuickApprove = latestBundle.messages.filter(
+            (m) => quickApprovedIds.has(m.id) && m.status === 'pending_approval'
+          );
+          if (toQuickApprove.length > 0) {
+            handleQuickApproveMessages(toQuickApprove);
+          }
+
+          const toEdit = latestBundle.messages.find((m) => editTargetIds.has(m.id));
+          if (toEdit) {
+            quickApproveDepsRef.current.handleOpenMessageAsDraft(toEdit);
+          } else if (added.some((m) => m.status === 'pending_approval')) {
+            const pendingNow = loadSmsInboxSync().messages.filter(
+              (m) => m.status === 'pending_approval' && m.proposal?.isFinancialTransaction
+            ).length;
+            if (pendingNow > 0) {
+              quickApproveDepsRef.current.showToast(
+                settings.language === 'ar'
+                  ? `تم رصد ${pendingNow} معاملة مالية جديدة من رسائل الجهاز`
+                  : `Detected ${pendingNow} new transaction(s) from device messages`,
+                'info',
+                {
+                  label: settings.language === 'ar' ? 'مراجعة' : 'Review',
+                  onClick: () => setIsDeviceMessagesOpen(true),
+                },
+                8000
+              );
+            }
+          }
+        } else if (openEditId) {
+          const target = loadSmsInboxSync().messages.find((m) => m.id === openEditId);
+          if (target) quickApproveDepsRef.current.handleOpenMessageAsDraft(target);
+        }
+
+        // Pull recent SMS automatically when user enabled native SMS reading
+        const cfg = loadSmsInboxSync();
+        if (cfg.smsEnabled) {
+          await syncRecentDeviceSmsFromAndroid(settings.language, { daysBack: 7, limit: 60 });
+        }
+      } catch (err) {
+        console.warn('[App] Native SMS sync note:', err);
+      }
+    };
+
+    if (isNativeAndroidSms) {
+      runNativeSync();
+      unsubNativeSms = subscribeToNativeSmsEvents({
+        onCaptured: async (record) => {
+          const added = await ingestSmsMessages(
+            [
+              {
+                id: record.id,
+                sender: record.sender,
+                body: record.body,
+                receivedAt: record.receivedAt,
+                source: record.source,
+                packageName: record.packageName,
+                overlayAction: record.overlayAction,
+              },
+            ],
+            settings.language
+          );
+          if (added.some((m) => m.status === 'pending_approval')) {
+            quickApproveDepsRef.current.showToast(
+              settings.language === 'ar'
+                ? `وصلت معاملة مالية جديدة من ${record.sender}`
+                : `New financial transaction from ${record.sender}`,
+              'info'
+            );
+          }
+        },
+        onOpenEdit: async (messageId) => {
+          await runNativeSync();
+          const target = loadSmsInboxSync().messages.find((m) => m.id === messageId);
+          if (target) quickApproveDepsRef.current.handleOpenMessageAsDraft(target);
+        },
+      });
+    }
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        runNativeSync();
+      }
+    };
+
+    const onReconnect = () => {
+      flushOfflineQueuedMessagesAndScans(settings.language, settings.currencySymbol || '£').catch(
+        () => {}
+      );
+    };
+    window.addEventListener('online', onReconnect);
+    if (isNativeAndroidSms) {
+      window.addEventListener('focus', onFocusOrVisible);
+      document.addEventListener('visibilitychange', onFocusOrVisible);
+    }
+    if (navigator.onLine) {
+      onReconnect();
+    }
+
+    return () => {
+      window.removeEventListener('sms_inbox_updated', syncPending);
+      window.removeEventListener('online', onReconnect);
+      if (isNativeAndroidSms) {
+        window.removeEventListener('focus', onFocusOrVisible);
+        document.removeEventListener('visibilitychange', onFocusOrVisible);
+      }
+      unsubNativeSms();
+    };
+  }, [isNativeAndroidSms, settings.language, settings.currencySymbol, setIsDeviceMessagesOpen]);
 
   const appShellRef = useRef<HTMLDivElement | null>(null);
   const barsHiddenRef = useRef<boolean>(false);
@@ -602,13 +829,16 @@ const MainAppContent: React.FC = () => {
 
   
 
-  // Background Auto Backup Loop
+  // Background Auto Backup Loop (reads latest state via ref so interval is never torn down on edits)
+  const autoBackupStateRef = useRef({ accounts, categories, transactions, settings });
+  autoBackupStateRef.current = { accounts, categories, transactions, settings };
+
   useEffect(() => {
     const checkAndExecuteBackup = async () => {
       try {
         const config = loadAutoBackupConfig();
         if (isBackupDue(config)) {
-          await executeAutoBackup({ accounts, categories, transactions, settings });
+          await executeAutoBackup(autoBackupStateRef.current);
         }
       } catch (e) {
         console.warn('Background auto backup error:', e);
@@ -628,7 +858,21 @@ const MainAppContent: React.FC = () => {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [accounts, categories, transactions, settings]);
+  }, []);
+
+  // Native solv:// Deep Link handler (opens shared bills or shared accounts directly in-app)
+  useEffect(() => {
+    return subscribeToNativeDeepLinks((parsed) => {
+      if (parsed.billId) {
+        openLiveBillView(parsed.billId);
+        return;
+      }
+      if (parsed.shareId || parsed.sharedData) {
+        const snap = parsed.sharedData ? decodeShareSnapshot(parsed.sharedData) : undefined;
+        openSharedLiveView(parsed.shareId, snap);
+      }
+    });
+  }, [openLiveBillView, openSharedLiveView]);
 
   // Trigger profile cloud-registration on startup when signed in, and every time UserProfileModal, SharedAccountsHubModal, or ShareFolderModal is opened
   useEffect(() => {
@@ -899,6 +1143,8 @@ const MainAppContent: React.FC = () => {
   useEffect(() => {
     return () => {
       if (sliderRafRef.current !== null) window.cancelAnimationFrame(sliderRafRef.current);
+      if (scrollSettleTimerRef.current) clearTimeout(scrollSettleTimerRef.current);
+      if (programmaticScrollTimerRef.current) clearTimeout(programmaticScrollTimerRef.current);
     };
   }, []);
 
@@ -969,6 +1215,22 @@ const MainAppContent: React.FC = () => {
       block: 'nearest',
     });
   }, [settings.language]);
+  const updatingRef = useRef(updating);
+  updatingRef.current = updating;
+
+  const [nativeUpdateProgress, setNativeUpdateProgress] = useState<
+    (NativeUpdateProgress & { version?: string }) | null
+  >(null);
+
+  useEffect(() => {
+    const onProgress = (ev: Event) => {
+      const detail = (ev as CustomEvent<(NativeUpdateProgress & { version?: string }) | null>).detail;
+      setNativeUpdateProgress(detail || null);
+    };
+    window.addEventListener('solv_native_update_progress', onProgress);
+    return () => window.removeEventListener('solv_native_update_progress', onProgress);
+  }, []);
+
   // Auto-check for newest updates on every app open and resume
   useEffect(() => {
     // Mark current Android OTA bundle healthy on clean mount (clears 2-boot rollback guard)
@@ -978,13 +1240,18 @@ const MainAppContent: React.FC = () => {
 
     const triggerApplyUpdate = () => {
       setUpdating(true);
+      updatingRef.current = true;
       Promise.resolve(applyLatestAppUpdate())
         .catch((err) => {
           console.warn('Apply update failed:', err);
+          if (isNativeShell()) {
+            openInstallChoice();
+          }
         })
         .finally(() => {
           if (isNativeShell()) {
             setUpdating(false);
+            updatingRef.current = false;
           }
         });
     };
@@ -996,14 +1263,20 @@ const MainAppContent: React.FC = () => {
         if (resumed === 'installer_launched') return;
       }
 
-      if (checkInProgress || updating || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      if (checkInProgress || updatingRef.current || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
       checkInProgress = true;
       try {
         // Native Android: silent background OTA download + non-intrusive "Update Now" confirmation toast
         if (isNativeAndroidUpdaterSupported()) {
-          if (isAutoUpdateEnabled()) {
-            const staged = await stageNativeOtaInBackground(CURRENT_APP_VERSION);
-            if (staged.status === 'ota_staged' && staged.version) {
+          const staged = isAutoUpdateEnabled()
+            ? await stageNativeOtaInBackground(CURRENT_APP_VERSION)
+            : await (async () => {
+                const res = await checkForAppUpdates();
+                return res.hasUpdate ? { status: 'apk_available' as const, version: res.latestVersion } : { status: 'no_update' as const };
+              })();
+
+          if (staged.status === 'ota_staged' && staged.version) {
+            if (markNativeUpdateNotified('ota', staged.version)) {
               showToast(
                 settings.language === 'ar'
                   ? `تم تحميل التحديث الداخلي (v${staged.version}) في الخلفية وجاهز للتطبيق!`
@@ -1017,9 +1290,11 @@ const MainAppContent: React.FC = () => {
                 },
                 15000
               );
-              return;
             }
-            if (staged.status === 'apk_available' && staged.version) {
+            return;
+          }
+          if (staged.status === 'apk_available' && staged.version) {
+            if (markNativeUpdateNotified('apk', staged.version)) {
               showToast(
                 settings.language === 'ar'
                   ? `يتوفر تحديث رئيسي جديد لتطبيق أندرويد (v${staged.version})`
@@ -1033,10 +1308,10 @@ const MainAppContent: React.FC = () => {
                 },
                 15000
               );
-              return;
             }
             return;
           }
+          return;
         }
 
         const res = await checkForAppUpdates();
@@ -1089,12 +1364,13 @@ const MainAppContent: React.FC = () => {
       } else if (detail?.status === 'error') {
         showToast(
           settings.language === 'ar'
-            ? 'تعذر تحميل التحديث الداخلي الآن، جرب مرة أخرى لاحقاً.'
-            : 'Could not download the internal update right now. Please try again shortly.',
+            ? 'تعذر التحديث المباشر — تم فتح نافذة التحميل لتثبيت أحدث إصدار.'
+            : 'Direct update failed — opening the download screen so you can install the latest version.',
           'error',
           undefined,
           6000
         );
+        openInstallChoice();
       }
     };
 
@@ -1171,6 +1447,7 @@ const MainAppContent: React.FC = () => {
           <FloatingPendingTransactionsBar
             pendingItems={pendingSmsProposals}
             onAcceptItem={handleOpenMessageAsDraft}
+            onQuickApproveItems={handleQuickApproveMessages}
             onOpenInbox={() => setIsDeviceMessagesOpen(true)}
           />
         )}
@@ -1463,12 +1740,13 @@ const MainAppContent: React.FC = () => {
             />
           )}
 
-          {isDeviceMessagesOpen && (
+          {isNativeAndroidSms && isDeviceMessagesOpen && (
             <DeviceMessagesModal
               isOpen={isDeviceMessagesOpen}
               onClose={() => setIsDeviceMessagesOpen(false)}
               onAcceptProposalToModal={handleOpenMessageAsDraft}
               onCreateManualFromMessage={handleOpenMessageAsDraft}
+              onQuickApproveItems={handleQuickApproveMessages}
             />
           )}
 
@@ -1525,6 +1803,55 @@ const MainAppContent: React.FC = () => {
             onClose={closeEmojiPicker}
             onSelect={selectEmoji}
           />
+        )}
+
+        {/* Live Native Android APK/OTA Download Progress Overlay */}
+        {nativeUpdateProgress && (
+          <div
+            role="status"
+            aria-live="polite"
+            dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
+            className="fixed inset-0 z-[360] flex items-center justify-center p-5 bg-black/75 backdrop-blur-md"
+          >
+            <div className="w-full max-w-xs rounded-[22px] bg-[var(--bg-secondary)] border border-[var(--border-strong)] p-5 shadow-2xl space-y-3.5 text-center">
+              <div className="text-sm font-extrabold text-[var(--text-primary)]">
+                {nativeUpdateProgress.kind === 'apk'
+                  ? settings.language === 'ar'
+                    ? `جاري تحميل تحديث التطبيق${nativeUpdateProgress.version ? ` (v${nativeUpdateProgress.version})` : ''}`
+                    : `Downloading App Update${nativeUpdateProgress.version ? ` (v${nativeUpdateProgress.version})` : ''}`
+                  : settings.language === 'ar'
+                  ? `جاري تطبيق التحديث الداخلي${nativeUpdateProgress.version ? ` (v${nativeUpdateProgress.version})` : ''}`
+                  : `Applying Internal Update${nativeUpdateProgress.version ? ` (v${nativeUpdateProgress.version})` : ''}`}
+              </div>
+              <div className="h-2 w-full rounded-full bg-[var(--bg-tertiary)] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-transform duration-200 ease-out"
+                  style={{
+                    transformOrigin: settings.language === 'ar' ? 'right center' : 'left center',
+                    transform: `scaleX(${Math.max(0.05, Math.min(1, nativeUpdateProgress.progress / 100))})`,
+                  }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-xs font-mono tabular-nums text-[var(--text-secondary)]">
+                <span>
+                  {nativeUpdateProgress.phase === 'verifying'
+                    ? settings.language === 'ar'
+                      ? 'جاري التحقق من الأمان (SHA-256)...'
+                      : 'Verifying integrity (SHA-256)...'
+                    : nativeUpdateProgress.phase === 'extracting'
+                    ? settings.language === 'ar'
+                      ? 'جاري تجهيز الملفات...'
+                      : 'Preparing files...'
+                    : settings.language === 'ar'
+                    ? 'جاري التحميل...'
+                    : 'Downloading...'}
+                </span>
+                <span className="font-bold text-emerald-400">
+                  {Math.round(nativeUpdateProgress.progress)}%
+                </span>
+              </div>
+            </div>
+          </div>
         )}
 
         {/* Biometric & PIN App Lock Screen */}

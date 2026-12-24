@@ -4,7 +4,7 @@ import { useBackInterceptor } from '../context/NavigationContext';
 import { X, ArrowDown, ArrowUp, ArrowLeftRight, Calendar, Camera, Clock, Plus, ChevronDown, ChevronUp, LayoutGrid, RefreshCw, Trash2, CheckCircle2, AlertTriangle, AlertCircle, Check, PiggyBank, ShieldAlert, Wallet, Zap, Coins, TrendingUp, Sparkles, ReceiptText, HandCoins, ArrowUpDown, UserPlus } from 'lucide-react';
 import { TransactionType, RecurringFrequency, RecurringTransaction, AdvancedScheduleConfig, Transaction, SavingsWithdrawalChoice, TaxFeeMode, TransferFeeMode, ManualFeeInputType, ExpenseBudgetPool, DebtDirection, DebtPersonEntry, DebtSettlementAllocation, PendingTxPrefillDraft } from '../types';
 import { formatDateToYYYYMMDD, formatTimeToHHMM, formatCurrency, formatDisplayNumber } from '../utils/dateCycle';
-import { calculateNextDueDate, getScheduleSummaryText, migrateRecurringRule, normalizeHHMM, normalizeTimesList, getNextNOccurrences, OccurrencePreviewItem } from '../utils/recurring';
+import { buildOccurrenceKey, calculateNextDueDate, getScheduleSummaryText, migrateRecurringRule, normalizeHHMM, normalizeTimesList, getNextNOccurrences, OccurrencePreviewItem } from '../utils/recurring';
 import { evaluateSmartBudget, SmartBudgetEvaluation, parseLocalDate, normalizeExpenseBudgetPool, canSendSmartBudgetNotificationToday, markSmartBudgetNotificationSentToday } from '../utils/smartBudgetEngine';
 import { analyzeTransactionImpact, type TransactionImpactReport } from '../utils/budgetImpactAnalyzer';
 import { resolveMessageLanguage } from '../utils/constants';
@@ -2399,9 +2399,33 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       if (billPrep) {
         billToOpenId = billPrep.targetBillId;
       }
-      const createdTxId = addTransaction(
-        billPrep?.billRef ? { ...payload, billSplit: billPrep.billRef } : payload
-      );
+      let createdRuleId: string | undefined;
+      let createdOccKey: string | undefined;
+      if (isRecurring) {
+        const [sy, sm, sd] = date.split('-').map(Number);
+        const effTime = hasTime && time ? time : '09:00';
+        const [sh, smin] = effTime.split(':').map(Number);
+        const anchorMs = new Date(sy, sm - 1, sd, sh || 0, smin || 0, 0, 0).getTime();
+        createdRuleId = addRecurringTransaction({
+          ...buildRecurringFieldsPayload(),
+          nextDueDate: calculateNextDueDate(date, recurringFrequency),
+          autoProcess: true,
+          effectiveFrom: Math.max(Date.now(), anchorMs + 60_000),
+          lastRun: anchorMs,
+          lastProcessed: anchorMs,
+        });
+        createdOccKey = buildOccurrenceKey(createdRuleId, date, effTime);
+      }
+      const createdTxId = addTransaction({
+        ...(billPrep?.billRef ? { ...payload, billSplit: billPrep.billRef } : payload),
+        ...(createdRuleId
+          ? {
+              recurringRuleId: createdRuleId,
+              isFromRecurring: true,
+              occurrenceKey: createdOccKey,
+            }
+          : {}),
+      });
       if (billPrep?.newBill) {
         saveBillSession(
           { ...billPrep.newBill, linkedTransactionId: createdTxId },
@@ -2411,13 +2435,6 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       persistDraftProducts(effectiveProductDraft);
       if (!isSharedMode && pendingTxDraft?.smsMessageId) {
         markSmsMessageAccepted(pendingTxDraft.smsMessageId, createdTxId);
-      }
-      if (isRecurring) {
-        addRecurringTransaction({
-          ...buildRecurringFieldsPayload(),
-          nextDueDate: calculateNextDueDate(date, recurringFrequency),
-          autoProcess: true,
-        });
       }
     }
 

@@ -33,6 +33,7 @@ import { SmartBudgetAlertBanner } from '../components/SmartBudgetAlertBanner';
 import { getTransactionBudgetPool } from '../utils/smartBudgetEngine';
 import { useLongPress } from '../hooks/useLongPress';
 import { loadSmsInboxSync } from '../utils/smsInboxStore';
+import { isNativeSmsSupported } from '../platform/sms';
 
 const HomeViewBase: React.FC<{ isBarsVisible?: boolean }> = () => {
   const {
@@ -70,11 +71,14 @@ const HomeViewBase: React.FC<{ isBarsVisible?: boolean }> = () => {
     setIsDeviceMessagesOpen,
   } = useAppActions();
 
+  const showNativeSmsInbox = isNativeSmsSupported();
   const [smsAttentionCount, setSmsAttentionCount] = useState<number>(() => {
+    if (!showNativeSmsInbox) return 0;
     const b = loadSmsInboxSync();
     return b.messages.filter((m) => m.status === 'pending_approval' || m.status === 'queued_offline').length;
   });
   useEffect(() => {
+    if (!showNativeSmsInbox) return;
     const syncSms = () => {
       const b = loadSmsInboxSync();
       setSmsAttentionCount(
@@ -83,7 +87,7 @@ const HomeViewBase: React.FC<{ isBarsVisible?: boolean }> = () => {
     };
     window.addEventListener('sms_inbox_updated', syncSms);
     return () => window.removeEventListener('sms_inbox_updated', syncSms);
-  }, []);
+  }, [showNativeSmsInbox]);
 
   const isArabic = settings.language === 'ar';
   const currencySymbol = settings.currencySymbol || '£';
@@ -308,22 +312,24 @@ const HomeViewBase: React.FC<{ isBarsVisible?: boolean }> = () => {
           <span className="text-base font-black tracking-tight text-white">solv</span>
         </div>
 
-        {/* Right: Device Messages Inbox & Reset Counter Buttons */}
+        {/* Right: Device Messages Inbox (Android Native Only) & Reset Counter Buttons */}
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setIsDeviceMessagesOpen(true)}
-            aria-label={t('smsOpenInboxAria')}
-            title={t('smsInboxTitle')}
-            className="relative min-w-[44px] min-h-[44px] w-10 h-10 rounded-xl flex items-center justify-center hover:bg-zinc-800 text-emerald-400 hover:text-emerald-300 transition cursor-pointer active:scale-95"
-          >
-            <MessageSquareText className="w-5 h-5" />
-            {smsAttentionCount > 0 && (
-              <span className="absolute top-1.5 end-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-black text-[9px] font-mono font-black flex items-center justify-center ring-2 ring-black">
-                {smsAttentionCount > 9 ? '9+' : smsAttentionCount}
-              </span>
-            )}
-          </button>
+          {showNativeSmsInbox && (
+            <button
+              type="button"
+              onClick={() => setIsDeviceMessagesOpen(true)}
+              aria-label={t('smsOpenInboxAria')}
+              title={t('smsInboxTitle')}
+              className="relative min-w-[44px] min-h-[44px] w-10 h-10 rounded-xl flex items-center justify-center hover:bg-zinc-800 text-emerald-400 hover:text-emerald-300 transition cursor-pointer active:scale-95"
+            >
+              <MessageSquareText className="w-5 h-5" />
+              {smsAttentionCount > 0 && (
+                <span className="absolute top-1.5 end-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-black text-[9px] font-mono font-black flex items-center justify-center ring-2 ring-black">
+                  {smsAttentionCount > 9 ? '9+' : smsAttentionCount}
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setIsResetPeriodModalOpen(true)}

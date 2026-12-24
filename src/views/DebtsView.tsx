@@ -15,7 +15,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useAppData, useAppActions } from '../context/AppContext';
 import { useBackInterceptor } from '../context/NavigationContext';
 import {
   buildDebtItemViews,
@@ -408,17 +408,15 @@ const SwipeableDebtCard: React.FC<SwipeableDebtCardProps> = ({
 };
 
 export const DebtsView: React.FC = () => {
+  const { transactions, settings, t } = useAppData();
   const {
-    transactions,
-    settings,
     setIsDebtsViewOpen,
     openAddTxModalWithDebt,
     openTxDetailsModal,
     cancelDebtTracking,
     waiveDebtRemainders,
     showToast,
-    t,
-  } = useApp();
+  } = useAppActions();
 
   const isArabic = settings.language === 'ar';
   const currencySymbol = settings.currencySymbol || '£';

@@ -4,7 +4,12 @@
  * channel-namespaced localStorage keys, cache isolation, and safe offline-aware channel navigation.
  */
 
+import { isNativeShell } from '../platform/runtime';
+
 export type AppChannel = 'stable' | 'beta';
+
+export const PUBLIC_STABLE_WEB_URL = 'https://netherdragon99.github.io/solv/';
+export const PUBLIC_BETA_WEB_URL = 'https://netherdragon99.github.io/solv/beta/';
 
 export const APP_CHANNEL: AppChannel =
   typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_APP_CHANNEL === 'beta'
@@ -91,8 +96,8 @@ export function isRegistrationForCurrentChannel(reg: ServiceWorkerRegistration):
  * Derived from build config (import.meta.env.BASE_URL) and window.location.origin.
  */
 function resolveChannelBaseUrls(): { stable: string; beta: string } {
-  if (typeof window === 'undefined') {
-    return { stable: 'http://localhost/', beta: 'http://localhost/beta/' };
+  if (typeof window === 'undefined' || isNativeShell()) {
+    return { stable: PUBLIC_STABLE_WEB_URL, beta: PUBLIC_BETA_WEB_URL };
   }
 
   const origin = window.location.origin;
@@ -129,6 +134,21 @@ function resolveChannelBaseUrls(): { stable: string; beta: string } {
 
 export const STABLE_BASE_URL: string = resolveChannelBaseUrls().stable;
 export const BETA_BASE_URL: string = resolveChannelBaseUrls().beta;
+
+/**
+ * Returns the real public shareable base URL for the active (or requested) channel.
+ * - On Capacitor / native shells (`https://localhost`), always maps to GitHub Pages:
+ *   Beta -> https://netherdragon99.github.io/solv/beta/
+ *   Stable -> https://netherdragon99.github.io/solv/
+ * - On Web / PWA, preserves the current deployed origin & channel path.
+ */
+export function getPublicAppBaseUrl(channel: AppChannel = APP_CHANNEL): string {
+  if (typeof window === 'undefined' || isNativeShell()) {
+    return channel === 'beta' ? PUBLIC_BETA_WEB_URL : PUBLIC_STABLE_WEB_URL;
+  }
+  const base = channel === 'beta' ? BETA_BASE_URL : STABLE_BASE_URL;
+  return base.endsWith('/') ? base : `${base}/`;
+}
 
 /**
  * Verifies whether the Beta channel shell (index.html) is already cached in local Cache Storage

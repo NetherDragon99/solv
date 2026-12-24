@@ -229,7 +229,7 @@ async function signInWithNativeAndroidGoogle(requestDriveScopes: boolean): Promi
 }
 
 function isNativeAndroidAuthShell(): boolean {
-  return isCapacitorShell() || DIST_CHANNEL === 'direct';
+  return isCapacitorShell();
 }
 
 /**
@@ -277,7 +277,7 @@ export async function loginWithGoogle(): Promise<User> {
     }
     return cred.user;
   } catch (err: any) {
-    if (err?.code === 'auth/popup-blocked' || err?.code === 'auth/popup-closed-by-user') {
+    if (err?.code === 'auth/popup-blocked') {
       await signInWithRedirect(auth, googleProvider);
       throw new Error('Redirecting to Google Sign-In...');
     }
@@ -511,51 +511,6 @@ function sanitizeAppData(data: AppData): AppData {
   };
 }
 
-let syncTimeout: any = null;
-
-/**
- * Debounced Delta Sync to Firebase Realtime Database
- */
-export function syncUserDataToFirebase(uid: string, data: AppData, debounceMs = 1200): void {
-  if (!uid || typeof navigator === 'undefined' || !navigator.onLine) return;
-
-  if (syncTimeout) {
-    clearTimeout(syncTimeout);
-  }
-
-  syncTimeout = setTimeout(async () => {
-    try {
-      const sanitized = sanitizeAppData(data);
-      const userRef = ref(rtdb, `users/${uid}/data`);
-      await set(userRef, {
-        ...sanitized,
-        updatedAt: Date.now(),
-      });
-      localStorage.setItem('firebase_last_synced_at', String(Date.now()));
-    } catch (err) {
-      console.warn('[Firebase RTDB] Sync error:', err);
-    }
-  }, debounceMs);
-}
-
-/**
- * Listen to remote user data changes
- */
-export function listenToUserData(
-  uid: string,
-  onData: (data: AppData) => void
-): () => void {
-  const userRef = ref(rtdb, `users/${uid}/data`);
-  const callback = (snapshot: any) => {
-    if (snapshot.exists()) {
-      const val = snapshot.val();
-      onData(val as AppData);
-    }
-  };
-  onValue(userRef, callback);
-  return () => off(userRef, 'value', callback);
-}
-
 /**
  * Shared Accounts Management
  */
@@ -567,38 +522,6 @@ export interface SharedAccountData {
   account: Account;
   transactions: Transaction[];
   updatedAt: number;
-}
-
-export async function publishSharedAccount(
-  ownerUid: string,
-  ownerEmail: string,
-  account: Account,
-  transactions: Transaction[]
-): Promise<string> {
-  const sharedId = `share_${account.id}`;
-  const sharedRef = ref(rtdb, `shared_accounts/${sharedId}`);
-
-  const relevantTxs = transactions.filter(
-    (tx) => tx.accountId === account.id || tx.toAccountId === account.id
-  );
-
-  const payload: SharedAccountData = {
-    sharedId,
-    ownerUid,
-    ownerEmail,
-    accountName: String(account.name || 'Shared Account').slice(0, 100),
-    account,
-    transactions: relevantTxs,
-    updatedAt: Date.now(),
-  };
-
-  await set(sharedRef, payload);
-  return sharedId;
-}
-
-export async function stopSharingAccount(sharedId: string): Promise<void> {
-  const sharedRef = ref(rtdb, `shared_accounts/${sharedId}`);
-  await remove(sharedRef);
 }
 
 export function listenToSharedAccount(

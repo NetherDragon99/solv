@@ -431,7 +431,7 @@ export const ImportCustomizeModal: React.FC<ImportCustomizeModalProps> = ({ isOp
                       </span>
                       {preview.exportDate && (
                         <span>
-                          • {new Date(preview.exportDate).toLocaleDateString()}
+                          • {new Date(preview.exportDate).toLocaleDateString(isArabic ? 'ar-EG' : 'en-US')}
                         </span>
                       )}
                       {preview.version && (

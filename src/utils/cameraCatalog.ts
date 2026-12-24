@@ -2904,7 +2904,3 @@ export function removeOfflineCameraScan(scanId: string): void {
   bundle.offlineQueue = bundle.offlineQueue.filter((q) => q.id !== scanId);
   saveProductCatalog(bundle);
 }
-
-export function clearProductCatalogCache(): void {
-  memoryBundle = null;
-}

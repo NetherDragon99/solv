@@ -27,6 +27,7 @@ import {
 import { auth, loginWithGoogle, getCachedAuthUser } from '../utils/firebase';
 import { User } from 'firebase/auth';
 import { useApp } from '../context/AppContext';
+import { useBackInterceptor } from '../context/NavigationContext';
 import { Account, Category, Transaction } from '../types';
 import { format16DigitId, cleanNumericId, format16DigitInput, getOrCreateNumericId } from '../utils/userId';
 import { UserSearchPicker } from './UserSearchPicker';
@@ -182,19 +183,12 @@ export const SharedAccountsHubModal: React.FC<SharedAccountsHubModalProps> = ({
     setGlobalEditingShareId?.(null);
   };
 
-  // Hardware Back button / Popstate handling: closes edit space when active without wiping on render
-  useEffect(() => {
-    const handlePop = () => {
-      if (activeSettingsSpaceRef.current) {
-        handleCloseEditSpace();
-      }
-    };
-
-    window.addEventListener('popstate', handlePop);
-    return () => {
-      window.removeEventListener('popstate', handlePop);
-    };
-  }, []);
+  // Hardware Back button / Popstate handling via NavigationContext (prevents competing popstate races)
+  useBackInterceptor(
+    'shared_hub_edit_space',
+    Boolean(isOpen && activeSettingsSpace),
+    handleCloseEditSpace
+  );
 
   // When hub closes or unmounts, safely clear edit space and detail view states
   useEffect(() => {

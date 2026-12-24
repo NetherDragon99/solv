@@ -9,6 +9,7 @@ import { loadSmsInboxSync } from '../utils/smsInboxStore';
 import { loadMyShareFolders, loadReceivedShareFolders } from '../utils/shareFolders';
 import { loadLocalTombstones } from '../utils/autoBackup';
 import { stampOrderIndices } from '../utils/ordering';
+import { saveJsonFilePlatform } from '../platform/nativeShare';
 
 interface ExportCustomizeModalProps {
   isOpen: boolean;
@@ -101,7 +102,7 @@ export const ExportCustomizeModal: React.FC<ExportCustomizeModalProps> = ({ isOp
     }));
   };
 
-  const handleExecuteExport = () => {
+  const handleExecuteExport = async () => {
     const exportData: Partial<AppData> & Record<string, any> = {
       version: CURRENT_APP_VERSION,
       exportDate: new Date().toISOString(),
@@ -148,21 +149,29 @@ export const ExportCustomizeModal: React.FC<ExportCustomizeModalProps> = ({ isOp
     }
 
     const jsonStr = JSON.stringify(exportData, null, 2);
-    const blob = new Blob([jsonStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `finance_tracker_backup_${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    const fileName = `solv_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    const res = await saveJsonFilePlatform(jsonStr, fileName);
 
-    showToast(
-      isArabic ? 'تم تصدير البيانات المحددة بنجاح!' : 'Selected data exported successfully!',
-      'success'
-    );
-    onClose();
+    if (res.ok) {
+      showToast(
+        res.target === 'downloads'
+          ? isArabic
+            ? 'تم حفظ النسخة الاحتياطية في مجلد التنزيلات (Downloads/solv)'
+            : 'Backup saved to Downloads/solv'
+          : isArabic
+          ? 'تم تصدير البيانات المحددة بنجاح!'
+          : 'Selected data exported successfully!',
+        'success'
+      );
+      onClose();
+    } else {
+      showToast(
+        isArabic
+          ? 'تعذر حفظ الملف — حدّث تطبيق solv لأحدث إصدار أندرويد'
+          : 'Could not export file — update solv to the latest Android APK',
+        'error'
+      );
+    }
   };
 
   const items: Array<{ key: keyof ExportOptions; labelEn: string; labelAr: string; descEn: string; descAr: string }> = [

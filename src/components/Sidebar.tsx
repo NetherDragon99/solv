@@ -31,6 +31,12 @@ import {
   applyLatestAppUpdate,
 } from '../utils/versionChecker';
 import { isNativeShell } from '../platform/runtime';
+import {
+  getLastDetectedNativeUpdatePlan,
+  isNativeAndroidUpdaterSupported,
+  resolveNativeAndroidUpdatePlan,
+  type NativeUpdatePlan,
+} from '../platform/updater';
 import { auth, loginWithGoogle } from '../utils/firebase';
 import { signOut } from 'firebase/auth';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -62,6 +68,22 @@ export const Sidebar: React.FC = () => {
   const currentUser = authUser;
   const sidebarTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [nativeUpdatePlan, setNativeUpdatePlan] = useState<NativeUpdatePlan | null>(() =>
+    getLastDetectedNativeUpdatePlan()
+  );
+
+  useEffect(() => {
+    const onPlan = (ev: Event) => {
+      setNativeUpdatePlan((ev as CustomEvent<NativeUpdatePlan | null>).detail || null);
+    };
+    window.addEventListener('solv_native_update_available', onPlan);
+    if (isSidebarOpen && isNativeAndroidUpdaterSupported()) {
+      resolveNativeAndroidUpdatePlan(CURRENT_APP_VERSION)
+        .then((plan) => setNativeUpdatePlan(plan))
+        .catch(() => {});
+    }
+    return () => window.removeEventListener('solv_native_update_available', onPlan);
+  }, [isSidebarOpen]);
 
   const isArabic = settings.language === 'ar';
 
@@ -234,15 +256,35 @@ export const Sidebar: React.FC = () => {
       }
 
       if (isNativeShell()) {
-        const res = await checkForAppUpdates();
-        if (res.hasUpdate) {
+        const plan = isNativeAndroidUpdaterSupported()
+          ? await resolveNativeAndroidUpdatePlan(CURRENT_APP_VERSION)
+          : null;
+        if (plan) {
+          setNativeUpdatePlan(plan);
+          setIsSidebarOpen(false);
           showToast(
-            isArabic
-              ? `جاري تحميل التحديث الداخلي (v${res.latestVersion})...`
-              : `Downloading internal update (v${res.latestVersion})...`,
+            plan.kind === 'apk'
+              ? isArabic
+                ? `جاري تحميل تحديث التطبيق الجديد (v${plan.version})...`
+                : `Downloading new Android app update (v${plan.version})...`
+              : isArabic
+              ? `جاري تحميل التحديث الداخلي (v${plan.version})...`
+              : `Downloading internal update (v${plan.version})...`,
             'info'
           );
           await applyLatestAppUpdate();
+          return;
+        }
+        const res = await checkForAppUpdates();
+        if (res.hasUpdate) {
+          setIsSidebarOpen(false);
+          showToast(
+            isArabic
+              ? `جاري فتح شاشة تحميل التحديث (v${res.latestVersion})...`
+              : `Opening update download screen (v${res.latestVersion})...`,
+            'info'
+          );
+          openInstallChoice();
           return;
         }
         showToast(
@@ -374,16 +416,23 @@ export const Sidebar: React.FC = () => {
                 {currentUser && settings.userProfile?.numericId ? (
                   <button
                     type="button"
-                    onClick={(e) => {
+                    onClick={async (e) => {
                       e.stopPropagation();
                       const numId = settings.userProfile?.numericId || '0000000000000000';
-                      navigator.clipboard.writeText(numId);
-                      showToast(
-                        isArabic
-                          ? `تم نسخ المعرف (${format16DigitId(numId)})!`
-                          : `Copied ID (${format16DigitId(numId)})!`,
-                        'success'
-                      );
+                      try {
+                        await navigator.clipboard.writeText(numId);
+                        showToast(
+                          isArabic
+                            ? `تم نسخ المعرف (${format16DigitId(numId)})!`
+                            : `Copied ID (${format16DigitId(numId)})!`,
+                          'success'
+                        );
+                      } catch {
+                        showToast(
+                          isArabic ? 'تعذر نسخ المعرف تلقائياً' : 'Could not copy ID',
+                          'error'
+                        );
+                      }
                     }}
                     title={isArabic ? 'انقر مباشرة لنسخ المعرف 16 رقماً' : 'Tap to copy 16-digit ID'}
                     className="inline-flex items-center font-mono text-[11px] text-zinc-300 hover:text-white bg-zinc-950/80 hover:bg-zinc-800/90 border border-zinc-800 hover:border-zinc-700 px-2 py-0.5 rounded-lg transition active:scale-95 cursor-pointer shrink-0"
@@ -476,10 +525,10 @@ export const Sidebar: React.FC = () => {
                 setIsSidebarOpen(false);
                 setIsSmartBudgetModalOpen(true);
               }}
-              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-all cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
+              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-colors cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-emerald-500/25 transition-all">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-emerald-500/25 transition-colors">
                   <Sparkles className="w-4.5 h-4.5 stroke-[2.5]" />
                 </div>
                 <div className="text-start min-w-0">
@@ -525,10 +574,10 @@ export const Sidebar: React.FC = () => {
                 setIsSidebarOpen(false);
                 setIsDebtsViewOpen(true);
               }}
-              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-all cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
+              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-colors cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-amber-500/25 transition-all">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-amber-500/25 transition-colors">
                   <HandCoins className="w-4.5 h-4.5 stroke-[2]" />
                 </div>
                 <div className="text-start min-w-0">
@@ -566,10 +615,10 @@ export const Sidebar: React.FC = () => {
                 setIsRecurringModalOpen(true);
                 processDueRecurring(false);
               }}
-              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-all cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
+              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-colors cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-emerald-500/25 transition-all">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-emerald-500/25 transition-colors">
                   <RefreshCw className="w-4.5 h-4.5" />
                 </div>
                 <div className="text-start min-w-0">
@@ -598,10 +647,10 @@ export const Sidebar: React.FC = () => {
                 setIsSidebarOpen(false);
                 setIsSettingsModalOpen(true);
               }}
-              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-all cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
+              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-colors cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-emerald-500/25 transition-all">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-emerald-500/25 transition-colors">
                   <Sliders className="w-4.5 h-4.5" />
                 </div>
                 <div className="text-start min-w-0">
@@ -625,10 +674,10 @@ export const Sidebar: React.FC = () => {
                 setIsSidebarOpen(false);
                 setIsTransferFeesModalOpen(true);
               }}
-              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-all cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
+              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-colors cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-amber-500/25 transition-all">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-amber-500/25 transition-colors">
                   <Coins className="w-4.5 h-4.5" />
                 </div>
                 <div className="text-start min-w-0">
@@ -652,10 +701,10 @@ export const Sidebar: React.FC = () => {
                 setIsSidebarOpen(false);
                 setIsSharedHubModalOpen(true);
               }}
-              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-all cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
+              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-colors cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-teal-500/15 border border-teal-500/30 text-teal-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-teal-500/25 transition-all">
+                <div className="w-9 h-9 rounded-xl bg-teal-500/15 border border-teal-500/30 text-teal-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-teal-500/25 transition-colors">
                   <Share2 className="w-4.5 h-4.5 stroke-[2.5]" />
                 </div>
                 <div className="text-start min-w-0">
@@ -684,10 +733,10 @@ export const Sidebar: React.FC = () => {
                 setIsSidebarOpen(false);
                 setIsFeaturesModalOpen(true);
               }}
-              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-all cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
+              className="w-full group min-h-[48px] p-3 rounded-2xl bg-zinc-900/90 hover:bg-zinc-850 border border-zinc-800/90 hover:border-zinc-700 text-xs font-bold text-zinc-100 transition-colors cursor-pointer shadow-md shadow-black/20 active:scale-[0.99] flex items-center justify-between gap-3"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-emerald-500/25 transition-all">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-emerald-500/25 transition-colors">
                   <BookOpen className="w-4.5 h-4.5" />
                 </div>
                 <div className="text-start min-w-0">
@@ -749,7 +798,30 @@ export const Sidebar: React.FC = () => {
               </button>
             </div>
 
-            {isPwaInstalled ? (
+            {nativeUpdatePlan ? (
+              <button
+                type="button"
+                onClick={handleReloadApp}
+                disabled={isRefreshingApp}
+                className="w-full min-h-[46px] px-3.5 py-2.5 text-xs font-extrabold flex items-center justify-between gap-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 active:scale-[0.98] text-black shadow-lg shadow-emerald-950/50 transition-transform cursor-pointer disabled:opacity-60"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    {nativeUpdatePlan.kind === 'apk'
+                      ? isArabic
+                        ? `تحديث جديد متاح لتطبيق solv (v${nativeUpdatePlan.version})`
+                        : `New solv App Update (v${nativeUpdatePlan.version})`
+                      : isArabic
+                      ? `تحديث داخلي جاهز (v${nativeUpdatePlan.version})`
+                      : `Internal Update Ready (v${nativeUpdatePlan.version})`}
+                  </span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-black/15 text-[10px] font-black shrink-0">
+                  {isArabic ? 'تحديث' : 'Update'}
+                </span>
+              </button>
+            ) : isPwaInstalled ? (
               <button
                 type="button"
                 onClick={handleDirectInstallClick}
@@ -854,13 +926,22 @@ export const Sidebar: React.FC = () => {
             type="button"
             onClick={handleReloadApp}
             disabled={isRefreshingApp}
-            className="min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white transition cursor-pointer active:scale-95 shrink-0 disabled:opacity-50"
+            className={`relative min-h-[40px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl border transition-colors cursor-pointer active:scale-95 shrink-0 disabled:opacity-50 ${
+              nativeUpdatePlan
+                ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-500/50 text-emerald-300'
+                : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300 hover:text-white'
+            }`}
             title="Refresh App"
           >
+            {nativeUpdatePlan && (
+              <span className="absolute -top-1 -end-1 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-zinc-950" />
+            )}
             <RotateCw className={`w-3.5 h-3.5 text-emerald-400 ${isRefreshingApp ? 'animate-spin' : ''}`} />
             <span className="text-[11px] font-semibold">
               {isRefreshingApp
                 ? (isArabic ? 'جاري التحديث...' : 'Refreshing...')
+                : nativeUpdatePlan
+                ? (isArabic ? `تحديث v${nativeUpdatePlan.version}` : `Update v${nativeUpdatePlan.version}`)
                 : (isArabic ? 'فحص وتحديث' : 'Check & Refresh')}
             </span>
           </button>

@@ -18,7 +18,7 @@ import {
   Zap,
   ZapOff,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useAppData, useAppActions } from '../context/AppContext';
 import { useBackInterceptor } from '../context/NavigationContext';
 import { CatalogPriceSource, PendingTxPrefillDraft, PendingTxProductMeta } from '../types';
 import { formatCurrency } from '../utils/dateCycle';
@@ -92,6 +92,8 @@ interface CameraBasketItem {
 
 type CameraFlashMode = 'off' | 'torch' | 'capture';
 const CAMERA_FLASH_STORAGE_KEY = 'mm_camera_flash_mode';
+const DARK_VIDEO_POSTER =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E%3Crect width='1' height='1' fill='%23000000'/%3E%3C/svg%3E";
 
 const readInitialFlashMode = (): CameraFlashMode => {
   try {
@@ -115,7 +117,8 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
   onOpenPrefilledTransaction,
   onReturnScanResult,
 }) => {
-  const { settings, categories, openBillSplit, showToast, t } = useApp();
+  const { settings, categories, t } = useAppData();
+  const { openBillSplit, showToast } = useAppActions();
   const isArabic = settings.language === 'ar';
   const currencySymbol = getLocalizedCurrencySymbol(settings.currencySymbol || '£', settings.language);
 
@@ -129,6 +132,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
   const [flashMode, setFlashMode] = useState<CameraFlashMode>(readInitialFlashMode);
   const flashModeRef = useRef<CameraFlashMode>(flashMode);
   const [torchSupported, setTorchSupported] = useState<boolean>(false);
+  const [isCameraReady, setIsCameraReady] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState<boolean>(false);
   const [detectedCode, setDetectedCode] = useState<DetectedCodeBox | null>(null);
@@ -346,6 +350,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       setIsMultiBasketMode(false);
       setBasketTxType('expense');
       setTorchSupported(false);
+      setIsCameraReady(false);
       const nextInitial = readInitialFlashMode();
       flashModeRef.current = nextInitial;
       setFlashMode(nextInitial);
@@ -353,6 +358,7 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
     }
 
     let cancelled = false;
+    setIsCameraReady(false);
     setCameraError(null);
     setFrozenFrameUrl(null);
 
@@ -420,6 +426,9 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
         if (videoRef.current) {
           videoRef.current.srcObject = media;
           await videoRef.current.play().catch(() => {});
+          if (!cancelled && videoRef.current && videoRef.current.videoWidth > 0) {
+            setIsCameraReady(true);
+          }
         }
         if (supportsTorch && flashModeRef.current === 'torch') {
           applyTrackTorch(true);
@@ -1673,7 +1682,10 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
       )}
 
       {/* Main Live Camera Viewfinder (Freezes Immediately Onto Captured Photo Upon Capture) */}
-      <div className="relative flex-1 min-h-0 bg-black flex items-center justify-center overflow-hidden">
+      <div
+        style={{ backgroundColor: '#000000' }}
+        className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden"
+      >
         {cameraError && !frozenFrameUrl ? (
           <div className="max-w-sm mx-4 p-5 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-center space-y-3">
             <Camera className="w-10 h-10 mx-auto text-[var(--status-warning)]" />
@@ -1701,21 +1713,43 @@ export const CameraTransactionScannerModal: React.FC<CameraTransactionScannerMod
             ) : (
               <video
                 ref={videoRef}
+                poster={DARK_VIDEO_POSTER}
                 playsInline
                 muted
                 autoPlay
-                className="w-full h-full object-cover"
+                onLoadedData={(e) => {
+                  if (e.currentTarget.videoWidth > 0) setIsCameraReady(true);
+                }}
+                onPlaying={(e) => {
+                  if (e.currentTarget.videoWidth > 0) setIsCameraReady(true);
+                }}
+                style={{ backgroundColor: '#000000' }}
+                className={`w-full h-full object-cover transition-opacity duration-200 ${
+                  isCameraReady ? 'opacity-100' : 'opacity-0'
+                }`}
               />
             )}
 
-            {/* Framing Guide Reticle (shown only while live camera is running) */}
+            {/* Framing Guide Reticle + Sleek Startup Loading Veil while Camera Stream Boots */}
             {!frozenFrameUrl && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
-                <div className="w-64 h-64 sm:w-72 sm:h-72 rounded-3xl border-2 border-white/35 relative">
+                <div className="w-64 h-64 sm:w-72 sm:h-72 rounded-3xl border-2 border-white/35 relative flex flex-col items-center justify-center">
                   <span className="absolute -top-0.5 -start-0.5 w-6 h-6 border-t-4 border-s-4 border-[var(--accent-primary)] rounded-ss-2xl" />
                   <span className="absolute -top-0.5 -end-0.5 w-6 h-6 border-t-4 border-e-4 border-[var(--accent-primary)] rounded-se-2xl" />
                   <span className="absolute -bottom-0.5 -start-0.5 w-6 h-6 border-b-4 border-s-4 border-[var(--accent-primary)] rounded-es-2xl" />
                   <span className="absolute -bottom-0.5 -end-0.5 w-6 h-6 border-b-4 border-e-4 border-[var(--accent-primary)] rounded-ee-2xl" />
+
+                  {!isCameraReady && (
+                    <div className="flex flex-col items-center gap-3 px-4 py-3 rounded-2xl bg-zinc-950/85 border border-white/10 shadow-xl">
+                      <div className="relative w-11 h-11 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-primary)] flex items-center justify-center">
+                        <Camera className="w-5 h-5" />
+                        <span className="absolute inset-0 rounded-2xl border-2 border-[var(--accent-primary)]/50 animate-ping" />
+                      </div>
+                      <span className="text-xs font-bold text-white/90 tracking-tight">
+                        {isArabic ? 'جاري تشغيل الكاميرا...' : 'Starting camera...'}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

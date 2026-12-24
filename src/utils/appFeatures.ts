@@ -19,6 +19,29 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.20',
+    isBeta: true,
+    releaseDate: 'December 24, 2026',
+    title: {
+      en: 'Beta v2.3.20: Smarter Recurring Controls, Native Android Invoice Sharing & Smooth Camera Startup',
+      ar: 'بيتا v2.3.20: تحكم أذكى في المعاملات المتكررة + حفظ ومشاركة الفواتير على أندرويد وكاميرا أنعم',
+    },
+    highlights: {
+      en: [
+        'Smarter Recurring Transactions: Running a recurring item early now lets you choose between running the current cycle early (so it will not double-run at its scheduled time) or logging an extra run, and you can skip any single upcoming date right from the Next 5 list.',
+        'Real Shareable Links & Native Receipt Saving on Android: Bill Split and shared account links sent from the mobile app now always open as real public links, and you can save invoice images straight to your Gallery, copy them, share them directly to WhatsApp and other apps, and export backups to Downloads.',
+        'Android Device Messages, Bank Notifications & Optional Floating Popup: Read recent SMS and bank/wallet notifications right on Android, choose automatic or watched-sender processing, review multiple transactions one by one or with Select / Accept All / Reject All, and optionally turn on a floating popup outside the app to add or edit incoming transactions in one tap (hidden on Web where browsers cannot read device messages).',
+        'Clean Camera Startup & Smoother In-App Updates: Removed the brief white camera screen while the camera opens, added live progress when upgrading the Android app with a clear update badge in the side menu, and cleaned up unused files across the app for snappier performance.',
+      ],
+      ar: [
+        'تحكم أدق في المعاملات المتكررة: دلوقتي لما تدوس "نفذ الآن" قبل الميعاد تقدر تختار تنفيذ الدورة الحالية بدري (عشان ما تتكررش تاني في ميعادها الأساسي) أو تنفيذ إضافي، وكمان بقى فيه زر "تخطي" مباشر جنب كل موعد في قائمة الـ 5 القادمة عشان تلغي يوم معين بضغطة واحدة.',
+        'روابط مشاركة شغالة 100% وحفظ صور الفواتير في معرض الصور على أندرويد: أي لينك فاتورة أو حساب مشترك بتبعته من تطبيق الموبايل بقى رابط حقيقي شغال للكل، وكمان تحميل صورة الفاتورة بيحفظها مباشرة في معرض الصور، والمشاركة والنسخ وتصدير النسخة الاحتياطية بقوا شغالين بسلاسة من داخل التطبيق.',
+        'قراءة رسائل وإشعارات البنوك والمحافظ على أندرويد + نافذة عائمة اختيارية: بقى تقدر على تطبيق أندرويد تقرأ أحدث رسائل SMS وإشعارات التطبيقات المالية وتتحكم في المعالجة التلقائية، وتراجع المعاملات واحدة واحدة أو بالتحديد أو قبول/رفض الكل، وكمان تقدر تفعّل نافذة عائمة من خارج التطبيق تسألك تضيف المعاملة فوراً أول ما توصل (وتم إخفاؤها من نسخة الويب لعدم دعم المتصفحات لها).',
+        'فتح أنعم للكاميرا وتحديث أوضح للتطبيق: شيلنا شاشة الكاميرا البيضاء اللي كانت بتظهر ثواني قبل ما الكاميرا تفتح وخليناها تفتح بسلاسة، وضيفنا شريط تقدم مباشر لتحديث التطبيق مع تنبيه واضح في القائمة الجانبية، وتنضيف شامل للتطبيق عشان يبقى أسرع وأخف.',
+      ],
+    },
+  },
+  {
     version: '2.3.19',
     isBeta: true,
     releaseDate: 'December 7, 2026',

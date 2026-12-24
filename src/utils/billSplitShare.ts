@@ -5,6 +5,12 @@ import {
   TransferFeeSettings,
 } from '../types';
 import { BillComputation, formatMinorMoney } from './billSplitEngine';
+import {
+  copyReceiptImagePlatform,
+  saveReceiptImagePlatform,
+  shareReceiptImagePlatform,
+  shareTextPlatform,
+} from '../platform/nativeShare';
 
 export type ShareScope = 'whole_bill' | 'selected_people';
 
@@ -754,62 +760,29 @@ export async function exportBillReceiptPngBlob(
   });
 }
 
+export async function saveReceiptImageToDevice(
+  blob: Blob,
+  fileName: string
+): Promise<{ ok: boolean; target: 'gallery' | 'download' | 'unsupported'; path?: string }> {
+  return saveReceiptImagePlatform(blob, fileName);
+}
+
 export async function shareOrDownloadReceiptImage(
   blob: Blob,
   fileName: string,
   title: string,
   text?: string
-): Promise<'shared' | 'downloaded'> {
-  const safeName = fileName.endsWith('.png') ? fileName : `${fileName}.png`;
-  const file = new File([blob], safeName, { type: 'image/png' });
-  const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
-
-  if (nav?.canShare?.({ files: [file] }) && nav?.share) {
-    try {
-      await nav.share({ files: [file], title, text });
-      return 'shared';
-    } catch (err: any) {
-      if (err?.name === 'AbortError') return 'shared';
-    }
-  }
-
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = safeName;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return 'downloaded';
+): Promise<'shared' | 'downloaded' | 'unsupported'> {
+  return shareReceiptImagePlatform(blob, fileName, title, text);
 }
 
-export async function shareTextExternal(text: string, title: string): Promise<boolean> {
-  const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
-  if (nav?.share) {
-    try {
-      await nav.share({ title, text });
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+export async function shareTextExternal(text: string, title: string, url?: string): Promise<boolean> {
+  return shareTextPlatform(text, title, url);
 }
 
-export async function copyReceiptImageToClipboard(blob: Blob): Promise<boolean> {
-  if (
-    typeof navigator === 'undefined' ||
-    !navigator.clipboard ||
-    typeof navigator.clipboard.write !== 'function' ||
-    typeof ClipboardItem === 'undefined'
-  ) {
-    return false;
-  }
-  try {
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-    return true;
-  } catch {
-    return false;
-  }
+export async function copyReceiptImageToClipboard(
+  blob: Blob,
+  fileName: string = 'solv_receipt.png'
+): Promise<boolean> {
+  return copyReceiptImagePlatform(blob, fileName);
 }

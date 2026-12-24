@@ -27,6 +27,7 @@ import { saveItemToIndexedDB } from '../utils/indexedDB';
 import { exportAllDataAsJSON } from '../utils/storage';
 import { clearUnconfirmedCameraPrices } from '../utils/cameraCatalog';
 import { useNavigation } from '../context/NavigationContext';
+import { isNativeShell } from '../platform/runtime';
 import { JoinBetaWarningModal } from './JoinBetaWarningModal';
 import { ExportCustomizeModal } from './ExportCustomizeModal';
 import { ImportCustomizeModal } from './ImportCustomizeModal';
@@ -95,6 +96,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     setIsImportModalOpen,
     lockApp,
     showToast,
+    showConfirm,
     accounts,
     categories,
     transactions,
@@ -164,9 +166,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     } catch {}
   };
 
-  const handleSwitchToStable = () => {
-    const message = t('confirmSwitchToStable');
-    const confirmed = window.confirm(message);
+  const handleSwitchToStable = async () => {
+    const confirmed = await showConfirm({
+      title: isArabic ? 'الانتقال إلى النسخة المستقرة' : 'Switch to Official Stable',
+      message: t('confirmSwitchToStable'),
+      confirmText: isArabic ? 'الانتقال الآن' : 'Switch Now',
+    });
     if (confirmed) {
       setPreferredChannel('stable');
       if (newerStableInfo?.stableBaseUrl) {
@@ -267,7 +272,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
       const dateStr = new Date(snapshot.timestamp).toLocaleString(isArabic ? 'ar-EG' : 'en-US');
       const confirmPrompt = `${t('confirmRestorePreUpdateSnapshot')}\n\n${t('snapshotDate')}: ${dateStr}\n${t('snapshotVersion')}: ${snapshot.versionLabel || snapshot.version}`;
 
-      if (window.confirm(confirmPrompt)) {
+      const confirmed = await showConfirm({
+        title: isArabic ? 'استعادة نسخة ما قبل التحديث' : 'Restore Pre-Update Snapshot',
+        message: confirmPrompt,
+        confirmText: isArabic ? 'استعادة الآن' : 'Restore Now',
+      });
+      if (confirmed) {
         const ok = await restoreFromPreUpdateSnapshot(snapshot.id);
         if (ok) {
           showToast(t('preUpdateSnapshotRestored'), 'success');
@@ -358,9 +368,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     }
   };
 
-  const handleLeaveBeta = () => {
-    const message = t('confirmLeaveBeta');
-    const confirmed = window.confirm(message);
+  const handleLeaveBeta = async () => {
+    const confirmed = await showConfirm({
+      title: isArabic ? 'العودة إلى النسخة المستقرة' : 'Leave Beta Channel',
+      message: t('confirmLeaveBeta'),
+      confirmText: isArabic ? 'العودة للمستقرة' : 'Leave Beta',
+    });
     if (confirmed) {
       setPreferredChannel('stable');
       updateSettings({ joinBeta: false });
@@ -1223,7 +1236,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
               </button>
             </div>
 
-            {/* Join / Leave Beta Switch */}
+            {/* Join / Leave Beta Switch (Web/PWA only — native Android uses separate Beta/Stable APKs) */}
+            {!isNativeShell() && (
             <div className="flex items-center justify-between p-3 rounded-xl bg-zinc-950/60 border border-zinc-800/60">
               <div className="min-w-0 pr-2 rtl:pr-0 rtl:pl-2">
                 <span className="text-xs font-bold text-white flex items-center gap-1.5">
@@ -1269,9 +1283,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 </button>
               )}
             </div>
+            )}
 
-            {/* Official Stable Release Notice for Beta Channel Users */}
-            {IS_BETA_BUILD && newerStableInfo && !isStableNoticeDismissed && (
+            {/* Official Stable Release Notice for Beta Channel Users (Web/PWA only) */}
+            {!isNativeShell() && IS_BETA_BUILD && newerStableInfo && !isStableNoticeDismissed && (
               <div className="p-3 rounded-2xl bg-gradient-to-r from-blue-950/70 to-indigo-950/70 border border-blue-500/40 text-white relative shadow-sm">
                 <button
                   type="button"

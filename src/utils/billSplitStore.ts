@@ -570,29 +570,6 @@ export function createBillFromTransaction(params: {
   return saveBillSession(linked, { asActiveDraft: true, immediate: true });
 }
 
-export function getUnpaidSummaryFromSessions(
-  computeShareFn: (s: BillSession) => Record<string, number>
-): { billsCount: number; unpaidPeopleCount: number; unpaidAmountMinor: number } {
-  const bundle = loadBillSplitBundle();
-  let billsCount = 0;
-  let unpaidPeopleCount = 0;
-  let unpaidAmountMinor = 0;
-
-  for (const s of bundle.sessions) {
-    if (s.status !== 'settled' && s.status !== 'locked') continue;
-    const totals = computeShareFn(s);
-    const unpaidPeople = s.people.filter(
-      (p) => p.kind !== 'owner' && p.approval === 'approved' && !p.paidFlag && (totals[p.id] || 0) > 0
-    );
-    if (unpaidPeople.length > 0) {
-      billsCount++;
-      unpaidPeopleCount += unpaidPeople.length;
-      unpaidAmountMinor += unpaidPeople.reduce((acc, p) => acc + (totals[p.id] || 0), 0);
-    }
-  }
-  return { billsCount, unpaidPeopleCount, unpaidAmountMinor };
-}
-
 /**
  * Merges Bill Split saved friends with contacts known from Shared Accounts without modifying shareFolders.
  */

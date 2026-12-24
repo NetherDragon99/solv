@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { useApp } from './AppContext';
 import { CURRENT_APP_VERSION } from '../utils/versionChecker';
+import { channelKey } from '../utils/channel';
 import { TabType } from '../types';
 import { registerNativeBackButton, exitNativeApp } from '../platform/backButton';
 
@@ -475,7 +476,7 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (s.isWhatsNewOpen) {
         s.setIsWhatsNewOpen(false);
         try {
-          localStorage.setItem('last_seen_app_version', CURRENT_APP_VERSION);
+          localStorage.setItem(channelKey('last_seen_app_version'), CURRENT_APP_VERSION);
         } catch {}
         return;
       }

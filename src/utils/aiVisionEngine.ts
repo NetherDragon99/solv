@@ -40,10 +40,6 @@ export function isGroundingRejected(): boolean {
   return cfg.geminiKeys.every((k) => groundingRejectedKeys.has(k.slice(-6)));
 }
 
-export function invalidateAiRuntimeConfigCache(): void {
-  cachedRuntimeConfig = null;
-}
-
 function collectKeyList(...sources: any[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();

@@ -389,7 +389,7 @@ export const AdvancedFilterModal: React.FC<AdvancedFilterModalProps> = ({
                 {isArabic ? 'نطاق المبلغ' : 'Amount Range'}
               </label>
               <span className="text-[11px] font-mono text-emerald-400 font-bold">
-                {sliderMinVal.toLocaleString()} – {sliderMaxVal.toLocaleString()} {currency}
+                {sliderMinVal.toLocaleString(isArabic ? 'ar-EG' : 'en-US')} – {sliderMaxVal.toLocaleString(isArabic ? 'ar-EG' : 'en-US')} {currency}
               </span>
             </div>
 

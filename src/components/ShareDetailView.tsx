@@ -1,6 +1,7 @@
 import { TransferBadge, TransferCard } from './TransferBadge';
 import { formatDisplayNumber, parseFormattedNumber, handleNumericInputChange } from '../utils/formatters';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useBackInterceptor } from '../context/NavigationContext';
 import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 import {
   ArrowLeft,
@@ -639,19 +640,12 @@ export const ShareDetailView: React.FC<ShareDetailViewProps> = ({ folder: initia
     setGlobalEditingShareId?.(null);
   };
 
-  // Hardware Back button / Popstate handling: closes edit space when active without wiping on render
-  useEffect(() => {
-    const handlePop = () => {
-      if (activeSettingsSpaceRef.current) {
-        handleCloseEditSpace();
-      }
-    };
-
-    window.addEventListener('popstate', handlePop);
-    return () => {
-      window.removeEventListener('popstate', handlePop);
-    };
-  }, []);
+  // Hardware Back button / Popstate handling via NavigationContext (prevents competing popstate races)
+  useBackInterceptor(
+    'share_detail_edit_space',
+    Boolean(activeSettingsSpace),
+    handleCloseEditSpace
+  );
 
   // When unmounting ShareDetailView, safely clean up
   useEffect(() => {

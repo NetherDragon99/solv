@@ -67,6 +67,8 @@ import {
   deriveTransactionOccurrenceKeys,
   isTransactionTombstoned,
   migrateRecurringRule,
+  parseLocalScheduledTimestampMs,
+  normalizeHHMM,
 } from '../utils/recurring';
 import {
   loadSecuritySettings,
@@ -78,6 +80,7 @@ import {
   resetSessionLockState,
   recordSuccessfulUnlock,
 } from '../utils/security';
+import { syncAndroidSystemBars } from '../platform/nativeShare';
 import { evaluateBudgetAlerts, BudgetAlert } from '../utils/budgetAlerts';
 import {
   loadInitialData,
@@ -273,7 +276,8 @@ interface AppContextType {
     orderRepaired: number;
   }>;
   syncCategorySmartBudgetLink: (nextCat: Category, prevCat?: Category) => void;
-  executeManualRecurringRules: (ruleIds: string[]) => number;
+  executeManualRecurringRules: (ruleIds: string[], mode?: 'early' | 'extra') => number;
+  skipRecurringOccurrence: (ruleId: string, dateStr: string, timeStr?: string) => void;
   processDueRecurring: (showUserToast?: boolean) => number;
   closeAddTxModal: () => void;
   editingTx: Transaction | null;
@@ -567,6 +571,7 @@ export type AppActionsContextType = Pick<
   | 'syncCategorySmartBudgetLink'
   | 'closeAddTxModal'
   | 'executeManualRecurringRules'
+  | 'skipRecurringOccurrence'
   | 'openEditTxModal'
   | 'closeEditTxModal'
   | 'openEditRecurringModal'
@@ -1096,11 +1101,21 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const list = Array.isArray(txsToDelete) ? txsToDelete : [txsToDelete];
     const nowTs = syncNow();
     const allKeys = new Set<string>(explicitIds.filter(Boolean));
+    const skippedByRuleId = new Map<string, Set<string>>();
 
     for (const tx of list) {
       if (!tx) continue;
       for (const k of deriveTransactionOccurrenceKeys(tx)) {
         if (k) allKeys.add(k);
+      }
+      if (tx.recurringRuleId && tx.date) {
+        const occKey =
+          tx.occurrenceKey ||
+          buildOccurrenceKey(tx.recurringRuleId, tx.date, normalizeHHMM(tx.time || '09:00'));
+        if (!skippedByRuleId.has(tx.recurringRuleId)) {
+          skippedByRuleId.set(tx.recurringRuleId, new Set());
+        }
+        skippedByRuleId.get(tx.recurringRuleId)!.add(occKey);
       }
     }
 
@@ -1118,6 +1133,56 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         triggerGranularPush(() =>
           writeGranularDeletion(uid, 'transactions', key, isSyncUnlockedRef.current)
         );
+      }
+    }
+
+    // Also persist deleted occurrence keys onto their parent recurring rule so cross-device sync
+    // or rule edits can never revive a deleted day/occurrence.
+    if (skippedByRuleId.size > 0) {
+      const currentRules = recurringTransactionsRef.current || recurringTransactions;
+      const tombIds = new Set<string>([...Object.keys(loadLocalTombstones()), ...allKeys]);
+      const rulesToPush: RecurringTransaction[] = [];
+      let changed = false;
+      const nowMs = Date.now();
+
+      const nextRules = currentRules.map((rule) => {
+        const addKeys = skippedByRuleId.get(rule.id);
+        if (!addKeys || addKeys.size === 0) return rule;
+        const mergedSet = new Set<string>(rule.skippedOccurrences || []);
+        let ruleUpdated = false;
+        for (const k of addKeys) {
+          if (!mergedSet.has(k)) {
+            mergedSet.add(k);
+            ruleUpdated = true;
+          }
+        }
+        if (!ruleUpdated) return rule;
+        changed = true;
+        const watermark = Math.max(rule.lastRun || 0, rule.lastProcessed || 0);
+        const anchorMs = Math.max(nowMs - 1, watermark, rule.effectiveFrom ? rule.effectiveFrom - 1 : 0);
+        const withSkipped: RecurringTransaction = migrateRecurringRule({
+          ...rule,
+          skippedOccurrences: Array.from(mergedSet).sort(),
+          updatedAt: nowMs,
+        });
+        const nextOcc = getNextScheduledOccurrence(withSkipped, new Date(anchorMs), tombIds);
+        const finalRule: RecurringTransaction = {
+          ...withSkipped,
+          nextRun: nextOcc.getTime(),
+          nextDueDate: formatDateToYYYYMMDD(nextOcc),
+        };
+        rulesToPush.push(finalRule);
+        return finalRule;
+      });
+
+      if (changed) {
+        setRecurringTransactions(nextRules);
+        if (auth.currentUser && isSyncUnlockedRef.current) {
+          const uid = auth.currentUser.uid;
+          for (const r of rulesToPush) {
+            triggerGranularPush(() => writeGranularDelta(uid, 'recurring', r, isSyncUnlockedRef.current));
+          }
+        }
       }
     }
   };
@@ -1148,14 +1213,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       Number(existing.updatedAt || existing.createdAt || 0)
         ? norm
         : migrateRecurringRule(existing);
-    const nextWatermarked: RecurringTransaction = {
+    const mergedSkippedSet = new Set<string>([
+      ...(existing.skippedOccurrences || []),
+      ...(norm.skippedOccurrences || []),
+    ]);
+    const nextWatermarked: RecurringTransaction = migrateRecurringRule({
       ...baseWinner,
       effectiveFrom: maxEffectiveFrom > 0 ? maxEffectiveFrom : baseWinner.effectiveFrom,
       lastRun: maxWatermark > 0 ? maxWatermark : baseWinner.lastRun,
       lastProcessed: maxWatermark > 0 ? maxWatermark : baseWinner.lastProcessed,
-    };
-    if (maxWatermark > 0 || maxEffectiveFrom > 0) {
-      const anchorMs = Math.max(maxWatermark, maxEffectiveFrom ? maxEffectiveFrom - 1 : 0);
+      skippedOccurrences: mergedSkippedSet.size > 0 ? Array.from(mergedSkippedSet).sort() : undefined,
+    });
+    if (maxWatermark > 0 || maxEffectiveFrom > 0 || mergedSkippedSet.size > 0) {
+      const anchorMs = Math.max(maxWatermark, maxEffectiveFrom ? maxEffectiveFrom - 1 : 0, Date.now() - 1);
       const nextOcc = getNextScheduledOccurrence(nextWatermarked, new Date(anchorMs));
       nextWatermarked.nextRun = nextOcc.getTime();
       nextWatermarked.nextDueDate = formatDateToYYYYMMDD(nextOcc);
@@ -1590,14 +1660,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     // Request permanent browser storage permission
     requestPersistentStorage();
 
-    // Check if IndexedDB has preserved data
+    // Check if IndexedDB has preserved data (read live state via refs to avoid stale mount closures)
     loadFullDataFromIndexedDB()
       .then((idbData) => {
         if (idbData) {
-          if (idbData.transactions && idbData.transactions.length > 0 && transactions.length === 0) {
+          const curTxs = transactionsRef.current;
+          const curAccs = accountsRef.current;
+          const curCats = categoriesRef.current;
+          const curRecs = recurringTransactionsRef.current;
+
+          if (idbData.transactions && idbData.transactions.length > 0 && curTxs.length === 0) {
             const migratedIdb = migrateLegacySeparateTransferFees(
               idbData.transactions,
-              idbData.accounts && idbData.accounts.length > 0 ? idbData.accounts : accounts,
+              idbData.accounts && idbData.accounts.length > 0 ? idbData.accounts : curAccs,
               getHistoricalBalance
             );
             const cleanIdbTxs = migratedIdb.changed ? migratedIdb.transactions : idbData.transactions;
@@ -1606,10 +1681,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
               setAccounts(syncAllAccountBalances(idbData.accounts, cleanIdbTxs));
             }
           }
-          if (idbData.categories && idbData.categories.length > categories.length) {
+          if (idbData.categories && idbData.categories.length > curCats.length) {
             setCategories(idbData.categories);
           }
-          if (idbData.recurringTransactions && idbData.recurringTransactions.length > 0 && recurringTransactions.length === 0) {
+          if (idbData.recurringTransactions && idbData.recurringTransactions.length > 0 && curRecs.length === 0) {
             setRecurringTransactions(idbData.recurringTransactions);
           }
         }
@@ -1630,10 +1705,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     saveTransactions(transactions);
     // Reactive migration: if cloud sync or JSON import ever introduces legacy separate transfer-fee rows, merge them immediately
     if (transactions.some((tx) => Boolean(tx?.feeOfTransferId || tx?.linkedFeeTxId))) {
-      const mig = migrateLegacySeparateTransferFees(transactions, accounts, getHistoricalBalance);
+      const liveAccounts = accountsRef.current;
+      const mig = migrateLegacySeparateTransferFees(transactions, liveAccounts, getHistoricalBalance);
       if (mig.changed) {
         setTransactions(mig.transactions);
-        setAccounts(syncAllAccountBalances(accounts, mig.transactions));
+        setAccounts(syncAllAccountBalances(liveAccounts, mig.transactions));
         if (mig.removedFeeTxs.length > 0) {
           recordTransactionTombstones(mig.removedFeeTxs);
         }
@@ -2242,7 +2318,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         'success'
       );
       return res.totalAdded;
-    } else if (showUserToast) {
+    }
+
+    // Even when all due occurrences were skipped/tombstoned, persist advanced nextRun/nextDueDate
+    if (res.rulesChanged) {
+      setRecurringTransactions(res.updatedRecurring);
+      if (auth.currentUser && isSyncUnlockedRef.current) {
+        const uid = auth.currentUser.uid;
+        for (const updRec of res.updatedRecurring) {
+          triggerGranularPush(() => writeGranularDelta(uid, 'recurring', updRec, isSyncUnlockedRef.current));
+        }
+      }
+    }
+
+    if (showUserToast) {
       const isArabic = settings.language === 'ar';
       showToast(
         isArabic ? 'لا توجد معاملات دورية مستحقة اليوم' : 'No recurring transactions due today',
@@ -2252,24 +2341,112 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return 0;
   };
 
-  const executeManualRecurringRules = (ruleIds: string[]): number => {
+  const skipRecurringOccurrence = (ruleId: string, dateStr: string, timeStr: string = '09:00') => {
+    const currentRules = recurringTransactionsRef.current || recurringTransactions;
+    const target = currentRules.find((r) => r.id === ruleId);
+    if (!target || !dateStr) return;
+
+    const normTime = normalizeHHMM(timeStr || target.startTime || '09:00');
+    const occKey = buildOccurrenceKey(ruleId, dateStr, normTime);
+    const tsMs = parseLocalScheduledTimestampMs(dateStr, normTime);
+    const detId = `rec_${ruleId}_${tsMs}`;
+    const nowMs = Date.now();
+    const nowTomb = syncNow();
+
+    saveLocalTombstone({ id: occKey, collection: 'transactions', deletedAt: nowTomb });
+    saveLocalTombstone({ id: detId, collection: 'transactions', deletedAt: nowTomb });
+
+    const tombIds = new Set<string>([...Object.keys(loadLocalTombstones()), occKey, detId]);
+    const nextSkipped = Array.from(new Set<string>([...(target.skippedOccurrences || []), occKey])).sort();
+    const watermark = Math.max(target.lastRun || 0, target.lastProcessed || 0);
+    const anchorMs = Math.max(nowMs - 1, watermark, target.effectiveFrom ? target.effectiveFrom - 1 : 0);
+
+    const updatedDraft = migrateRecurringRule({
+      ...target,
+      skippedOccurrences: nextSkipped,
+      updatedAt: nowMs,
+    });
+    const nextOcc = getNextScheduledOccurrence(updatedDraft, new Date(anchorMs), tombIds);
+    const finalRule: RecurringTransaction = {
+      ...updatedDraft,
+      nextRun: nextOcc.getTime(),
+      nextDueDate: formatDateToYYYYMMDD(nextOcc),
+    };
+
+    setRecurringTransactions(currentRules.map((r) => (r.id === ruleId ? finalRule : r)));
+
+    if (auth.currentUser && isSyncUnlockedRef.current) {
+      const uid = auth.currentUser.uid;
+      triggerGranularPush(() => writeGranularDelta(uid, 'recurring', finalRule, isSyncUnlockedRef.current));
+      triggerGranularPush(() => writeGranularDeletion(uid, 'transactions', occKey, isSyncUnlockedRef.current));
+      triggerGranularPush(() => writeGranularDeletion(uid, 'transactions', detId, isSyncUnlockedRef.current));
+    }
+
+    const isArabic = settings.language === 'ar';
+    showToast(
+      isArabic
+        ? `تم تخطي موعد ${dateStr} والانتقال للموعد القادم (${finalRule.nextDueDate})`
+        : `Skipped ${dateStr} — moved to next due (${finalRule.nextDueDate})`,
+      'info'
+    );
+  };
+
+  const executeManualRecurringRules = (ruleIds: string[], mode: 'early' | 'extra' = 'early'): number => {
     if (!ruleIds || ruleIds.length === 0) return 0;
     const now = new Date();
     const dateStr = formatDateToYYYYMMDD(now);
     const timeStr = formatTimeToHHMM(now);
     const nowMs = Date.now();
 
-    const selectedRules = recurringTransactions.filter((r) => ruleIds.includes(r.id));
+    const currentRules = recurringTransactionsRef.current || recurringTransactions;
+    const currentTxs = transactionsRef.current || transactions;
+    const currentAccs = accountsRef.current || accounts;
+    const tombIds = new Set<string>(Object.keys(loadLocalTombstones()));
+
+    const selectedRules = currentRules.filter((r) => ruleIds.includes(r.id));
     if (selectedRules.length === 0) return 0;
 
     const manualTxs: Transaction[] = [];
-    let workingCats = categories;
-    let newlyCreatedFeeCategory: Category | null = null;
+    const updatedRulesById = new Map<string, RecurringTransaction>();
 
-    selectedRules.forEach((rec, idx) => {
+    selectedRules.forEach((rawRec, idx) => {
+      const rec = migrateRecurringRule(rawRec);
       const detId = `rec_${rec.id}_manual_${nowMs}_${idx}`;
-      const occKey = buildOccurrenceKey(rec.id, dateStr, timeStr);
-      const hasFee = Boolean(rec.type === 'transfer' && rec.transferFee && rec.transferFee > 0);
+      let occKey = buildOccurrenceKey(rec.id, dateStr, timeStr);
+
+      if (mode === 'early') {
+        const [sy, sm, sd] = (rec.startDate || dateStr).split('-').map(Number);
+        const [sh, smin] = normalizeHHMM(rec.startTime || '09:00').split(':').map(Number);
+        const startDtMs = new Date(sy, sm - 1, sd, sh || 0, smin || 0, 0, 0).getTime();
+        const savedWatermark = Math.max(rec.lastRun || 0, rec.lastProcessed || 0);
+        const baseAfterMs = Math.max(
+          nowMs - 1,
+          savedWatermark,
+          rec.effectiveFrom ? rec.effectiveFrom - 1 : 0,
+          startDtMs - 1
+        );
+        const upcomingOcc = getNextScheduledOccurrence(rec, new Date(baseAfterMs), tombIds);
+        const upDateStr = formatDateToYYYYMMDD(upcomingOcc);
+        const upTimeStr = formatTimeToHHMM(upcomingOcc);
+        occKey = buildOccurrenceKey(rec.id, upDateStr, upTimeStr);
+
+        const nextSkipped = Array.from(
+          new Set<string>([...(rec.skippedOccurrences || []), occKey])
+        ).sort();
+        const withFulfilled = migrateRecurringRule({
+          ...rec,
+          skippedOccurrences: nextSkipped,
+          lastProcessedDate: dateStr,
+          updatedAt: nowMs,
+        });
+        const followingOcc = getNextScheduledOccurrence(withFulfilled, new Date(baseAfterMs), tombIds);
+        updatedRulesById.set(rec.id, {
+          ...withFulfilled,
+          nextRun: followingOcc.getTime(),
+          nextDueDate: formatDateToYYYYMMDD(followingOcc),
+        });
+      }
+
       const parentTx: Transaction = {
         id: detId,
         occurrenceKey: occKey,
@@ -2301,18 +2478,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       manualTxs.push(parentTx);
     });
 
-    if (newlyCreatedFeeCategory) {
-      setCategories(workingCats);
+    if (updatedRulesById.size > 0) {
+      setRecurringTransactions(
+        currentRules.map((r) => updatedRulesById.get(r.id) || r)
+      );
     }
 
-    let combinedTxs = [...transactions, ...manualTxs].sort((a, b) => {
+    let combinedTxs = [...currentTxs, ...manualTxs].sort((a, b) => {
       if (a.date !== b.date) return a.date.localeCompare(b.date);
       return (a.time || '').localeCompare(b.time || '');
     });
     combinedTxs = combinedTxs.map((tx) => {
       if (tx.type !== 'transfer' || !tx.toAccountId || !manualTxs.some((m) => m.id === tx.id)) return tx;
-      const fromAcc = accounts.find((a) => a.id === tx.accountId);
-      const toAcc = accounts.find((a) => a.id === tx.toAccountId);
+      const fromAcc = currentAccs.find((a) => a.id === tx.accountId);
+      const toAcc = currentAccs.find((a) => a.id === tx.toAccountId);
       if (!fromAcc || !toAcc) return tx;
       const fh = getHistoricalBalance(tx.id, fromAcc, combinedTxs);
       const th = getHistoricalBalance(tx.id, toAcc, combinedTxs);
@@ -2325,7 +2504,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       };
     });
 
-    const syncedAccounts = syncAllAccountBalances(accounts, combinedTxs);
+    const syncedAccounts = syncAllAccountBalances(currentAccs, combinedTxs);
     setTransactions(combinedTxs);
     setAccounts(syncedAccounts);
 
@@ -2336,12 +2515,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     if (auth.currentUser && isSyncUnlockedRef.current) {
+      const uid = auth.currentUser.uid;
       for (const mTx of manualTxs) {
-        triggerGranularPush(() => writeGranularDelta(auth.currentUser!.uid, 'transactions', mTx, isSyncUnlockedRef.current));
+        triggerGranularPush(() => writeGranularDelta(uid, 'transactions', mTx, isSyncUnlockedRef.current));
+      }
+      for (const updRule of updatedRulesById.values()) {
+        triggerGranularPush(() => writeGranularDelta(uid, 'recurring', updRule, isSyncUnlockedRef.current));
       }
       for (const acc of syncedAccounts) {
         if (affectedAccountIds.has(acc.id)) {
-          triggerGranularPush(() => writeGranularDelta(auth.currentUser!.uid, 'accounts', acc, isSyncUnlockedRef.current));
+          triggerGranularPush(() => writeGranularDelta(uid, 'accounts', acc, isSyncUnlockedRef.current));
         }
       }
     }
@@ -2355,9 +2538,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const isArabic = settings.language === 'ar';
     showToast(
-      isArabic
-        ? `تم تنفيذ ${manualTxs.length} معاملة بنجاح`
-        : `Processed ${manualTxs.length} transaction(s) successfully`,
+      mode === 'early'
+        ? isArabic
+          ? `تم تنفيذ ${manualTxs.length} معاملة بدري وتأجيل الميعاد للدورة الجاية`
+          : `Executed ${manualTxs.length} rule(s) early and advanced to the next cycle`
+        : isArabic
+        ? `تم تنفيذ ${manualTxs.length} معاملة إضافية بدون تغيير الجدول`
+        : `Executed ${manualTxs.length} extra transaction(s) without changing the schedule`,
       'success'
     );
     return manualTxs.length;
@@ -2773,7 +2960,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   useEffect(() => {
     saveSettings(settings);
+  }, [settings]);
 
+  useEffect(() => {
     const applyResolvedTheme = () => {
       const prefersDark =
         typeof window !== 'undefined' &&
@@ -2796,6 +2985,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (metaTheme) {
         metaTheme.setAttribute('content', isLight ? '#F5F5F7' : '#000000');
       }
+
+      syncAndroidSystemBars(!isLight);
     };
 
     applyResolvedTheme();
@@ -2823,7 +3014,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         return () => (mql as any).removeListener(onChange);
       }
     }
-  }, [settings]);
+  }, [settings.themeMode, settings.language]);
 
   // Check for Google OAuth redirect credentials on startup
   useEffect(() => {
@@ -6399,6 +6590,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     openAddTxModal,
     closeAddTxModal,
     executeManualRecurringRules,
+    skipRecurringOccurrence,
     openEditTxModal,
     closeEditTxModal,
     openEditRecurringModal,

@@ -9,6 +9,7 @@ import { debouncedPersist } from './persistQueue';
 import { loadRecurringTransactions, migrateRecurringRule } from './recurring';
 import { writeCurrentSchemaVersion } from './schemaGuard';
 import { formatVersionLabel, CURRENT_APP_VERSION } from './versionChecker';
+import { saveJsonFilePlatform } from '../platform/nativeShare';
 import { loadBillSplitBundle, importBillSplitBundle } from './billSplitStore';
 import { loadProductCatalogSync, importProductCatalogBundle, ProductCatalogBundle } from './cameraCatalog';
 import { loadSmsInboxSync, importSmsInboxBundle, SmsInboxStorageBundle } from './smsInboxStore';
@@ -151,15 +152,8 @@ export function exportAllDataAsJSON(
     },
   };
   const jsonStr = JSON.stringify(exportPayload, null, 2);
-  const blob = new Blob([jsonStr], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `finance_tracker_backup_${new Date().toISOString().slice(0, 10)}.json`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const fileName = `solv_backup_${new Date().toISOString().slice(0, 10)}.json`;
+  void saveJsonFilePlatform(jsonStr, fileName);
 }
 
 /**
@@ -178,16 +172,9 @@ export function exportAccountAsJSON(account: Account, allTransactions: Transacti
     transactions: accountTransactions,
   };
   const jsonStr = JSON.stringify(payload, null, 2);
-  const blob = new Blob([jsonStr], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  const safeName = account.name.toLowerCase().replace(/[^a-z0-9]/g, '_');
-  a.download = `account_${safeName}_${new Date().toISOString().slice(0, 10)}.json`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const safeName = account.name.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]/gi, '_');
+  const fileName = `solv_account_${safeName}_${new Date().toISOString().slice(0, 10)}.json`;
+  void saveJsonFilePlatform(jsonStr, fileName);
 }
 
 export interface ParsedBackupPreview {
