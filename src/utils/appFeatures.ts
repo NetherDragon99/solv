@@ -19,6 +19,23 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.23',
+    isBeta: true,
+    releaseDate: 'December 25, 2026',
+    title: {
+      en: 'Beta v2.3.23: Cleaner, More Compact Transfer Cards',
+      ar: 'بيتا v2.3.23: كروت تحويلات أنضف وأخف بدون تفاصيل رصيد زائدة',
+    },
+    highlights: {
+      en: [
+        'Cleaner Transfer Cards in the List: Removed the extra before-and-after balance strip from the outside of transfer cards so each card stays compact with its bold transfer icon and clear From-to-To route (full balance details remain one tap away inside transaction details).',
+      ],
+      ar: [
+        'كروت تحويلات أنضف وأبسط في القائمة: شيلنا سطر الرصيد قبل وبعد من برة كارت التحويل عشان الكارت يبقى خفيف ومرتّب بالأيقونة الكبيرة وتحتها الحساب المحوّل منه وإليه بس (وتقدر دايماً تشوف تفاصيل الرصيد قبل وبعد لما تضغط على المعاملة).',
+      ],
+    },
+  },
+  {
     version: '2.3.22',
     isBeta: true,
     releaseDate: 'December 25, 2026',

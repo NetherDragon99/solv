@@ -107,7 +107,6 @@ const TransferCardBase: React.FC<TransferCardProps> = ({
   isSelected = false,
   isMultiSelect = false,
   timeFormatted = '',
-  historicalBalances,
   authorBadge,
   canEdit = false,
   onDeleteClick,
@@ -146,20 +145,6 @@ const TransferCardBase: React.FC<TransferCardProps> = ({
     : `From ${effectiveFromName} → To ${effectiveToName}`;
 
   const poolTag = getTransferPoolTag(transaction, isArabic);
-
-  // Dual Historical Balances resolution: check prop first, then transaction fields
-  const fromBalBefore = historicalBalances?.fromBalanceBefore ?? transaction.fromBalanceBefore;
-  const fromBalAfter = historicalBalances?.fromBalanceAfter ?? transaction.fromBalanceAfter;
-  const toBalBefore = historicalBalances?.toBalanceBefore ?? transaction.toBalanceBefore;
-  const toBalAfter = historicalBalances?.toBalanceAfter ?? transaction.toBalanceAfter;
-  const fromAccIcon = historicalBalances?.fromAccountIcon || effectiveFromIcon || '🏦';
-  const toAccIcon = historicalBalances?.toAccountIcon || effectiveToIcon || '🏦';
-  const fromAccName = historicalBalances?.fromAccountName || effectiveFromName;
-  const toAccName = historicalBalances?.toAccountName || effectiveToName;
-
-  const hasDualBalances =
-    (fromBalBefore !== undefined && fromBalAfter !== undefined) ||
-    (toBalBefore !== undefined && toBalAfter !== undefined);
 
   const metaTimeOrDate = timeFormatted || transaction.date || '';
 
@@ -349,43 +334,6 @@ const TransferCardBase: React.FC<TransferCardProps> = ({
           </span>
         </div>
       </div>
-
-      {/* Row 3: Dual Historical Balances (Before → After for Both Accounts) */}
-      {hasDualBalances && (
-        <div className="mt-2 pt-2 border-t border-sky-500/15 flex flex-wrap items-center gap-1.5 sm:gap-2 text-[10px] font-mono tabular-nums w-full">
-          {fromBalBefore !== undefined && fromBalAfter !== undefined && (
-            <div className="transfer-balance-chip flex items-center gap-1 px-2 py-0.5 rounded-lg max-w-full min-w-0 break-words">
-              <span className="text-xs shrink-0">{fromAccIcon}</span>
-              <span className="font-semibold text-zinc-300 truncate max-w-[85px] sm:max-w-[120px]">
-                {fromAccName}:
-              </span>
-              <span className="text-zinc-400">
-                {formatCurrency(fromBalBefore, currencySymbol, isArabic ? 'ar' : 'en')}
-              </span>
-              <span className="text-red-400 font-bold rtl:rotate-180">→</span>
-              <span className="font-bold text-red-400">
-                {formatCurrency(fromBalAfter, currencySymbol, isArabic ? 'ar' : 'en')}
-              </span>
-            </div>
-          )}
-
-          {toBalBefore !== undefined && toBalAfter !== undefined && (
-            <div className="transfer-balance-chip flex items-center gap-1 px-2 py-0.5 rounded-lg max-w-full min-w-0 break-words">
-              <span className="text-xs shrink-0">{toAccIcon}</span>
-              <span className="font-semibold text-zinc-300 truncate max-w-[85px] sm:max-w-[120px]">
-                {toAccName}:
-              </span>
-              <span className="text-zinc-400">
-                {formatCurrency(toBalBefore, currencySymbol, isArabic ? 'ar' : 'en')}
-              </span>
-              <span className="text-emerald-400 font-bold rtl:rotate-180">→</span>
-              <span className="font-bold text-emerald-400">
-                {formatCurrency(toBalAfter, currencySymbol, isArabic ? 'ar' : 'en')}
-              </span>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 };

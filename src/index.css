@@ -750,11 +750,6 @@ html.light-mode button:disabled {
   color: #E2E8F0;
 }
 
-.transfer-balance-chip {
-  background: rgba(9, 14, 26, 0.72);
-  border: 1px solid rgba(56, 189, 248, 0.16);
-}
-
 html.light-mode .transfer-card {
   background: linear-gradient(
     135deg,
@@ -814,11 +809,6 @@ html.light-mode .transfer-account-badge {
   background: #FFFFFF !important;
   border: 1px solid rgba(15, 23, 42, 0.12) !important;
   color: #1D1D1F !important;
-}
-
-html.light-mode .transfer-balance-chip {
-  background: rgba(255, 255, 255, 0.88) !important;
-  border: 1px solid rgba(2, 132, 199, 0.16) !important;
 }
 
 /* ==========================================================================
