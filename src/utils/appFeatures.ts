@@ -19,6 +19,23 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.21',
+    isBeta: true,
+    releaseDate: 'December 25, 2026',
+    title: {
+      en: 'Beta v2.3.21: Clearer, Redesigned Transfer Cards',
+      ar: 'بيتا v2.3.21: تصميم جديد وأوضح لكروت التحويلات بين الحسابات',
+    },
+    highlights: {
+      en: [
+        'Redesigned Transfer Cards That Stand Out Immediately: Transfer cards now feature a full-size transfer icon matching your expense and income cards, a distinct cool blue card tone and side accent stripe in both Dark and Light modes, and a dedicated From-to-To route bar so both account names stay clearly visible even on small screens.',
+      ],
+      ar: [
+        'تصميم جديد وأوضح لكروت التحويلات: كارت التحويل بقى ليه أيقونة كبيرة بنفس حجم أيقونات المصروفات والدخل عشان يبان فوراً وسط المعاملات، مع درجة لون أزرق مميزة وخط جانبي واضح في الوضع الليلي والنهاري، وشريط مسار واضح بيعرض اسم الحساب المحوّل منه وإليه بالكامل حتى على شاشات الموبايل الصغيرة.',
+      ],
+    },
+  },
+  {
     version: '2.3.20',
     isBeta: true,
     releaseDate: 'December 24, 2026',
