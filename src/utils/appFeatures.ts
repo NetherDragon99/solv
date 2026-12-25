@@ -19,6 +19,23 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.3.22',
+    isBeta: true,
+    releaseDate: 'December 25, 2026',
+    title: {
+      en: 'Beta v2.3.22: Faster, More Reliable App Startup',
+      ar: 'بيتا v2.3.22: تشغيل أسرع وأكثر استقراراً للتطبيق',
+    },
+    highlights: {
+      en: [
+        'Smoother Startup Without False Error Screens: Fixed a startup redirect and asset loading hiccup that could show a false startup error screen when opening the app, so solv opens reliably right away.',
+      ],
+      ar: [
+        'تشغيل أسرع بدون رسائل خطأ وهمية: صلحنا مشكلة كانت ممكن تظهر رسالة تعذر بدء التشغيل أو تسبب إعادة توجيه غلط وقت فتح التطبيق، عشان solv يفتح معاك فوراً بثبات.',
+      ],
+    },
+  },
+  {
     version: '2.3.21',
     isBeta: true,
     releaseDate: 'December 25, 2026',

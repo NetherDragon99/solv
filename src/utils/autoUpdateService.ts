@@ -52,6 +52,16 @@ let isUpdateReadyState = false;
  */
 export function reconcileBetaChannelStartup(): void {
   if (typeof window === 'undefined' || isNativeShell()) return;
+  // Local Vite dev server serves a single app root (no separate /beta/ build directory).
+  // Never redirect localhost dev to /beta/, and self-heal if already stuck on /beta/ during dev.
+  if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.DEV) {
+    try {
+      if (!IS_BETA_BUILD && /^\/beta(\/|$)/.test(window.location.pathname)) {
+        window.location.replace('/');
+      }
+    } catch {}
+    return;
+  }
   try {
     if (IS_BETA_BUILD) {
       // Explicitly launched inside Beta: always lock local channel preference to beta
@@ -378,6 +388,15 @@ export function initPwaAutoUpdate(onRefreshCallback?: () => void): void {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
   // Service Workers are NEVER registered inside native shells (Capacitor / Tauri).
   if (isNativeShell()) return;
+  // In local Vite dev mode, never register a Service Worker and clear any stale localhost SW
+  // that might otherwise hijack /src/main.tsx requests with cached production HTML.
+  if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.DEV) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+    return;
+  }
 
   try {
     updateServiceWorkerFn = registerSW({

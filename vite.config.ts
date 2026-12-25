@@ -84,6 +84,10 @@ export default defineConfig(({ command, mode }) => {
           let res = html.replace(/%APP_VERSION%/g, versionString);
           res = res.replace(/%BOOT_VERSION_LABEL%/g, versionLabel);
           res = res.replace(/Beta v%APP_VERSION%/g, versionLabel);
+          if (isDev) {
+            const devPrefix = base.endsWith('/') ? base : `${base}/`;
+            res = res.replace(/(href|src)="\.\/([^"]+)"/g, `$1="${devPrefix}$2"`);
+          }
           return res;
         },
       },
