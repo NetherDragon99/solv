@@ -19,8 +19,42 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.4.0',
+    isBeta: false,
+    releaseDate: 'December 26, 2026',
+    title: {
+      en: 'Version 2.4.0: Standalone Android App, Debts Tracker & Smarter Everyday Finance',
+      ar: 'إصدار 2.4.0 الرسمي: تطبيق أندرويد المستقل، نظام الدائن والمدين، وتطوير شامل للتجربة',
+    },
+    highlights: {
+      en: [
+        'Standalone Android App & Automatic In-App Updates: Install solv as a full standalone Android app with smooth Google Sign-In, silent background updates, one-tap app upgrades, and a smart Download window that picks the best option for your device.',
+        'Android Bank Messages, Notifications & Optional Floating Popup: On the Android app, read recent SMS and bank or wallet notifications, review multiple detected transactions one by one or in bulk (Select, Accept All, Reject All), and optionally enable a floating popup outside the app to add or edit incoming transactions in one tap.',
+        'Full Debts & Credits Tracker: Record money you lent or borrowed in any transaction or transfer (including splitting across multiple people), repay debts in your chosen priority order, multi-select or swipe to cancel with 5-second Undo, and clear trivial leftover remainders easily.',
+        'Upgraded Smart Camera & Accurate Market Pricing: Control 3-mode camera flash, snap multiple items or use Basket mode with live step-by-step progress and instant cancel, launch the camera right inside Add or Edit Transaction, convert scanned items straight into a Split Bill, and get accurate single-item Egyptian retail prices with faster cloud reading and smooth camera startup.',
+        'Smarter Recurring Transactions: Running a recurring item early now lets you choose between fulfilling the current cycle early (preventing duplicate runs) or logging an extra run, skip any upcoming date right from the Next 5 list, and access all recurring rules when editing any transaction.',
+        'Smarter Budget Control & New Deficit Recovery Sheet: Assign any Transfer to Savings, Fixed Obligations, Outings, One-Off, or Normal Transfer, link category Expected Spend directly to Smart Budget, and fix deficits using a clean new sheet with live daily previews and custom split options.',
+        'Clearer, Redesigned Transfer Cards: Transfer cards now stand out immediately with a full-size transfer icon, distinct blue tone and side accent stripe in Light and Dark modes, and a clean From-to-To route bar showing both account names clearly even on small phones.',
+        'Instant Offline Bills & Real Mobile Sharing: Open Bill Split reliably anytime online or offline, convert any expense into a bill in one tap, sync and permanently delete bills across devices, share real public links from mobile, and save, copy, or share receipt images straight to your phone Gallery and apps.',
+        'Desktop Experience, Complete Backups & Self-Repair: Scroll horizontal bars and switch tabs smoothly with the mouse wheel on desktop, preserve custom account and category order in cloud and local backups, rebuild balances or budgets anytime with the one-tap Repair tool in Settings, and enjoy faster, more reliable startup.',
+      ],
+      ar: [
+        'تطبيق أندرويد المستقل والتحديث التلقائي من الداخل: ثبّت solv كتطبيق أندرويد مستقل بالكامل مع تسجيل دخول سلس بحساب جوجل وتحديثات داخلية صامتة في الخلفية وترقية بضغطة واحدة، ونافذة تحميل ذكية تختار أنسب نسخة لجهازك.',
+        'قراءة رسائل وإشعارات البنوك والمحافظ على أندرويد مع نافذة عائمة اختيارية: اقرأ أحدث رسائل SMS وإشعارات التطبيقات المالية من تطبيق أندرويد، وراجع المعاملات واحدة واحدة أو بالتحديد الجماعي (قبول أو رفض الكل)، ومع خيار تفعيل نافذة عائمة من خارج التطبيق لإضافة المعاملة فوراً أول ما توصل.',
+        'نظام الدائن والمدين الكامل: سجّل الفلوس اللي ليك أو عليك داخل أي معاملة أو تحويل (حتى لأكثر من شخص في نفس المعاملة)، وسدّد الديون بالترتيب اللي تحدده، مع التحديد المتعدد أو السحب للإلغاء وتراجع خلال 5 ثواني وتصفير البواقي البسيطة بسهولة.',
+        'تطوير شامل للكاميرا الذكية ودقة أسعار السوق: فلاش بـ 3 أوضاع، وتصوير أكثر من منتج أو وضع السلة مع متابعة حية للخطوات وزر إلغاء فوري، وفتح الكاميرا من داخل شاشة المعاملة وتحويل المنتجات الممسوحة لفاتورة، مع جلب أدق لأسعار القطعة الواحدة في السوق المصري وفتح أسرع وأنعم للكاميرا.',
+        'تحكم أذكى في المعاملات المتكررة: لما تدوس "نفذ الآن" قبل الميعاد تقدر تختار تنفيذ الدورة الحالية بدري (عشان ما تتكررش تاني في وقتها) أو تنفيذ إضافي، مع زر "تخطي" مباشر جنب كل موعد في قائمة الـ 5 القادمة، وإتاحة كل إعدادات التكرار عند تعديل أي معاملة.',
+        'تحكم أدق في الميزانية الذكية وشاشة علاج العجز الجديدة: اختار بوضوح نوع أي تحويل (عادي، تحويش، التزامات ثابتة، مرة واحدة، أو خروجات)، واربط الإنفاق المتوقع للفئات مباشرة بالميزانية، وعالج أي عجز من شاشة جديدة فيها معاينة فورية لليومية وتوزيع مخصص.',
+        'تصميم جديد وأوضح لكروت التحويلات: كارت التحويل بقى واضح فوراً وسط المعاملات بأيقونة كبيرة ودرجة لون أزرق مميزة وخط جانبي في الوضع الليلي والنهاري، مع شريط مسار أنيق يعرض الحساب المحوّل منه وإليه بوضوح حتى على الشاشات الصغيرة.',
+        'فواتير فورية أوفلاين ومشاركة حقيقية على الموبايل: فتح صفحة تقسيم الفواتير فوراً مع نت أو أوفلاين، وتحويل أي مصروف لفاتورة بضغطة واحدة، ومزامنة وحذف نهائي للفواتير، مع روابط مشاركة حقيقية من تطبيق الموبايل وحفظ صور الفواتير في معرض الصور ومشاركتها ونسخها مباشرة.',
+        'تحسينات الكمبيوتر والباكاب الشامل وأداة الإصلاح: تمرير القوائم الأفقية والتنقل بين الصفحات ببكرة الماوس على الكمبيوتر، وحفظ ترتيب الحسابات والفئات بالكامل في النسخ الاحتياطي، وزر إصلاح سريع في الإعدادات لإعادة ضبط الأرصدة والديون والميزانية، مع تشغيل أسرع وأكثر استقراراً.',
+      ],
+    },
+  },
+  {
     version: '2.3.23',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 25, 2026',
     title: {
       en: 'Beta v2.3.23: Cleaner, More Compact Transfer Cards',
@@ -38,6 +72,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.22',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 25, 2026',
     title: {
       en: 'Beta v2.3.22: Faster, More Reliable App Startup',
@@ -55,6 +90,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.21',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 25, 2026',
     title: {
       en: 'Beta v2.3.21: Clearer, Redesigned Transfer Cards',
@@ -72,6 +108,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.20',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 24, 2026',
     title: {
       en: 'Beta v2.3.20: Smarter Recurring Controls, Native Android Invoice Sharing & Smooth Camera Startup',
@@ -95,6 +132,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.19',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 7, 2026',
     title: {
       en: 'Beta v2.3.19: 5 Smart Budget Transfer Choices & Silent Internal Android Updates',
@@ -114,6 +152,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.18',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 5, 2026',
     title: {
       en: 'Beta v2.3.18: Always Serve the Highest Latest Android Release Version',
@@ -131,6 +170,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.17',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 5, 2026',
     title: {
       en: 'Beta v2.3.17: Automatic In-App Updates for Android & Instant Release Publishing',
@@ -150,6 +190,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.16',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 5, 2026',
     title: {
       en: 'Beta v2.3.16: Smooth Google Sign-In on Android App & Focused Android + Web App Downloads',
@@ -169,6 +210,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.15',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 5, 2026',
     title: {
       en: 'Beta v2.3.15: Android Startup Fix + Standalone Apps for Windows, macOS & Linux',
@@ -188,6 +230,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.14',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 4, 2026',
     title: {
       en: 'Beta v2.3.14: Smart Download Picker (Full App vs Light Web App) & Standalone Android Foundation',
@@ -209,6 +252,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.13',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 4, 2026',
     title: {
       en: 'Beta v2.3.13: Instant Bill Sync, Convert Any Expense to a Bill & Cancelable Camera Scans',
@@ -230,6 +274,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.12',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 4, 2026',
     title: {
       en: 'Beta v2.3.12: Accurate Savings Transfers, New Deficit Recovery Sheet, Live Camera Steps & Kiosk Pricing',
@@ -253,6 +298,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.11',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 4, 2026',
     title: {
       en: 'Beta v2.3.11: Faster Cloud Photo & Receipt Reading Across All 4 Verified Engines',
@@ -272,6 +318,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.10',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 4, 2026',
     title: {
       en: 'Beta v2.3.10: Sharper Single-Item Price Filtering & Refreshed Cloud Photo Engines',
@@ -291,6 +338,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.9',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 3, 2026',
     title: {
       en: 'Beta v2.3.9: Debt Multi-Cancel & Undo + Tiny Remainder Cleanup + Transfer Menus & Fast Cloud Camera',
@@ -314,6 +362,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.8',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 1, 2026',
     title: {
       en: 'Beta v2.3.8: Instant In-Transaction Camera + Single-Item vs Offer Pricing + Working Bill Conversion',
@@ -335,6 +384,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.7',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 1, 2026',
     title: {
       en: 'Beta v2.3.7: Consistent Perfume & Barcode Pricing + Camera in Transactions + Convert Scans to Bills',
@@ -356,6 +406,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.6',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 1, 2026',
     title: {
       en: 'Beta v2.3.6: Debts & Settlement in Transfers + Instant Live Debt Sync',
@@ -377,6 +428,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.5',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'December 1, 2026',
     title: {
       en: 'Beta v2.3.5: Instant Offline Bills & Consensus Multi-Store Pricing',
@@ -398,6 +450,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.4',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'November 30, 2026',
     title: {
       en: 'Beta v2.3.4: Live Official Store Prices & Smart Price Protection',
@@ -419,6 +472,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.3',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'November 30, 2026',
     title: {
       en: 'Beta v2.3.3: Debts Tracker, Smart Camera Pricing, Desktop Experience & Full Backups',
@@ -446,6 +500,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.2',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'November 29, 2026',
     title: {
       en: 'Beta v2.3.2: Multi-Product Camera Totals & Full Settings in Transaction Edit',
@@ -465,6 +520,7 @@ export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
     version: '2.3.1',
     isBeta: true,
+    rolledUpInto: '2.4.0',
     releaseDate: 'November 29, 2026',
     title: {
       en: 'Beta v2.3.1: 3-Mode Smart Camera Flash',

@@ -83,7 +83,7 @@ import {
   ingestSmsMessages,
   loadSmsInboxSync,
   markSmsMessageAccepted,
-  syncNativeSmsSettingsToAndroid,
+  reconcileAndSyncNativeSmsSettings,
   syncRecentDeviceSmsFromAndroid,
 } from './utils/smsInboxStore';
 import {
@@ -572,7 +572,7 @@ const MainAppContent: React.FC = () => {
     const runNativeSync = async () => {
       if (!isNativeAndroidSms) return;
       try {
-        await syncNativeSmsSettingsToAndroid(settings.language, settings.currencySymbol || '£');
+        await reconcileAndSyncNativeSmsSettings(settings.language, settings.currencySymbol || '£');
         const [drained, openEditId] = await Promise.all([
           drainNativeSmsQueue(),
           getPendingOverlayOpenMessageId(),

@@ -74,9 +74,12 @@ import {
 } from '../src/utils/releaseManifest';
 import { registerNativeBackButton } from '../src/platform/backButton';
 import {
+  importSmsInboxBundle,
   isMessageMatchingWatchedRules,
+  loadSmsInboxSync,
   parseImportedSmsContent,
   parseSmsLocallyHeuristic,
+  updateNativeSmsPreferences,
 } from '../src/utils/smsInboxStore';
 import { sortAccountsByOrder, sortCategoriesByOrder, stampOrderIndices } from '../src/utils/ordering';
 import {
@@ -867,6 +870,45 @@ test('17. SMS Inbox filters OTPs/promos, extracts Arabic/English financial amoun
     ),
     true
   );
+
+  // Device-local native Android toggles must NEVER be wiped by cloud sync merge/replace imports
+  void updateNativeSmsPreferences(
+    {
+      smsEnabled: true,
+      notificationsEnabled: true,
+      overlayEnabled: true,
+      autoProcessMode: 'watched_only',
+    },
+    'ar',
+    '£'
+  );
+  importSmsInboxBundle(
+    {
+      watchedSenders: [{ id: 'w_cloud', pattern: 'CIB', kind: 'sender', createdAt: 100 }],
+      messages: [],
+    },
+    'merge'
+  );
+  const afterMerge = loadSmsInboxSync();
+  assert.equal(afterMerge.smsEnabled, true, 'Cloud merge must preserve smsEnabled=true');
+  assert.equal(afterMerge.notificationsEnabled, true, 'Cloud merge must preserve notificationsEnabled=true');
+  assert.equal(afterMerge.overlayEnabled, true, 'Cloud merge must preserve overlayEnabled=true');
+  assert.equal(afterMerge.autoProcessMode, 'watched_only', 'Cloud merge must preserve autoProcessMode');
+
+  importSmsInboxBundle(
+    {
+      watchedSenders: [],
+      messages: [],
+      smsEnabled: false,
+      notificationsEnabled: false,
+      overlayEnabled: false,
+    },
+    'replace'
+  );
+  const afterReplace = loadSmsInboxSync();
+  assert.equal(afterReplace.smsEnabled, true, 'Cloud replace must preserve device-local smsEnabled=true');
+  assert.equal(afterReplace.notificationsEnabled, true, 'Cloud replace must preserve device-local notificationsEnabled=true');
+  assert.equal(afterReplace.overlayEnabled, true, 'Cloud replace must preserve device-local overlayEnabled=true');
 });
 
 // 18. InstaPay tax/fee option on Expense transactions (respects min/max/rate preset)

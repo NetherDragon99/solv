@@ -38,6 +38,9 @@ jobs:
           git checkout -f origin/main || git checkout -f main
           npm install --legacy-peer-deps
           npm run build
+          if [ -f "scripts/build-ota-bundle.mjs" ]; then
+            node scripts/build-ota-bundle.mjs stable dist
+          fi
 
       - name: Build Beta Channel (if beta branch exists)
         env:

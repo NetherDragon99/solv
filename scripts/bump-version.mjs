@@ -56,9 +56,9 @@ if (!/^\d+\.\d+\.\d+$/.test(nextVersion)) {
 const channel = explicitChannel || ver.channel || 'beta';
 const isBeta = channel === 'beta';
 // When bumping the Beta, preserve the last known stableVersion (never overwrite it
-// with the beta patch number). Fall back to '2.2.0' — the official stable release.
+// with the beta patch number). Fall back to '2.4.0' — the official stable release.
 const stableVersion = isBeta
-  ? (ver.stableVersion || '2.3.0')
+  ? (ver.stableVersion || '2.4.0')
   : nextVersion;
 
 pkg.version = nextVersion;

@@ -43,6 +43,7 @@ import {
   parseImportedSmsContent,
   parseSmsLocallyHeuristic,
   processSingleMessageWithAi,
+  reconcileAndSyncNativeSmsSettings,
   regenerateSmsWebhookToken,
   removeWatchedSenderRule,
   saveSmsInbox,
@@ -144,6 +145,7 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
     const refreshPerms = () => {
       if (isNativeAndroid) {
         getNativeSmsPermissions().then(setNativePerms).catch(() => {});
+        reconcileAndSyncNativeSmsSettings(settings.language, currencySymbol).catch(() => {});
       }
     };
     refreshPerms();

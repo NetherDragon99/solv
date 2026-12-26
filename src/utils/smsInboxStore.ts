@@ -3,6 +3,7 @@ import { TransactionType } from '../types';
 import { getItemFromIndexedDB, saveItemToIndexedDB } from './indexedDB';
 import { ensureFirebaseAuth, firebaseConfig, rtdb } from './firebase';
 import {
+  getNativeSmsConfig,
   isNativeSmsSupported,
   readNativeSmsMessages,
   updateNativeSmsConfig,
@@ -84,7 +85,43 @@ export interface SmsInboxStorageBundle {
 }
 
 const LOCAL_SMS_KEY = 'mm_sms_inbox_v1';
+const LOCAL_NATIVE_SMS_PREFS_KEY = 'mm_native_sms_prefs_v1';
 const IDB_SMS_KEY = 'sms_inbox_v1';
+
+interface DeviceLocalNativeSmsPrefs {
+  smsEnabled: boolean;
+  notificationsEnabled: boolean;
+  overlayEnabled: boolean;
+  autoProcessMode: NativeAutoProcessMode;
+}
+
+function readDeviceLocalNativePrefs(): DeviceLocalNativeSmsPrefs | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LOCAL_NATIVE_SMS_PREFS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      smsEnabled: Boolean(parsed.smsEnabled),
+      notificationsEnabled: Boolean(parsed.notificationsEnabled),
+      overlayEnabled: Boolean(parsed.overlayEnabled),
+      autoProcessMode:
+        parsed.autoProcessMode === 'watched_only' || parsed.autoProcessMode === 'off'
+          ? parsed.autoProcessMode
+          : 'all_financial',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeDeviceLocalNativePrefs(prefs: DeviceLocalNativeSmsPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LOCAL_NATIVE_SMS_PREFS_KEY, JSON.stringify(prefs));
+  } catch {}
+}
 
 let memorySmsBundle: SmsInboxStorageBundle | null = null;
 let idbSmsHydrated = false;
@@ -110,12 +147,25 @@ export function extractDomainFromSenderOrBody(sender: string, body: string): str
 }
 
 export function loadSmsInboxSync(): SmsInboxStorageBundle {
-  if (memorySmsBundle) return memorySmsBundle;
+  const localPrefs = readDeviceLocalNativePrefs();
+  if (memorySmsBundle) {
+    if (localPrefs) {
+      memorySmsBundle.smsEnabled = localPrefs.smsEnabled;
+      memorySmsBundle.notificationsEnabled = localPrefs.notificationsEnabled;
+      memorySmsBundle.overlayEnabled = localPrefs.overlayEnabled;
+      memorySmsBundle.autoProcessMode = localPrefs.autoProcessMode;
+    }
+    return memorySmsBundle;
+  }
   try {
     const raw = localStorage.getItem(LOCAL_SMS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
+        const autoMode: NativeAutoProcessMode =
+          parsed.autoProcessMode === 'watched_only' || parsed.autoProcessMode === 'off'
+            ? parsed.autoProcessMode
+            : 'all_financial';
         memorySmsBundle = {
           inboxToken:
             typeof parsed.inboxToken === 'string' && parsed.inboxToken.length >= 24
@@ -123,13 +173,12 @@ export function loadSmsInboxSync(): SmsInboxStorageBundle {
               : generateSecretToken(),
           watchedSenders: Array.isArray(parsed.watchedSenders) ? parsed.watchedSenders : [],
           messages: Array.isArray(parsed.messages) ? parsed.messages : [],
-          smsEnabled: Boolean(parsed.smsEnabled),
-          notificationsEnabled: Boolean(parsed.notificationsEnabled),
-          autoProcessMode:
-            parsed.autoProcessMode === 'watched_only' || parsed.autoProcessMode === 'off'
-              ? parsed.autoProcessMode
-              : 'all_financial',
-          overlayEnabled: Boolean(parsed.overlayEnabled),
+          smsEnabled: localPrefs ? localPrefs.smsEnabled : Boolean(parsed.smsEnabled),
+          notificationsEnabled: localPrefs
+            ? localPrefs.notificationsEnabled
+            : Boolean(parsed.notificationsEnabled),
+          autoProcessMode: localPrefs ? localPrefs.autoProcessMode : autoMode,
+          overlayEnabled: localPrefs ? localPrefs.overlayEnabled : Boolean(parsed.overlayEnabled),
           lastNativeSmsSyncAt:
             typeof parsed.lastNativeSmsSyncAt === 'number' ? parsed.lastNativeSmsSyncAt : undefined,
         };
@@ -141,10 +190,10 @@ export function loadSmsInboxSync(): SmsInboxStorageBundle {
     inboxToken: generateSecretToken(),
     watchedSenders: [],
     messages: [],
-    smsEnabled: false,
-    notificationsEnabled: false,
-    autoProcessMode: 'all_financial',
-    overlayEnabled: false,
+    smsEnabled: localPrefs ? localPrefs.smsEnabled : false,
+    notificationsEnabled: localPrefs ? localPrefs.notificationsEnabled : false,
+    autoProcessMode: localPrefs ? localPrefs.autoProcessMode : 'all_financial',
+    overlayEnabled: localPrefs ? localPrefs.overlayEnabled : false,
   };
   saveSmsInbox(memorySmsBundle);
   return memorySmsBundle;
@@ -175,14 +224,25 @@ export async function hydrateSmsInboxFromIndexedDB(): Promise<SmsInboxStorageBun
       const watchedMap = new Map<string, WatchedSenderRule>();
       for (const w of idb.watchedSenders || []) watchedMap.set(w.pattern.toLowerCase(), w);
       for (const w of local.watchedSenders || []) watchedMap.set(w.pattern.toLowerCase(), w);
+      const localPrefs = readDeviceLocalNativePrefs();
       const merged: SmsInboxStorageBundle = {
         inboxToken: local.inboxToken || idb.inboxToken || generateSecretToken(),
         watchedSenders: Array.from(watchedMap.values()),
         messages: mergedMessages,
-        smsEnabled: local.smsEnabled ?? idb.smsEnabled ?? false,
-        notificationsEnabled: local.notificationsEnabled ?? idb.notificationsEnabled ?? false,
-        autoProcessMode: local.autoProcessMode ?? idb.autoProcessMode ?? 'all_financial',
-        overlayEnabled: local.overlayEnabled ?? idb.overlayEnabled ?? false,
+        smsEnabled: localPrefs
+          ? localPrefs.smsEnabled
+          : Boolean(local.smsEnabled || idb.smsEnabled),
+        notificationsEnabled: localPrefs
+          ? localPrefs.notificationsEnabled
+          : Boolean(local.notificationsEnabled || idb.notificationsEnabled),
+        autoProcessMode: localPrefs
+          ? localPrefs.autoProcessMode
+          : local.autoProcessMode && local.autoProcessMode !== 'all_financial'
+          ? local.autoProcessMode
+          : idb.autoProcessMode || 'all_financial',
+        overlayEnabled: localPrefs
+          ? localPrefs.overlayEnabled
+          : Boolean(local.overlayEnabled || idb.overlayEnabled),
         lastNativeSmsSyncAt: Math.max(local.lastNativeSmsSyncAt || 0, idb.lastNativeSmsSyncAt || 0) || undefined,
       };
       memorySmsBundle = merged;
@@ -732,6 +792,44 @@ export async function syncNativeSmsSettingsToAndroid(
   });
 }
 
+export async function reconcileAndSyncNativeSmsSettings(
+  language: 'ar' | 'en',
+  currency: string = '£'
+): Promise<SmsInboxStorageBundle> {
+  await hydrateSmsInboxFromIndexedDB();
+  const bundle = loadSmsInboxSync();
+  if (!isNativeSmsSupported()) return bundle;
+
+  const localPrefs = readDeviceLocalNativePrefs();
+  const nativeCfg = await getNativeSmsConfig();
+
+  // If this device doesn't have an explicit device-local prefs record yet (e.g. after upgrading
+  // or if WebView localStorage was cleared), recover any enabled toggles from Android SharedPreferences
+  // FIRST so we NEVER wipe active background SMS/Notification/Overlay prefs back to false!
+  if (!localPrefs && nativeCfg) {
+    const recovered: DeviceLocalNativeSmsPrefs = {
+      smsEnabled: Boolean(bundle.smsEnabled || nativeCfg.smsEnabled),
+      notificationsEnabled: Boolean(bundle.notificationsEnabled || nativeCfg.notificationsEnabled),
+      overlayEnabled: Boolean(bundle.overlayEnabled || nativeCfg.overlayEnabled),
+      autoProcessMode:
+        nativeCfg.autoProcessMode === 'watched_only' || nativeCfg.autoProcessMode === 'off'
+          ? nativeCfg.autoProcessMode
+          : bundle.autoProcessMode || 'all_financial',
+    };
+    writeDeviceLocalNativePrefs(recovered);
+    const updated: SmsInboxStorageBundle = {
+      ...bundle,
+      ...recovered,
+    };
+    saveSmsInbox(updated);
+    await syncNativeSmsSettingsToAndroid(language, currency);
+    return updated;
+  }
+
+  await syncNativeSmsSettingsToAndroid(language, currency);
+  return bundle;
+}
+
 export async function updateNativeSmsPreferences(
   patch: Partial<Pick<SmsInboxStorageBundle, 'smsEnabled' | 'notificationsEnabled' | 'autoProcessMode' | 'overlayEnabled'>>,
   language: 'ar' | 'en',
@@ -742,6 +840,12 @@ export async function updateNativeSmsPreferences(
     ...bundle,
     ...patch,
   };
+  writeDeviceLocalNativePrefs({
+    smsEnabled: Boolean(next.smsEnabled),
+    notificationsEnabled: Boolean(next.notificationsEnabled),
+    overlayEnabled: Boolean(next.overlayEnabled),
+    autoProcessMode: next.autoProcessMode || 'all_financial',
+  });
   saveSmsInbox(next);
   await syncNativeSmsSettingsToAndroid(language, currency);
   return next;
@@ -941,6 +1045,21 @@ export function importSmsInboxBundle(
 ): number {
   if (!incoming || typeof incoming !== 'object') return 0;
   const current = loadSmsInboxSync();
+  const localPrefs = readDeviceLocalNativePrefs();
+  // Always keep device-local Android toggles isolated from cloud sync / backup imports
+  // so syncing from Web or an older backup NEVER disables background SMS/Notifications/Overlay!
+  const preservedLocalFields = {
+    smsEnabled: localPrefs ? localPrefs.smsEnabled : Boolean(current.smsEnabled),
+    notificationsEnabled: localPrefs
+      ? localPrefs.notificationsEnabled
+      : Boolean(current.notificationsEnabled),
+    overlayEnabled: localPrefs ? localPrefs.overlayEnabled : Boolean(current.overlayEnabled),
+    autoProcessMode: localPrefs
+      ? localPrefs.autoProcessMode
+      : current.autoProcessMode || 'all_financial',
+    lastNativeSmsSyncAt: current.lastNativeSmsSyncAt,
+  };
+
   const incWatched = Array.isArray(incoming.watchedSenders) ? incoming.watchedSenders : [];
   const incMsgs = Array.isArray(incoming.messages) ? incoming.messages : [];
 
@@ -952,6 +1071,7 @@ export function importSmsInboxBundle(
           : current.inboxToken,
       watchedSenders: incWatched,
       messages: incMsgs,
+      ...preservedLocalFields,
     };
     saveSmsInbox(replaced);
     return incWatched.length + incMsgs.length;
@@ -986,6 +1106,7 @@ export function importSmsInboxBundle(
     messages: Array.from(msgMap.values())
       .sort((a, b) => (b.receivedAt || 0) - (a.receivedAt || 0))
       .slice(0, 600),
+    ...preservedLocalFields,
   };
   saveSmsInbox(merged);
   return incWatched.length + added;
