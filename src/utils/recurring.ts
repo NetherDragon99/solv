@@ -178,14 +178,77 @@ export function migrateRecurringRule(rule: RecurringTransaction): RecurringTrans
 
   const unifiedWatermark = Math.max(rule.lastRun || 0, rule.lastProcessed || 0);
 
+  // Deduplicate & prune skippedOccurrences older than 180 days so synced lists stay compact
+  let cleanSkipped: string[] | undefined;
+  if (Array.isArray(rule.skippedOccurrences) && rule.skippedOccurrences.length > 0) {
+    const cutoffMs = Date.now() - 180 * 86400000;
+    const dedup = new Set<string>();
+    for (const rawKey of rule.skippedOccurrences) {
+      if (typeof rawKey !== 'string') continue;
+      const trimmed = rawKey.trim();
+      if (!trimmed) continue;
+      const dateMatch = trimmed.match(/(\d{4}-\d{2}-\d{2})/);
+      if (dateMatch) {
+        const [yy, mm, dd] = dateMatch[1].split('-').map(Number);
+        const dtMs = new Date(yy, mm - 1, dd, 23, 59, 59).getTime();
+        if (!isNaN(dtMs) && dtMs < cutoffMs) continue;
+      }
+      dedup.add(trimmed);
+    }
+    if (dedup.size > 0) {
+      cleanSkipped = Array.from(dedup).sort();
+    }
+  }
+
   return {
     ...rule,
     lastRun: unifiedWatermark > 0 ? unifiedWatermark : rule.lastRun,
     lastProcessed: unifiedWatermark > 0 ? unifiedWatermark : rule.lastProcessed,
+    skippedOccurrences: cleanSkipped,
     useWeekdayFilter,
     useMonthDayFilter,
     advancedSchedule: updatedAdv,
   };
+}
+
+/**
+ * Checks whether a specific scheduled occurrence (dateStr + timeStr) was explicitly skipped
+ * on the rule or tombstoned locally/in cloud.
+ */
+export function isOccurrenceSkipped(
+  rule: RecurringTransaction,
+  dateStr: string,
+  timeStr: string,
+  tombstoneIds?: Set<string>
+): boolean {
+  const normTime = normalizeHHMM(timeStr || '09:00');
+  const occKey = buildOccurrenceKey(rule.id, dateStr, normTime);
+  const dateOnlyKey = buildDateOnlyOccurrenceKey(rule.id, dateStr);
+  const tsMs = parseLocalScheduledTimestampMs(dateStr, normTime);
+  const detId = `rec_${rule.id}_${tsMs}`;
+
+  if (Array.isArray(rule.skippedOccurrences) && rule.skippedOccurrences.length > 0) {
+    if (
+      rule.skippedOccurrences.includes(occKey) ||
+      rule.skippedOccurrences.includes(dateOnlyKey) ||
+      rule.skippedOccurrences.includes(dateStr) ||
+      rule.skippedOccurrences.includes(detId)
+    ) {
+      return true;
+    }
+  }
+
+  if (tombstoneIds && tombstoneIds.size > 0) {
+    if (
+      tombstoneIds.has(detId) ||
+      tombstoneIds.has(occKey) ||
+      tombstoneIds.has(dateOnlyKey)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -719,7 +782,8 @@ export function getExecutionTimesForDate(
  */
 export function getNextScheduledOccurrence(
   rawRule: RecurringTransaction,
-  afterDate: Date
+  afterDate: Date,
+  tombstoneIds?: Set<string>
 ): Date {
   const rule = migrateRecurringRule(rawRule);
 
@@ -743,6 +807,7 @@ export function getNextScheduledOccurrence(
     const cY = candDay.getFullYear();
     const cM = candDay.getMonth();
     const cD = candDay.getDate();
+    const cDateStr = formatDateToYYYYMMDD(candDay);
 
     // Get the exact execution times for this candidate date according to precedence:
     // month-day override > weekday override > default times
@@ -752,6 +817,9 @@ export function getNextScheduledOccurrence(
       const [hh, mm] = tStr.split(':').map(Number);
       const candTime = new Date(cY, cM, cD, hh, mm, 0, 0);
       if (candTime.getTime() > afterDate.getTime()) {
+        if (isOccurrenceSkipped(rule, cDateStr, tStr, tombstoneIds)) {
+          continue;
+        }
         return candTime;
       }
     }
@@ -779,7 +847,8 @@ export function getNextNOccurrences(
   rawRule: RecurringTransaction,
   count: number = 5,
   fromTimeMs: number = Date.now(),
-  lang: 'en' | 'ar' = 'en'
+  lang: 'en' | 'ar' = 'en',
+  tombstoneIds?: Set<string>
 ): OccurrencePreviewItem[] {
   const rule = migrateRecurringRule(rawRule);
   const isAr = lang === 'ar';
@@ -804,9 +873,12 @@ export function getNextNOccurrences(
   const [sh, smin] = (rule.startTime || '09:00').split(':').map(Number);
   const startDt = new Date(sy, sm - 1, sd, sh, smin, 0, 0);
 
-  // Baseline start timestamp
+  const savedWatermark = Math.max(rule.lastRun || 0, rule.lastProcessed || 0);
+
+  // Baseline start timestamp: never preview occurrences already fulfilled by lastRun/lastProcessed
   const basePointer = Math.max(
     fromTimeMs,
+    savedWatermark,
     (rule.effectiveFrom ? rule.effectiveFrom - 1 : 0),
     startDt.getTime() - 1
   );
@@ -816,7 +888,7 @@ export function getNextNOccurrences(
   const MAX_ITER = 300;
 
   while (results.length < count && guard < MAX_ITER) {
-    const next = getNextScheduledOccurrence(rule, curDate);
+    const next = getNextScheduledOccurrence(rule, curDate, tombstoneIds);
     const nextMs = next.getTime();
     if (nextMs <= curDate.getTime()) {
       break;
@@ -847,12 +919,13 @@ export interface ProcessRecurringResult {
   updatedRecurring: RecurringTransaction[];
   newTransactions: Transaction[];
   totalAdded: number;
+  rulesChanged: boolean;
 }
 
 /**
  * Evaluates all recurring rules against current time (nowMs).
  * Generates all missed scheduled occurrences in chronological order with deterministic IDs.
- * Skips items already present in existingTransactions or tombstones.
+ * Skips items already present in existingTransactions, skippedOccurrences, or tombstones.
  * Capped at 366 occurrences per rule per run.
  */
 export function checkAndProcessRecurring(
@@ -869,8 +942,10 @@ export function checkAndProcessRecurring(
     }
   }
   const newTransactions: Transaction[] = [];
+  let rulesChanged = false;
 
-  const updatedRecurring = recurringList.map((rec) => {
+  const updatedRecurring = recurringList.map((rawRec) => {
+    const rec = migrateRecurringRule(rawRec);
     // If autoProcess is false, do not execute
     if (!rec.autoProcess) {
       return rec;
@@ -889,7 +964,7 @@ export function checkAndProcessRecurring(
       lastRunTime = Math.max(lastRunTime, rec.effectiveFrom - 1);
     }
 
-    let cand = getNextScheduledOccurrence(rec, new Date(lastRunTime));
+    let cand = getNextScheduledOccurrence(rec, new Date(lastRunTime), tombstoneIds);
     let candTime = cand.getTime();
     const occurrences: Array<{ date: string; time: string; timestampMs: number }> = [];
     let loopCount = 0;
@@ -907,18 +982,25 @@ export function checkAndProcessRecurring(
         });
       }
       loopCount++;
-      cand = getNextScheduledOccurrence(rec, cand);
+      cand = getNextScheduledOccurrence(rec, cand, tombstoneIds);
       candTime = cand.getTime();
     }
 
+    const nextDueDateStr = formatDateToYYYYMMDD(cand);
+
     if (occurrences.length === 0) {
-      // Nothing due right now; update nextRun/nextDueDate if needed
+      // Nothing due right now; keep nextRun/nextDueDate accurate (e.g., if a due occurrence was skipped)
+      const nextChanged = rec.nextRun !== candTime || rec.nextDueDate !== nextDueDateStr;
+      if (nextChanged) {
+        rulesChanged = true;
+      }
       return {
         ...rec,
         lastRun: savedWatermark > 0 ? savedWatermark : rec.lastRun,
         lastProcessed: savedWatermark > 0 ? savedWatermark : rec.lastProcessed,
         nextRun: candTime,
-        nextDueDate: formatDateToYYYYMMDD(cand),
+        nextDueDate: nextDueDateStr,
+        ...(nextChanged ? { updatedAt: nowMs } : {}),
       };
     }
 
@@ -928,13 +1010,12 @@ export function checkAndProcessRecurring(
       const occKey = buildOccurrenceKey(rec.id, occ.date, occ.time);
       const dateOnlyKey = buildDateOnlyOccurrenceKey(rec.id, occ.date);
 
-      // Skip if already generated locally or tombstoned by user (either by deterministic ID or occurrenceKey)
+      // Skip if already generated locally, explicitly skipped on rule, or tombstoned by user
       if (
         existingTxIdSet.has(detId) ||
         existingOccurrenceKeys.has(detId) ||
         existingOccurrenceKeys.has(occKey) ||
-        tombstoneIds.has(detId) ||
-        tombstoneIds.has(occKey) ||
+        isOccurrenceSkipped(rec, occ.date, occ.time, tombstoneIds) ||
         tombstoneIds.has(dateOnlyKey)
       ) {
         continue;
@@ -977,15 +1058,16 @@ export function checkAndProcessRecurring(
 
     const lastOcc = occurrences[occurrences.length - 1];
     const nextWatermark = Math.max(lastOcc.timestampMs, savedWatermark);
+    rulesChanged = true;
 
     return {
       ...rec,
       lastRun: nextWatermark,
       lastProcessed: nextWatermark,
       nextRun: candTime,
-      nextDueDate: formatDateToYYYYMMDD(cand),
+      nextDueDate: nextDueDateStr,
       lastProcessedDate: lastOcc.date,
-      updatedAt: Date.now(), // Stamped so granular sync pushes this update
+      updatedAt: nowMs, // Stamped so granular sync pushes this update
     };
   });
 
@@ -996,5 +1078,6 @@ export function checkAndProcessRecurring(
     updatedRecurring,
     newTransactions,
     totalAdded: newTransactions.length,
+    rulesChanged,
   };
 }

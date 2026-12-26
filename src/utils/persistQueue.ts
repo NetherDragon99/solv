@@ -141,68 +141,80 @@ export function queueOfflineShareDelete(shareId: string): void {
   } catch {}
 }
 
+let flushInFlightPromise: Promise<void> | null = null;
+
 /**
- * Flush all offline queued backups and shared spaces as soon as connection is restored
+ * Flush all offline queued backups and shared spaces as soon as connection is restored.
+ * Serialized with a singleton in-flight mutex so concurrent `online` listeners never race.
  */
 export async function flushOfflineQueue(): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-
-  // 1. Flush offline pending cloud backup
-  try {
-    const rawBackup = localStorage.getItem(PENDING_BACKUP_KEY);
-    if (rawBackup) {
-      const { uid, payload } = JSON.parse(rawBackup);
-      if (uid && payload) {
-        console.log('[PersistQueue] Network online: Flushing offline pending cloud backup...');
-        const { executeDualCloudBackup } = await import('./autoBackup');
-        const res = await executeDualCloudBackup(uid, payload);
-        if (res.success) {
-          localStorage.removeItem(PENDING_BACKUP_KEY);
-          console.log('[PersistQueue] Offline cloud backup flushed successfully to', res.provider);
-        }
-      }
-    }
-  } catch (err) {
-    console.warn('[PersistQueue] Error flushing offline backup:', err);
+  if (flushInFlightPromise) {
+    return flushInFlightPromise;
   }
 
-  // 2. Flush offline pending share deletions first
-  try {
-    const rawDeletes = localStorage.getItem(PENDING_SHARE_DELETES_KEY);
-    if (rawDeletes) {
-      const deleteIds: string[] = JSON.parse(rawDeletes);
-      if (Array.isArray(deleteIds) && deleteIds.length > 0) {
-        const { deleteShareFolder } = await import('./shareFolders');
-        for (const id of deleteIds) {
-          await deleteShareFolder(id).catch(() => {});
+  flushInFlightPromise = (async () => {
+    // 1. Flush offline pending cloud backup
+    try {
+      const rawBackup = localStorage.getItem(PENDING_BACKUP_KEY);
+      if (rawBackup) {
+        const { uid, payload } = JSON.parse(rawBackup);
+        if (uid && payload) {
+          console.log('[PersistQueue] Network online: Flushing offline pending cloud backup...');
+          const { executeDualCloudBackup } = await import('./autoBackup');
+          const res = await executeDualCloudBackup(uid, payload);
+          if (res.success) {
+            localStorage.removeItem(PENDING_BACKUP_KEY);
+            console.log('[PersistQueue] Offline cloud backup flushed successfully to', res.provider);
+          }
         }
-        localStorage.removeItem(PENDING_SHARE_DELETES_KEY);
       }
+    } catch (err) {
+      console.warn('[PersistQueue] Error flushing offline backup:', err);
     }
-  } catch (err) {
-    console.warn('[PersistQueue] Error flushing offline share deletes:', err);
-  }
 
-  // 3. Flush offline pending share updates
-  try {
-    const rawShares = localStorage.getItem(PENDING_SHARES_KEY);
-    if (rawShares) {
-      const shares = JSON.parse(rawShares);
-      if (Array.isArray(shares) && shares.length > 0) {
-        console.log(`[PersistQueue] Network online: Flushing ${shares.length} offline pending share updates...`);
-        const { syncFolderToCloud } = await import('./shareFolders');
-        for (const folder of shares) {
-          await syncFolderToCloud(folder, true).catch((e) =>
-            console.warn('[PersistQueue] Share flush item note:', e)
-          );
+    // 2. Flush offline pending share deletions first
+    try {
+      const rawDeletes = localStorage.getItem(PENDING_SHARE_DELETES_KEY);
+      if (rawDeletes) {
+        const deleteIds: string[] = JSON.parse(rawDeletes);
+        if (Array.isArray(deleteIds) && deleteIds.length > 0) {
+          const { deleteShareFolder } = await import('./shareFolders');
+          for (const id of deleteIds) {
+            await deleteShareFolder(id).catch(() => {});
+          }
+          localStorage.removeItem(PENDING_SHARE_DELETES_KEY);
         }
-        localStorage.removeItem(PENDING_SHARES_KEY);
-        console.log('[PersistQueue] All offline pending shares flushed successfully');
       }
+    } catch (err) {
+      console.warn('[PersistQueue] Error flushing offline share deletes:', err);
     }
-  } catch (err) {
-    console.warn('[PersistQueue] Error flushing offline shares:', err);
-  }
+
+    // 3. Flush offline pending share updates
+    try {
+      const rawShares = localStorage.getItem(PENDING_SHARES_KEY);
+      if (rawShares) {
+        const shares = JSON.parse(rawShares);
+        if (Array.isArray(shares) && shares.length > 0) {
+          console.log(`[PersistQueue] Network online: Flushing ${shares.length} offline pending share updates...`);
+          const { syncFolderToCloud } = await import('./shareFolders');
+          for (const folder of shares) {
+            await syncFolderToCloud(folder, true).catch((e) =>
+              console.warn('[PersistQueue] Share flush item note:', e)
+            );
+          }
+          localStorage.removeItem(PENDING_SHARES_KEY);
+          console.log('[PersistQueue] All offline pending shares flushed successfully');
+        }
+      }
+    } catch (err) {
+      console.warn('[PersistQueue] Error flushing offline shares:', err);
+    }
+  })().finally(() => {
+    flushInFlightPromise = null;
+  });
+
+  return flushInFlightPromise;
 }
 
 // Automatically listen to 'online' event to flush all queued items immediately

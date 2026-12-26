@@ -20,12 +20,15 @@ const verPath = path.join(rootDir, 'version.json');
 const args = process.argv.slice(2);
 let explicitVersion = null;
 let explicitChannel = null;
+let bumpNative = false;
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--set' && args[i + 1]) {
     explicitVersion = args[++i];
   } else if (args[i] === '--channel' && args[i + 1]) {
     explicitChannel = args[++i];
+  } else if (args[i] === '--native') {
+    bumpNative = true;
   }
 }
 
@@ -53,20 +56,25 @@ if (!/^\d+\.\d+\.\d+$/.test(nextVersion)) {
 const channel = explicitChannel || ver.channel || 'beta';
 const isBeta = channel === 'beta';
 // When bumping the Beta, preserve the last known stableVersion (never overwrite it
-// with the beta patch number). Fall back to '2.2.0' — the official stable release.
+// with the beta patch number). Fall back to '2.4.0' — the official stable release.
 const stableVersion = isBeta
-  ? (ver.stableVersion || '2.3.0')
+  ? (ver.stableVersion || '2.4.0')
   : nextVersion;
 
 pkg.version = nextVersion;
 fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+
+const minNativeVersion = bumpNative
+  ? nextVersion
+  : (ver.minNativeVersion || nextVersion);
 
 const nextVerJson = {
   version: nextVersion,
   channel,
   isBeta,
   stableVersion,
+  minNativeVersion,
 };
 fs.writeFileSync(verPath, JSON.stringify(nextVerJson, null, 2) + '\n', 'utf8');
 
-console.log(`[version:bump] ${currentVersion} -> ${nextVersion} (channel=${channel}, stableVersion=${stableVersion})`);
+console.log(`[version:bump] ${currentVersion} -> ${nextVersion} (channel=${channel}, stableVersion=${stableVersion}, minNativeVersion=${minNativeVersion})`);

@@ -42,15 +42,6 @@ export function getActiveLanguage(): 'en' | 'ar' {
  * without touching localStorage or IndexedDB financial data, accounts, or settings.
  */
 export async function resetAppCacheSafely(): Promise<void> {
-  const isAr = getActiveLanguage() === 'ar';
-  const confirmMsg = isAr
-    ? 'هل أنت متأكد من رغبتك في إعادة تعيين ذاكرة التخزين المؤقت للتطبيق؟ لن يتم حذف أي من بياناتك المالية أو حساباتك المحفوظة.'
-    : 'Are you sure you want to reset the app cache? None of your financial data, accounts, or settings will be deleted.';
-
-  if (typeof window !== 'undefined' && !window.confirm(confirmMsg)) {
-    return;
-  }
-
   try {
     // 1. Unregister service workers
     if ('serviceWorker' in navigator) {

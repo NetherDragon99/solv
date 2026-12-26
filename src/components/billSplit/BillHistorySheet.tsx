@@ -42,7 +42,10 @@ export const BillHistorySheet: React.FC<BillHistorySheetProps> = ({
   };
 
   useEffect(() => {
-    if (isOpen) reload();
+    if (!isOpen) return;
+    reload();
+    window.addEventListener('bill_splits_updated', reload);
+    return () => window.removeEventListener('bill_splits_updated', reload);
   }, [isOpen]);
 
   useEffect(() => {

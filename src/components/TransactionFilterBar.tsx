@@ -16,6 +16,7 @@ import {
   PeriodFilterType,
 } from '../types';
 import { DateRangeCalendarModal } from './DateRangeCalendarModal';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 
 interface TransactionFilterBarProps {
   periodFilter: PeriodFilterType;
@@ -364,7 +365,7 @@ export const TransactionFilterBar: React.FC<TransactionFilterBarProps> = ({
 
       {/* Horizontal Removable Active Filter Chips */}
       {chips.length > 0 && (
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        <HorizontalScrollStrip className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {chips.map((chip) => (
             <button
               key={chip.id}
@@ -384,7 +385,7 @@ export const TransactionFilterBar: React.FC<TransactionFilterBarProps> = ({
             <RotateCcw className="w-3 h-3" />
             <span>{isArabic ? 'مسح الكل' : 'Clear All'}</span>
           </button>
-        </div>
+        </HorizontalScrollStrip>
       )}
 
       <DateRangeCalendarModal

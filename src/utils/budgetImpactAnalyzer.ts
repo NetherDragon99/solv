@@ -294,7 +294,14 @@ export function analyzeTransactionImpact(
     date: draft.date,
     accountId: draft.accountId,
     toAccountId: draft.toAccountId,
-    budgetPool: draft.type === 'expense' ? draft.budgetPool : draft.isSavingsAllocation ? 'savings' : undefined,
+    budgetPool:
+      draft.type === 'expense'
+        ? draft.budgetPool
+        : draft.type === 'transfer'
+        ? draft.isSavingsAllocation
+          ? 'savings'
+          : draft.budgetPool
+        : undefined,
     isSalary: draft.isSalary,
     isSavingsAllocation: draft.isSavingsAllocation,
     savingsWithdrawalChoice: draft.savingsWithdrawalChoice,
@@ -454,7 +461,12 @@ export function analyzeTransactionImpact(
           ? `عجز متوقع ${fmtShort(Math.abs(projectedCycleEndBalance), curr)}`
           : `-${fmtShort(Math.abs(projectedCycleEndBalance), curr)} likely short`;
     }
-  } else if (draft.type === 'transfer') {
+  } else if (
+    draft.type === 'transfer' &&
+    draft.budgetPool !== 'fixed' &&
+    draft.budgetPool !== 'outings' &&
+    draft.budgetPool !== 'oneoff'
+  ) {
     poolKey = 'transfer';
     poolLabel = draft.isSavingsAllocation
       ? getPoolDisplayName('savings', isAr)

@@ -620,7 +620,7 @@ const CalculatorViewBase: React.FC<{ isBarsVisible?: boolean }> = () => {
                     className="calc-history-item flex items-center justify-between p-2 md:p-3.5 rounded-xl md:rounded-2xl bg-zinc-900/70 hover:bg-zinc-850 cursor-pointer transition text-xs md:text-base font-mono border border-transparent"
                   >
                     <div className="text-zinc-400 truncate max-w-[180px] md:max-w-xs">{item.expression}</div>
-                    <div className="text-blue-400 font-bold">= {item.result.toLocaleString()}</div>
+                    <div className="text-blue-400 font-bold">= {item.result.toLocaleString(isArabic ? 'ar-EG' : 'en-US')}</div>
                   </div>
                 ))
               )}

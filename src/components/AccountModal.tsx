@@ -336,7 +336,7 @@ export const AccountModal: React.FC = () => {
               <option value="default">{t('useGlobalDefault')} ({settings.defaultMonthStartDay})</option>
               {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
                 <option key={d} value={d}>
-                  Day {d} of month
+                  {settings.language === 'ar' ? `اليوم ${d} من الشهر` : `Day ${d} of month`}
                 </option>
               ))}
             </select>
@@ -351,6 +351,8 @@ export const AccountModal: React.FC = () => {
               <div className="text-xs text-zinc-400 mt-0.5">
                 {isPrivate
                   ? t('privateAccountDesc')
+                  : settings.language === 'ar'
+                  ? 'مشمول في حسابات الرئيسية والإحصائيات'
                   : 'Included in Home & Insights calculations'}
               </div>
             </div>

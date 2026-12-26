@@ -1,5 +1,5 @@
 import React, { memo } from 'react';
-import { ArrowRight, Check, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, ArrowRight, Check, RefreshCw, Trash2 } from 'lucide-react';
 import { Account, Transaction } from '../types';
 import { formatCurrency } from '../utils/dateCycle';
 
@@ -42,23 +42,54 @@ function renderAccountIcon(icon?: string, name?: string, color?: string, default
   if (trimmedIcon) {
     return (
       <span
-        className="w-5 h-5 sm:w-6 sm:h-6 rounded-lg flex items-center justify-center text-xs shrink-0 select-none bg-zinc-900/80 border border-zinc-700/60 leading-none"
+        className="transfer-account-badge w-5 h-5 sm:w-6 sm:h-6 rounded-lg flex items-center justify-center text-xs shrink-0 select-none leading-none"
         style={color ? { borderColor: `${color}88` } : undefined}
       >
         {trimmedIcon}
       </span>
     );
   }
-  // Fallback for deleted accounts: first letter of fromAccountName/toAccountName
   const letter = (name || defaultLetter).trim().charAt(0).toUpperCase() || defaultLetter;
   return (
     <span
-      className="w-5 h-5 sm:w-6 sm:h-6 rounded-lg flex items-center justify-center text-[10px] sm:text-[11px] font-bold shrink-0 select-none bg-zinc-800 border border-zinc-700 text-zinc-200 leading-none"
+      className="transfer-account-badge w-5 h-5 sm:w-6 sm:h-6 rounded-lg flex items-center justify-center text-[10px] sm:text-[11px] font-bold shrink-0 select-none leading-none"
       style={color ? { borderColor: `${color}88` } : undefined}
     >
       {letter}
     </span>
   );
+}
+
+function getTransferPoolTag(
+  tx: Transaction,
+  isArabic: boolean
+): { label: string; className: string } | null {
+  const pool = tx.budgetPool;
+  if (pool === 'savings' || (!pool && tx.isSavingsAllocation)) {
+    return {
+      label: isArabic ? 'تحويش' : 'Savings',
+      className: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35',
+    };
+  }
+  if (pool === 'fixed') {
+    return {
+      label: isArabic ? 'التزامات' : 'Fixed',
+      className: 'bg-amber-500/15 text-amber-400 border-amber-500/35',
+    };
+  }
+  if (pool === 'outings') {
+    return {
+      label: isArabic ? 'خروجات' : 'Outings',
+      className: 'bg-purple-500/15 text-purple-400 border-purple-500/35',
+    };
+  }
+  if (pool === 'oneoff') {
+    return {
+      label: isArabic ? 'مرة واحدة' : 'One-Off',
+      className: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/35',
+    };
+  }
+  return null;
 }
 
 const TransferCardBase: React.FC<TransferCardProps> = ({
@@ -76,7 +107,6 @@ const TransferCardBase: React.FC<TransferCardProps> = ({
   isSelected = false,
   isMultiSelect = false,
   timeFormatted = '',
-  historicalBalances,
   authorBadge,
   canEdit = false,
   onDeleteClick,
@@ -105,34 +135,18 @@ const TransferCardBase: React.FC<TransferCardProps> = ({
   const effectiveToColor = toColor || toAccount?.color;
 
   const defaultTransferLabel = isArabic ? 'تحويل بين الحسابات' : 'Account Transfer';
-  const hasCustomDescription = Boolean(
-    transaction.description && transaction.description.trim() !== ''
-  );
+  const shortTransferBadge = isArabic ? 'تحويل' : 'Transfer';
+  const trimmedDescription = (transaction.description || '').trim();
+  const hasCustomDescription = trimmedDescription.length > 0;
+  const primaryTitle = hasCustomDescription ? trimmedDescription : defaultTransferLabel;
 
   const transferTitle = isArabic
     ? `من ${effectiveFromName} إلى ${effectiveToName}`
     : `From ${effectiveFromName} → To ${effectiveToName}`;
 
-  // Combined character length of both account names to intelligently preserve single-row layout
-  const combinedNamesLength = (effectiveFromName || '').length + (effectiveToName || '').length;
-  // If names are very short (<= 10 chars total), they fit side-by-side even on small screens.
-  // When longer or space is tight, mobile (< sm) omits names and displays icon-only with 'From'/'To'
-  // to strictly prevent multi-line vertical clutter, while wider screens (>= sm) show names cleanly truncated.
-  const isShortNamesOnMobile = combinedNamesLength <= 10;
+  const poolTag = getTransferPoolTag(transaction, isArabic);
 
-  // Dual Historical Balances resolution: check prop first, then transaction fields
-  const fromBalBefore = historicalBalances?.fromBalanceBefore ?? transaction.fromBalanceBefore;
-  const fromBalAfter = historicalBalances?.fromBalanceAfter ?? transaction.fromBalanceAfter;
-  const toBalBefore = historicalBalances?.toBalanceBefore ?? transaction.toBalanceBefore;
-  const toBalAfter = historicalBalances?.toBalanceAfter ?? transaction.toBalanceAfter;
-  const fromAccIcon = historicalBalances?.fromAccountIcon || effectiveFromIcon || '🏦';
-  const toAccIcon = historicalBalances?.toAccountIcon || effectiveToIcon || '🏦';
-  const fromAccName = historicalBalances?.fromAccountName || effectiveFromName;
-  const toAccName = historicalBalances?.toAccountName || effectiveToName;
-
-  const hasDualBalances =
-    (fromBalBefore !== undefined && fromBalAfter !== undefined) ||
-    (toBalBefore !== undefined && toBalAfter !== undefined);
+  const metaTimeOrDate = timeFormatted || transaction.date || '';
 
   return (
     <div
@@ -151,23 +165,40 @@ const TransferCardBase: React.FC<TransferCardProps> = ({
           handlers.onContextMenu(e);
         }
       }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          if (handlers?.onClick) {
+            handlers.onClick(e);
+          } else if (onClick) {
+            onClick();
+          }
+        }
+      }}
       role="button"
       tabIndex={0}
-      className={`tx-row-perf flex flex-col p-3 sm:p-3.5 rounded-2xl border transition cursor-pointer group select-none ${
+      className={`tx-row-perf relative overflow-hidden flex flex-col p-3 sm:p-3.5 ps-3.5 sm:ps-4 rounded-2xl border transition-colors cursor-pointer group select-none ${
         isSelected
           ? 'bg-emerald-950/35 border-emerald-500/80 shadow-md shadow-emerald-950/50'
-          : 'bg-zinc-900/90 hover:bg-zinc-800/90 border-zinc-800/80 active:scale-[0.99]'
+          : 'transfer-card active:scale-[0.99]'
       } ${className}`}
     >
-      {/* Top Main Section: Route Structure (Left) + Amount (Right) */}
-      <div className="flex items-center justify-between gap-2 sm:gap-2.5 w-full">
-        {/* Route Container + Checkbox with min-w-0 to prevent flex blowout */}
-        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 overflow-hidden">
+      {/* Subtle Leading Accent Bar for Instant Visual Recognition */}
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-y-0 start-0 w-[3.5px] ${
+          isSelected ? 'bg-emerald-500' : 'transfer-card-accent'
+        }`}
+      />
+
+      {/* Row 1: Prominent 44x44 Transfer Icon + Title/Metadata + Amount */}
+      <div className="flex items-center justify-between gap-2.5 w-full">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
           {/* Multi-Select Checkbox */}
           {isMultiSelect && (
             <div className="shrink-0 flex items-center">
               <div
-                className={`w-5 h-5 rounded-lg flex items-center justify-center transition border ${
+                className={`w-5 h-5 rounded-lg flex items-center justify-center transition-colors border ${
                   isSelected
                     ? 'bg-emerald-600 border-emerald-500 text-white'
                     : 'bg-zinc-950 border-zinc-700 text-transparent'
@@ -178,65 +209,61 @@ const TransferCardBase: React.FC<TransferCardProps> = ({
             </div>
           )}
 
-          {/* Strict single-line horizontal route (never breaks or wraps vertically) */}
-          <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap min-w-0 flex-1 overflow-hidden">
-            {/* Source Account (From) Pill */}
-            <div
-              className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-xl bg-blue-500/10 border border-blue-500/25 min-w-0 shrink"
-              style={effectiveFromColor ? { borderColor: `${effectiveFromColor}66` } : undefined}
-              title={effectiveFromName}
-            >
-              <span className="text-[10px] font-bold uppercase tracking-wider text-blue-400 shrink-0">
-                {isArabic ? 'من' : 'From'}
+          {/* Large 44x44 Leading Icon Tile — Exact Scale Alignment with Expense/Income Cards */}
+          <div className="transfer-card-icon w-11 h-11 rounded-2xl flex items-center justify-center shrink-0">
+            <ArrowLeftRight className="w-5 h-5 stroke-[2.25]" />
+          </div>
+
+          {/* Center Title, Badges & Time */}
+          <div className="min-w-0 flex-1 text-start">
+            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+              <span className="text-sm font-bold text-white line-clamp-1 break-words group-hover:text-sky-300 transition-colors">
+                {primaryTitle}
               </span>
-              {renderAccountIcon(effectiveFromIcon, effectiveFromName, effectiveFromColor, 'S')}
-              {isShortNamesOnMobile ? (
-                <span className="text-xs sm:text-sm font-bold text-white truncate max-w-[65px] sm:max-w-[130px] leading-tight">
-                  {effectiveFromName}
+
+              {hasCustomDescription && (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-300 border border-sky-400/30 shrink-0">
+                  {shortTransferBadge}
                 </span>
-              ) : (
-                <span className="hidden sm:inline text-xs sm:text-sm font-bold text-white truncate max-w-[110px] md:max-w-[170px] leading-tight">
-                  {effectiveFromName}
+              )}
+
+              {poolTag && (
+                <span
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${poolTag.className}`}
+                >
+                  {poolTag.label}
+                </span>
+              )}
+
+              {Boolean(transaction.isFromRecurring || transaction.recurringRuleId) && (
+                <span
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0"
+                  title={isArabic ? 'معاملة متكررة تلقائياً' : 'Automated Recurring'}
+                >
+                  <RefreshCw className="w-2.5 h-2.5 shrink-0" />
+                  <span className="text-[9px]">{isArabic ? 'دورية' : 'Recurring'}</span>
                 </span>
               )}
             </div>
 
-            {/* Directional Arrow Indicator (Flipped in RTL) */}
-            <div className="w-5 h-5 rounded-full bg-blue-500/20 border border-blue-500/30 text-blue-400 flex items-center justify-center shrink-0 shadow-sm">
-              <ArrowRight className="w-3 h-3 stroke-[2.5] rtl:rotate-180 transition-transform" />
-            </div>
-
-            {/* Destination Account (To) Pill */}
-            <div
-              className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/25 min-w-0 shrink"
-              style={effectiveToColor ? { borderColor: `${effectiveToColor}66` } : undefined}
-              title={effectiveToName}
-            >
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 shrink-0">
-                {isArabic ? 'إلى' : 'To'}
-              </span>
-              {renderAccountIcon(effectiveToIcon, effectiveToName, effectiveToColor, 'D')}
-              {isShortNamesOnMobile ? (
-                <span className="text-xs sm:text-sm font-bold text-white truncate max-w-[65px] sm:max-w-[130px] leading-tight">
-                  {effectiveToName}
-                </span>
-              ) : (
-                <span className="hidden sm:inline text-xs sm:text-sm font-bold text-white truncate max-w-[110px] md:max-w-[170px] leading-tight">
-                  {effectiveToName}
+            <div className="mt-0.5 text-xs text-zinc-400 flex items-center gap-1.5 flex-wrap min-w-0">
+              {metaTimeOrDate && (
+                <span className="font-mono tabular-nums text-[11px] text-zinc-400">
+                  {metaTimeOrDate}
                 </span>
               )}
+              {authorBadge}
             </div>
           </div>
         </div>
 
-        {/* Right Section: Formatted Amount (Always 100% visible, never clipped) + Actions */}
-        <div className="flex flex-col items-end shrink-0 text-right rtl:text-left ps-1">
+        {/* End Section: Formatted Transfer Amount (Always 100% Visible) + Optional Delete */}
+        <div className="flex flex-col items-end shrink-0 text-end ps-1">
           <div className="flex items-center gap-1.5">
-            <div className="text-sm sm:text-base font-mono font-bold text-blue-400 shrink-0 min-w-fit">
+            <div className="text-sm sm:text-base font-mono tabular-nums font-bold text-sky-400 shrink-0 min-w-fit">
               {formatCurrency(transaction.amount, currencySymbol, isArabic ? 'ar' : 'en')}
             </div>
 
-            {/* Optional Delete Button (Used in ShareDetailView) */}
             {canEdit && onDeleteClick && !isMultiSelect && (
               <button
                 type="button"
@@ -246,7 +273,7 @@ const TransferCardBase: React.FC<TransferCardProps> = ({
                   e.stopPropagation();
                   onDeleteClick(transaction, transferTitle, '⇄');
                 }}
-                className="p-1 rounded-lg hover:bg-red-500/20 text-zinc-500 hover:text-red-400 transition cursor-pointer shrink-0"
+                className="p-1 rounded-lg hover:bg-red-500/20 text-zinc-500 hover:text-red-400 transition-colors cursor-pointer shrink-0"
                 title={isArabic ? 'حذف المعاملة' : 'Delete Transaction'}
                 aria-label={isArabic ? 'حذف' : 'Delete'}
               >
@@ -256,7 +283,7 @@ const TransferCardBase: React.FC<TransferCardProps> = ({
           </div>
 
           {Boolean(transaction.transferFee && transaction.transferFee > 0) && (
-            <span className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35 shrink-0">
+            <span className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35 shrink-0">
               <span>
                 {isArabic
                   ? `+ رسوم: ${formatCurrency(transaction.transferFee!, currencySymbol, 'ar')}`
@@ -267,87 +294,46 @@ const TransferCardBase: React.FC<TransferCardProps> = ({
         </div>
       </div>
 
-      {/* Subtitle / Metadata Row: Category/Title, Custom Note, Time, Recurring badge */}
-      <div className="mt-2 text-xs text-zinc-400 flex flex-wrap items-center gap-1.5 min-w-0 leading-normal">
-        <span className="inline-flex items-center gap-1 text-blue-400 font-semibold text-[11px] sm:text-xs">
-          <span>⇄</span>
-          <span>{defaultTransferLabel}</span>
-        </span>
-
-        {!isShortNamesOnMobile && !hasCustomDescription && !hasDualBalances && (
-          <>
-            <span className="text-zinc-600 sm:hidden">•</span>
-            <span className="text-zinc-400 sm:hidden font-medium truncate max-w-[200px]">
-              {transferTitle}
-            </span>
-          </>
-        )}
-
-        {hasCustomDescription && (
-          <>
-            <span className="text-zinc-600">•</span>
-            <span className="text-zinc-300 break-words font-medium line-clamp-2">
-              {transaction.description}
-            </span>
-          </>
-        )}
-
-        {timeFormatted && (
-          <>
-            <span className="text-zinc-600">•</span>
-            <span className="font-mono text-zinc-400 text-[11px]">{timeFormatted}</span>
-          </>
-        )}
-
-        {Boolean(transaction.isFromRecurring || transaction.recurringRuleId) && (
-          <span
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0"
-            title={isArabic ? 'معاملة متكررة تلقائياً' : 'Automated Recurring'}
-          >
-            <RefreshCw className="w-2.5 h-2.5 shrink-0" />
-            <span className="text-[9px]">{isArabic ? 'دورية' : 'Recurring'}</span>
+      {/* Row 2: Full-Width Transfer Route Strip (Both Accounts Always Clearly Visible) */}
+      <div className="transfer-route-strip mt-2.5 p-1.5 rounded-xl flex items-center gap-1.5 sm:gap-2 w-full min-w-0">
+        {/* Source Account (From) */}
+        <div
+          className="transfer-route-from flex items-center gap-1.5 px-2 py-1 rounded-lg min-w-0 flex-1"
+          style={effectiveFromColor ? { borderColor: `${effectiveFromColor}66` } : undefined}
+          title={effectiveFromName}
+        >
+          <span className="text-[10px] font-bold text-sky-400 shrink-0">
+            {isArabic ? 'من' : 'From'}
           </span>
-        )}
-
-        {authorBadge}
-      </div>
-
-      {/* Dual Balances (Before → After for both accounts) */}
-      {hasDualBalances && (
-        <div className="mt-2 pt-2 border-t border-zinc-800/60 flex flex-wrap items-center gap-1.5 sm:gap-2.5 text-[10px] font-mono w-full">
-          {fromBalBefore !== undefined && fromBalAfter !== undefined && (
-            <div className="flex items-center gap-1 bg-zinc-950/90 border border-zinc-800/80 px-2 py-0.5 rounded-lg max-w-full min-w-0 break-words">
-              <span className="text-xs shrink-0">{fromAccIcon}</span>
-              <span className="font-semibold text-zinc-300 truncate max-w-[85px] sm:max-w-[120px]">
-                {fromAccName}:
-              </span>
-              <span className="text-zinc-400">
-                {formatCurrency(fromBalBefore, currencySymbol, isArabic ? 'ar' : 'en')}
-              </span>
-              <span className="text-red-400 font-bold rtl:rotate-180">→</span>
-              <span className="font-bold text-red-400">
-                {formatCurrency(fromBalAfter, currencySymbol, isArabic ? 'ar' : 'en')}
-              </span>
-            </div>
-          )}
-
-          {toBalBefore !== undefined && toBalAfter !== undefined && (
-            <div className="flex items-center gap-1 bg-zinc-950/90 border border-zinc-800/80 px-2 py-0.5 rounded-lg max-w-full min-w-0 break-words">
-              <span className="text-xs shrink-0">{toAccIcon}</span>
-              <span className="font-semibold text-zinc-300 truncate max-w-[85px] sm:max-w-[120px]">
-                {toAccName}:
-              </span>
-              <span className="text-zinc-400">
-                {formatCurrency(toBalBefore, currencySymbol, isArabic ? 'ar' : 'en')}
-              </span>
-              <span className="text-emerald-400 font-bold rtl:rotate-180">→</span>
-              <span className="font-bold text-emerald-400">
-                {formatCurrency(toBalAfter, currencySymbol, isArabic ? 'ar' : 'en')}
-              </span>
-            </div>
-          )}
+          {renderAccountIcon(effectiveFromIcon, effectiveFromName, effectiveFromColor, 'S')}
+          <span className="text-xs font-semibold text-white truncate min-w-0 leading-tight">
+            {effectiveFromName}
+          </span>
         </div>
-      )}
+
+        {/* Directional Arrow Connector (Mirrored Automatically in RTL) */}
+        <div
+          aria-hidden="true"
+          className="transfer-route-arrow w-6 h-6 rounded-full flex items-center justify-center shrink-0 shadow-sm"
+        >
+          <ArrowRight className="w-3.5 h-3.5 stroke-[2.5] rtl:rotate-180 transition-transform" />
+        </div>
+
+        {/* Destination Account (To) */}
+        <div
+          className="transfer-route-to flex items-center gap-1.5 px-2 py-1 rounded-lg min-w-0 flex-1"
+          style={effectiveToColor ? { borderColor: `${effectiveToColor}66` } : undefined}
+          title={effectiveToName}
+        >
+          <span className="text-[10px] font-bold text-emerald-400 shrink-0">
+            {isArabic ? 'إلى' : 'To'}
+          </span>
+          {renderAccountIcon(effectiveToIcon, effectiveToName, effectiveToColor, 'D')}
+          <span className="text-xs font-semibold text-white truncate min-w-0 leading-tight">
+            {effectiveToName}
+          </span>
+        </div>
+      </div>
     </div>
   );
 };

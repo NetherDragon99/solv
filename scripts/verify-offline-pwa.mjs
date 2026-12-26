@@ -98,8 +98,18 @@ function verifyTarget(dirPath, isBeta) {
   if (!urlsList.some((u) => u.startsWith('assets/') && u.endsWith('.css'))) {
     fail(label, 'No bundled CSS files under assets/ found in precacheAndRoute.');
   }
-  if (!urlsList.some((u) => /^assets\/BillSplitPage.*\.js$/i.test(u))) {
-    fail(label, 'BillSplitPage lazy chunk is missing from precacheAndRoute — offline Bill Split would fail on first open!');
+  const hasBillSplitChunk = urlsList.some((u) => /^assets\/BillSplitPage.*\.js$/i.test(u));
+  const hasMainIndexBundlingBillSplit = urlsList.some((u) => {
+    if (!/^assets\/index-.*\.js$/i.test(u)) return false;
+    try {
+      const content = fs.readFileSync(path.join(absDir, u), 'utf8');
+      return content.includes('billFrozenSnapshotBanner');
+    } catch {
+      return false;
+    }
+  });
+  if (!hasBillSplitChunk && !hasMainIndexBundlingBillSplit) {
+    fail(label, 'BillSplitPage is neither eagerly bundled in precached index-*.js nor precached as a lazy chunk — offline Bill Split would fail!');
   }
   if (!urlsList.some((u) => /^assets\/BillSplitGuestView.*\.js$/i.test(u))) {
     fail(label, 'BillSplitGuestView lazy chunk is missing from precacheAndRoute — offline Guest View would fail on first open!');

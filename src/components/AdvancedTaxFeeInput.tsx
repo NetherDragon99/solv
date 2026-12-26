@@ -215,7 +215,7 @@ export const AdvancedTaxFeeInput: React.FC<AdvancedTaxFeeInputProps> = ({
             <span className="text-[11px] font-semibold text-zinc-300">
               {isTransfer
                 ? t('manualFeeInputLabel')
-                : (t('manualTaxInputLabel') || t('manualFeeInputLabel'))}
+                : t('manualTaxInputLabel')}
             </span>
 
             {/* Toggle Currency vs Percent */}

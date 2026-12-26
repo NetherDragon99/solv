@@ -4,6 +4,7 @@
  */
 
 import { Account, Transaction, Category } from '../types';
+import { getPublicAppBaseUrl } from './channel';
 
 export interface CustomShareBundle {
   type: 'custom_share_bundle';
@@ -20,8 +21,7 @@ export interface CustomShareBundle {
  * Builds universal share URL that always resolves on GitHub Pages, localhost, and custom domains
  */
 export function buildShareUrl(params: { sharedAccountId?: string; sharedData?: string }): string {
-  if (typeof window === 'undefined') return '';
-  const url = new URL(window.location.origin + window.location.pathname);
+  const url = new URL(getPublicAppBaseUrl());
   if (params.sharedAccountId) {
     url.searchParams.set('sharedAccountId', params.sharedAccountId);
   }

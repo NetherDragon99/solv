@@ -11,6 +11,7 @@ import {
   mergeCloudClaimsIntoItem,
 } from './billSplitEngine';
 import { deleteBillSession } from './billSplitStore';
+import { getPublicAppBaseUrl } from './channel';
 import { auth, ensureFirebaseAuth, rtdb } from './firebase';
 
 const initializedCloudBills = new Set<string>();
@@ -107,8 +108,7 @@ function stripUndefined<T>(val: T): T {
 }
 
 export function getLiveBillShareUrl(billId: string): string {
-  if (typeof window === 'undefined') return `?bill=${encodeURIComponent(billId)}`;
-  const url = new URL(window.location.origin + window.location.pathname);
+  const url = new URL(getPublicAppBaseUrl());
   url.searchParams.set('bill', billId);
   return url.toString();
 }

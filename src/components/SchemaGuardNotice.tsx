@@ -37,7 +37,7 @@ export const SchemaGuardNotice: React.FC = () => {
   return (
     <div
       dir={isAr ? 'rtl' : 'ltr'}
-      className="min-h-screen bg-[#090d16] text-white flex flex-col items-center justify-center p-6 text-center select-none"
+      className="min-h-[100dvh] bg-[#090d16] text-white flex flex-col items-center justify-center p-6 text-center select-none"
     >
       <div className="max-w-md w-full bg-[#111827] border border-amber-500/30 rounded-3xl p-6 sm:p-8 shadow-2xl shadow-black/80 flex flex-col items-center relative overflow-hidden">
         {/* Subtle decorative glow */}

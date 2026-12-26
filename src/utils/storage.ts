@@ -9,7 +9,11 @@ import { debouncedPersist } from './persistQueue';
 import { loadRecurringTransactions, migrateRecurringRule } from './recurring';
 import { writeCurrentSchemaVersion } from './schemaGuard';
 import { formatVersionLabel, CURRENT_APP_VERSION } from './versionChecker';
+import { saveJsonFilePlatform } from '../platform/nativeShare';
 import { loadBillSplitBundle, importBillSplitBundle } from './billSplitStore';
+import { loadProductCatalogSync, importProductCatalogBundle, ProductCatalogBundle } from './cameraCatalog';
+import { loadSmsInboxSync, importSmsInboxBundle, SmsInboxStorageBundle } from './smsInboxStore';
+import { sortAccountsByOrder, sortCategoriesByOrder } from './ordering';
 import {
   loadMyShareFolders,
   saveMyShareFolders,
@@ -71,8 +75,12 @@ export function loadInitialData(): AppData {
       transactions = feeMigration.transactions;
     }
 
-    // Always ensure balances accurately match transaction history
-    accounts = syncAllAccountBalances(accounts, transactions);
+    // Always ensure balances accurately match transaction history & preserve custom user order
+    accounts = sortAccountsByOrder(
+      syncAllAccountBalances(accounts, transactions),
+      settings.accountOrder
+    );
+    categories = sortCategoriesByOrder(categories, settings.categoryOrder);
 
     return { accounts, categories, transactions, settings };
   } catch (error) {
@@ -118,26 +126,34 @@ export function saveSettings(settings: AppSettings): void {
 /**
  * Exports full app data as a downloadable JSON file
  */
-export function exportAllDataAsJSON(data: AppData & { recurringTransactions?: RecurringTransaction[]; billSplitData?: BillSplitStorageBundle }): void {
+export function exportAllDataAsJSON(
+  data: AppData & {
+    recurringTransactions?: RecurringTransaction[];
+    billSplitData?: BillSplitStorageBundle;
+    productCatalog?: ProductCatalogBundle;
+    smsInboxData?: SmsInboxStorageBundle;
+    sharedSpaces?: { myFolders: ShareFolder[]; receivedFolders: ShareFolder[] };
+  }
+): void {
   const recurring = (data.recurringTransactions || loadRecurringTransactions()).map(migrateRecurringRule);
   const exportPayload = {
     version: CURRENT_APP_VERSION,
     versionLabel: formatVersionLabel(CURRENT_APP_VERSION),
+    appName: 'solv',
     exportDate: new Date().toISOString(),
     ...data,
     recurringTransactions: recurring,
     billSplitData: data.billSplitData || loadBillSplitBundle(),
+    productCatalog: data.productCatalog || loadProductCatalogSync(),
+    smsInboxData: data.smsInboxData || loadSmsInboxSync(),
+    sharedSpaces: data.sharedSpaces || {
+      myFolders: loadMyShareFolders(),
+      receivedFolders: loadReceivedShareFolders(),
+    },
   };
   const jsonStr = JSON.stringify(exportPayload, null, 2);
-  const blob = new Blob([jsonStr], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `finance_tracker_backup_${new Date().toISOString().slice(0, 10)}.json`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const fileName = `solv_backup_${new Date().toISOString().slice(0, 10)}.json`;
+  void saveJsonFilePlatform(jsonStr, fileName);
 }
 
 /**
@@ -156,16 +172,9 @@ export function exportAccountAsJSON(account: Account, allTransactions: Transacti
     transactions: accountTransactions,
   };
   const jsonStr = JSON.stringify(payload, null, 2);
-  const blob = new Blob([jsonStr], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  const safeName = account.name.toLowerCase().replace(/[^a-z0-9]/g, '_');
-  a.download = `account_${safeName}_${new Date().toISOString().slice(0, 10)}.json`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const safeName = account.name.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]/gi, '_');
+  const fileName = `solv_account_${safeName}_${new Date().toISOString().slice(0, 10)}.json`;
+  void saveJsonFilePlatform(jsonStr, fileName);
 }
 
 export interface ParsedBackupPreview {
@@ -180,6 +189,8 @@ export interface ParsedBackupPreview {
   recurringCount?: number;
   budgetsCount: number;
   sharedSpacesCount: number;
+  hasSettings?: boolean;
+  addonsCount?: number;
   rawPayload?: any;
 }
 
@@ -189,6 +200,8 @@ export interface CustomImportConfig {
   importTransactions: boolean;
   importBudgets: boolean;
   importSharedSpaces: boolean;
+  importSettings?: boolean;
+  importAddons?: boolean;
   mode: 'merge' | 'replace';
 }
 
@@ -197,12 +210,15 @@ export interface CustomImportResult {
   updatedCategories: Category[];
   updatedTransactions: Transaction[];
   updatedRecurring?: RecurringTransaction[];
+  updatedSettings?: AppSettings;
   importedCounts: {
     accounts: number;
     categories: number;
     transactions: number;
     budgets: number;
     sharedSpaces: number;
+    settings?: number;
+    addons?: number;
   };
 }
 
@@ -277,6 +293,18 @@ export function parseBackupFile(jsonString: string): ParsedBackupPreview {
       sharedSpacesCount = myCount + recvCount;
     }
 
+    const hasSettings = Boolean(parsed.settings && typeof parsed.settings === 'object');
+    const catalogCount = parsed.productCatalog?.itemsByCode
+      ? Object.keys(parsed.productCatalog.itemsByCode).length
+      : 0;
+    const smsCount =
+      (Array.isArray(parsed.smsInboxData?.watchedSenders) ? parsed.smsInboxData.watchedSenders.length : 0) +
+      (Array.isArray(parsed.smsInboxData?.messages) ? parsed.smsInboxData.messages.length : 0);
+    const billCount =
+      (Array.isArray(parsed.billSplitData?.sessions) ? parsed.billSplitData.sessions.length : 0) +
+      (Array.isArray(parsed.billSplitData?.friends) ? parsed.billSplitData.friends.length : 0);
+    const addonsCount = catalogCount + smsCount + billCount;
+
     return {
       valid: true,
       version: parsed.version,
@@ -288,6 +316,8 @@ export function parseBackupFile(jsonString: string): ParsedBackupPreview {
       recurringCount,
       budgetsCount,
       sharedSpacesCount,
+      hasSettings,
+      addonsCount,
       rawPayload: parsed,
     };
   } catch (err: any) {
@@ -320,12 +350,15 @@ export function executeCustomDataImport(
   let finalCategories = [...currentState.categories];
   let finalTransactions = [...currentState.transactions];
   let finalRecurring = currentState.recurringTransactions ? [...currentState.recurringTransactions] : [];
+  let finalSettings: AppSettings = { ...currentState.settings };
 
   let importedAccountsCount = 0;
   let importedCategoriesCount = 0;
   let importedTransactionsCount = 0;
   let importedBudgetsCount = 0;
   let importedSharedSpacesCount = 0;
+  let importedSettingsCount = 0;
+  let importedAddonsCount = 0;
 
   // 1. ACCOUNTS IMPORT
   if (config.importAccounts) {
@@ -541,18 +574,72 @@ export function executeCustomDataImport(
     } catch {}
   }
 
-  // 4b. BILL SPLITS IMPORT (Preserves history, drafts, friends & groups)
-  if (payload.billSplitData && typeof payload.billSplitData === 'object') {
-    importBillSplitBundle(payload.billSplitData, config.mode);
+  // 4b. SETTINGS, SMART BUDGET & CUSTOM ORDERING IMPORT
+  if (config.importSettings !== false && payload.settings && typeof payload.settings === 'object') {
+    const { joinBeta: _localBetaIgnored, ...safeIncomingSettings } = payload.settings as AppSettings;
+    if (config.mode === 'replace') {
+      finalSettings = {
+        ...DEFAULT_SETTINGS,
+        ...safeIncomingSettings,
+        joinBeta: currentState.settings.joinBeta,
+        userProfile: safeIncomingSettings.userProfile
+          ? { ...currentState.settings.userProfile, ...safeIncomingSettings.userProfile }
+          : currentState.settings.userProfile,
+      };
+    } else {
+      finalSettings = {
+        ...finalSettings,
+        ...safeIncomingSettings,
+        joinBeta: currentState.settings.joinBeta,
+        accountOrder:
+          Array.isArray(safeIncomingSettings.accountOrder) && safeIncomingSettings.accountOrder.length > 0
+            ? safeIncomingSettings.accountOrder
+            : finalSettings.accountOrder,
+        categoryOrder:
+          Array.isArray(safeIncomingSettings.categoryOrder) && safeIncomingSettings.categoryOrder.length > 0
+            ? safeIncomingSettings.categoryOrder
+            : finalSettings.categoryOrder,
+        smartBudget: safeIncomingSettings.smartBudget || finalSettings.smartBudget,
+        userProfile: safeIncomingSettings.userProfile
+          ? { ...finalSettings.userProfile, ...safeIncomingSettings.userProfile }
+          : finalSettings.userProfile,
+      };
+    }
+    importedSettingsCount = 1;
+  } else {
+    // Even if user unchecked settings, preserve explicit accountOrder/categoryOrder if importing those sections in replace mode
+    if (config.importAccounts && Array.isArray(payload.settings?.accountOrder)) {
+      finalSettings = { ...finalSettings, accountOrder: payload.settings.accountOrder };
+    }
+    if (config.importCategories && Array.isArray(payload.settings?.categoryOrder)) {
+      finalSettings = { ...finalSettings, categoryOrder: payload.settings.categoryOrder };
+    }
   }
 
-  // 5. ACCURATE BALANCE RECALCULATION
-  finalAccounts = syncAllAccountBalances(finalAccounts, finalTransactions);
+  // 4c. ADD-ONS IMPORT (Bill Splits, Camera Product Catalog, Device Messages / Watched Senders)
+  const shouldImportAddons = config.importAddons !== false;
+  if (shouldImportAddons && payload.billSplitData && typeof payload.billSplitData === 'object') {
+    importedAddonsCount += importBillSplitBundle(payload.billSplitData, config.mode);
+  }
+  if (shouldImportAddons && payload.productCatalog && typeof payload.productCatalog === 'object') {
+    importedAddonsCount += importProductCatalogBundle(payload.productCatalog, config.mode);
+  }
+  if (shouldImportAddons && payload.smsInboxData && typeof payload.smsInboxData === 'object') {
+    importedAddonsCount += importSmsInboxBundle(payload.smsInboxData, config.mode);
+  }
+
+  // 5. ACCURATE BALANCE RECALCULATION & CUSTOM ORDER RESTORATION
+  finalAccounts = sortAccountsByOrder(
+    syncAllAccountBalances(finalAccounts, finalTransactions),
+    finalSettings.accountOrder
+  );
+  finalCategories = sortCategoriesByOrder(finalCategories, finalSettings.categoryOrder);
 
   // 6. IMMEDIATE STORAGE & INDEXEDDB SYNCHRONIZATION
   writeNow(ACCOUNTS_KEY, 'accounts', finalAccounts);
   writeNow(CATEGORIES_KEY, 'categories', finalCategories);
   writeNow(TRANSACTIONS_KEY, 'transactions', finalTransactions);
+  writeNow(SETTINGS_KEY, 'settings', finalSettings);
   if (finalRecurring.length > 0) {
     try {
       localStorage.setItem('pwa_finance_recurring_transactions', JSON.stringify(finalRecurring));
@@ -563,7 +650,7 @@ export function executeCustomDataImport(
     accounts: finalAccounts,
     categories: finalCategories,
     transactions: finalTransactions,
-    settings: currentState.settings,
+    settings: finalSettings,
   });
 
   return {
@@ -571,12 +658,15 @@ export function executeCustomDataImport(
     updatedCategories: finalCategories,
     updatedTransactions: finalTransactions,
     updatedRecurring: finalRecurring,
+    updatedSettings: finalSettings,
     importedCounts: {
       accounts: importedAccountsCount,
       categories: importedCategoriesCount,
       transactions: importedTransactionsCount,
       budgets: importedBudgetsCount,
       sharedSpaces: importedSharedSpacesCount,
+      settings: importedSettingsCount,
+      addons: importedAddonsCount,
     },
   };
 }

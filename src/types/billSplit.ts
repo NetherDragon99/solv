@@ -134,6 +134,10 @@ export interface BillSplitStorageBundle {
   friends: SavedBillFriend[];
   groups: SavedBillGroup[];
   defaultPaymentInfo: BillPaymentInfo;
+  updatedAt?: number;
+  deletedSessionIds?: Record<string, number>;
+  deletedFriendIds?: Record<string, number>;
+  deletedGroupIds?: Record<string, number>;
 }
 
 export interface TransactionBillSplitRef {

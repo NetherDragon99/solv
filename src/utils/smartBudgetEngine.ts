@@ -73,8 +73,11 @@ export function isSavingsTransaction(
     }
   }
 
-  // (a) Transfer with Savings / Investment Allocation toggle enabled
+  // (a) Transfer explicit user choice: ALWAYS wins over account roles / category labels
   if (tx.type === 'transfer' || Boolean(tx.toAccountId)) {
+    if (tx.isSavingsAllocation === false) {
+      return false;
+    }
     if (
       tx.isSavingsAllocation === true ||
       (tx as any).isSavings === true ||
@@ -83,6 +86,8 @@ export function isSavingsTransaction(
     ) {
       return true;
     }
+    // Transfers without an explicit savings toggle do not fall back to fuzzy category matching
+    return false;
   }
 
   // (b) Explicit savings flag
@@ -117,8 +122,7 @@ export function isSavingsTransaction(
       note.includes('ادخار') ||
       note.includes('توفير') ||
       note.includes('استثمار') ||
-      note.includes('invest') ||
-      tx.type === 'transfer'
+      note.includes('invest')
     ) {
       return true;
     }
@@ -127,10 +131,22 @@ export function isSavingsTransaction(
   return false;
 }
 
+export function getExplicitTransferSpendingPool(
+  tx: Transaction
+): 'fixed' | 'outings' | 'oneoff' | null {
+  if (!tx) return null;
+  const rawPool = tx.budgetPool as string | undefined;
+  if (rawPool === 'fixed') return 'fixed';
+  if (rawPool === 'outings') return 'outings';
+  if (rawPool === 'oneoff' || rawPool === 'emergency') return 'oneoff';
+  return null;
+}
+
 export function getTransactionBudgetPool(
   tx: Transaction,
   fixedCategoryIds?: string[],
-  categories?: any[]
+  categories?: any[],
+  categoryPoolMap?: Record<string, ExpenseBudgetPool>
 ): 'savings' | 'fixed' | 'outings' | 'daily' | 'oneoff' | null {
   if (!tx) return null;
   if (tx.isAdjustment || tx.isUneditable) return null;
@@ -142,8 +158,10 @@ export function getTransactionBudgetPool(
     return null;
   }
 
-  // Transfers belong to savings ONLY when flagged as savings
+  // Transfers: explicit spending pool (fixed/outings/oneoff) or savings ALWAYS wins
   if (tx.type === 'transfer' || Boolean(tx.toAccountId)) {
+    const explicitTransferPool = getExplicitTransferSpendingPool(tx);
+    if (explicitTransferPool) return explicitTransferPool;
     return isSavingsTransaction(tx, categories, fixedCategoryIds) ? 'savings' : null;
   }
 
@@ -160,7 +178,15 @@ export function getTransactionBudgetPool(
     return 'savings';
   }
 
-  // 3. Recurring generated or in fixedCategoryIds
+  // 3. Linked Category -> Pool mapping (from Category Expected Spend Smart Budget toggle)
+  if (tx.categoryId && categoryPoolMap && categoryPoolMap[tx.categoryId]) {
+    const mapped = categoryPoolMap[tx.categoryId];
+    if (mapped === 'fixed' || mapped === 'outings' || mapped === 'oneoff' || mapped === 'daily' || mapped === 'savings') {
+      return mapped;
+    }
+  }
+
+  // 4. Recurring generated or in fixedCategoryIds
   const fixedSet = new Set(fixedCategoryIds || []);
   if (
     tx.isFromRecurring ||
@@ -170,7 +196,7 @@ export function getTransactionBudgetPool(
     return 'fixed';
   }
 
-  // 4. Default for expense transactions
+  // 5. Default for expense transactions
   if (tx.type === 'expense') {
     return 'daily';
   }
@@ -243,6 +269,7 @@ export interface SmartBudgetConfig {
   savings?: SavingsConfig;
   plannedFixedObligations?: number;
   fixedCategoryIds?: string[];
+  categoryPoolMap?: Record<string, ExpenseBudgetPool>;
   outingsBudget?: number;
   oneOffBudget?: number;
   oneOffFundingSource?: OneOffFundingSource;
@@ -921,19 +948,33 @@ export function evaluateSmartBudget(
         if (fromIsLinked && embeddedFeeMinor > 0) {
           trackedBudgetOutflowsFromLinkedMinor += embeddedFeeMinor;
         }
-        if (
-          fromIsLinked &&
-          !toIsLinked &&
-          isSavingsTransaction(tx, undefined, effectiveConfig.fixedCategoryIds)
-        ) {
+        const fromAcc = accountMap.get(tx.accountId);
+        const toAcc = accountMap.get(tx.toAccountId);
+        const fromIncluded = isIncludedBudgetAccount(fromAcc);
+        const toIncluded = isIncludedBudgetAccount(toAcc);
+        const toRole = toAcc?.accountRole || 'spending';
+        const explicitTransferPool = getExplicitTransferSpendingPool(tx);
+        const isExplicitSavings =
+          !explicitTransferPool &&
+          (tx.isSavingsAllocation === true ||
+            (tx as any).isSavings === true ||
+            (tx as any).isSaving === true ||
+            (tx.budgetPool as string) === 'savings');
+        const isLegacyAutoExternalSavings =
+          !explicitTransferPool &&
+          tx.isSavingsAllocation === undefined &&
+          !tx.budgetPool &&
+          fromIncluded &&
+          !toIncluded &&
+          isSavingsOrInvestmentRole(toRole);
+        const isSavingsDeposit =
+          tx.isSavingsAllocation !== false && (isExplicitSavings || isLegacyAutoExternalSavings);
+
+        if (fromIsLinked && !toIsLinked && (isSavingsDeposit || Boolean(explicitTransferPool))) {
           trackedBudgetOutflowsFromLinkedMinor += principalMinor;
         }
-        // Track non-savings shifts between Excluded and Included accounts for badge telemetry
-        if (!isSavingsTransaction(tx, undefined, effectiveConfig.fixedCategoryIds)) {
-          const fromAcc = accountMap.get(tx.accountId);
-          const toAcc = accountMap.get(tx.toAccountId);
-          const fromIncluded = isIncludedBudgetAccount(fromAcc);
-          const toIncluded = isIncludedBudgetAccount(toAcc);
+        // Track non-savings/non-pool shifts between Excluded and Included accounts for badge telemetry
+        if (!isSavingsDeposit && !explicitTransferPool) {
           if (!fromIncluded && toIsLinked) {
             fromTodayPrivateTransferDeltaMinor += principalMinor;
           } else if (fromIsLinked && toAcc && !toIncluded) {
@@ -1075,20 +1116,7 @@ export function evaluateSmartBudget(
       continue;
     }
 
-    // Savings deposit check
-    if (isSavingsTransaction(tx, undefined, effectiveConfig.fixedCategoryIds)) {
-      const tax = typeof tx.taxAmount === 'number' && !isNaN(tx.taxAmount) ? Math.max(0, tx.taxAmount) : 0;
-      const effectiveAmount = (tx.amount || 0) + (tx.type === 'expense' ? tax : 0);
-      const principalMinor = Math.max(0, toMinorUnits(effectiveAmount, minorFactor));
-      if (principalMinor > 0) {
-        savingsDepositedMinor += principalMinor;
-        savingsTransactions.push(tx);
-      }
-      pushEmbeddedTransferFeeIfNeeded(tx, cleanTxDate, acc);
-      continue;
-    }
-
-    // Internal transfers (principal never counted as expense; embedded transferFee attributed to its chosen pool)
+    // Internal & Savings Transfers (explicit user flag ALWAYS overrides account role defaults!)
     if (tx.type === 'transfer' || Boolean(tx.toAccountId)) {
       if (!tx.toAccountId || tx.accountId === tx.toAccountId) continue;
 
@@ -1105,38 +1133,80 @@ export function evaluateSmartBudget(
 
       const fromRole = acc?.accountRole || 'spending';
       const toRole = toAcc?.accountRole || 'spending';
+      const fromIncluded = isIncludedBudgetAccount(acc);
+      const toIncluded = isIncludedBudgetAccount(toAcc);
+
+      const explicitTransferPool = getExplicitTransferSpendingPool(tx);
+
+      const isExplicitSavingsAllocation =
+        !explicitTransferPool &&
+        (tx.isSavingsAllocation === true ||
+          (tx as any).isSavings === true ||
+          (tx as any).isSaving === true ||
+          (tx.budgetPool as string) === 'savings');
+
+      const isExplicitSavingsOptOut = tx.isSavingsAllocation === false;
+
+      const isLegacyAutoExternalSavings =
+        !explicitTransferPool &&
+        tx.isSavingsAllocation === undefined &&
+        !tx.budgetPool &&
+        fromIncluded &&
+        !toIncluded &&
+        isSavingsOrInvestmentRole(toRole);
+
+      // 1a. Explicit Transfer Smart Budget Pool ('fixed' | 'outings' | 'oneoff') ALWAYS wins
+      if (explicitTransferPool) {
+        if (calculationMode !== 'from_today' || cleanTxDate >= fromDateStr) {
+          cycleTxs.push({
+            ...tx,
+            date: cleanTxDate,
+            budgetPool: explicitTransferPool,
+          });
+        }
+        continue;
+      }
+
+      // 1b. Explicit Savings Allocation ALWAYS wins (even if source account had a savings role)
+      if (isExplicitSavingsAllocation || (!isExplicitSavingsOptOut && isLegacyAutoExternalSavings)) {
+        savingsDepositedMinor += principalMinor;
+        savingsTransactions.push(tx);
+        continue;
+      }
 
       const linkedAdj: BudgetAdjustment | undefined =
         (tx.linkedAdjustmentId && adjustmentsMap[tx.linkedAdjustmentId]) ||
         adjustmentsMap[`adj_tx_${tx.id}`] ||
         tx.budgetAdjustment;
 
-      const isWithdrawalFromSavingsToSpending =
-        (isSavingsOrInvestmentRole(fromRole) && isSpendingOrCustomiseRole(toRole)) ||
-        Boolean(tx.savingsWithdrawalChoice) ||
-        Boolean(linkedAdj);
+      const choice = linkedAdj?.choice || tx.savingsWithdrawalChoice || 'just_moving';
+      const isInternalLinkedMove = fromIncluded && toIncluded;
 
-      if (isWithdrawalFromSavingsToSpending) {
+      // 2. Internal transfers between two included budget accounts (e.g. Bank Misr -> Cash)
+      // NEVER wipe Savings progress unless the user explicitly picked emergency_expense / add_to_spending.
+      const isExplicitImpactfulWithdrawal =
+        tx.savingsWithdrawalChoice === 'emergency_expense' ||
+        tx.savingsWithdrawalChoice === 'add_to_spending' ||
+        linkedAdj?.choice === 'emergency_expense' ||
+        linkedAdj?.choice === 'add_to_spending';
+
+      const isExternalSavingsWithdrawal =
+        !isInternalLinkedMove &&
+        !fromIncluded &&
+        toIncluded &&
+        (isSavingsOrInvestmentRole(fromRole) || isExplicitImpactfulWithdrawal) &&
+        choice !== 'just_moving';
+
+      if (isExplicitImpactfulWithdrawal || isExternalSavingsWithdrawal) {
         const adjMinor = linkedAdj?.amountMinor !== undefined ? linkedAdj.amountMinor : principalMinor;
         savingsWithdrawnMinor += adjMinor;
         savingsTransactions.push(tx);
 
-        const choice = linkedAdj?.choice || tx.savingsWithdrawalChoice || 'just_moving';
         if (choice === 'emergency_expense') {
           emergencyCreditMinor += adjMinor;
         }
-      } else if (
-        tx.isSavingsAllocation === true ||
-        (tx as any).isSavings === true ||
-        (tx as any).isSaving === true ||
-        tx.budgetPool === 'savings'
-      ) {
-        savingsDepositedMinor += principalMinor;
-        savingsTransactions.push(tx);
       } else {
         // Track shifts between Excluded <-> Included accounts dynamically in full_cycle mode
-        const fromIncluded = isIncludedBudgetAccount(acc);
-        const toIncluded = isIncludedBudgetAccount(toAcc);
         if (!fromIncluded && toIncluded) {
           netPrivateTransferDeltaMinor += principalMinor;
         } else if (fromIncluded && !toIncluded) {
@@ -1144,6 +1214,18 @@ export function evaluateSmartBudget(
         }
       }
 
+      continue;
+    }
+
+    // Expense Savings deposit check (explicit budgetPool === 'savings' / fallback)
+    if (isSavingsTransaction(tx, undefined, effectiveConfig.fixedCategoryIds)) {
+      const tax = typeof tx.taxAmount === 'number' && !isNaN(tx.taxAmount) ? Math.max(0, tx.taxAmount) : 0;
+      const effectiveAmount = (tx.amount || 0) + (tx.type === 'expense' ? tax : 0);
+      const principalMinor = Math.max(0, toMinorUnits(effectiveAmount, minorFactor));
+      if (principalMinor > 0) {
+        savingsDepositedMinor += principalMinor;
+        savingsTransactions.push(tx);
+      }
       continue;
     }
 
@@ -1260,7 +1342,12 @@ export function evaluateSmartBudget(
     const effectiveTotal = (tx.amount || 0) + tax;
     const amtMinor = toMinorUnits(effectiveTotal, minorFactor);
     const txDate = tx.date;
-    const resolvedPool = getTransactionBudgetPool(tx, effectiveConfig.fixedCategoryIds);
+    const resolvedPool = getTransactionBudgetPool(
+      tx,
+      effectiveConfig.fixedCategoryIds,
+      undefined,
+      effectiveConfig.categoryPoolMap
+    );
 
     if (resolvedPool === 'outings') {
       outingsTransactions.push(tx);
@@ -1533,7 +1620,12 @@ export function evaluateSmartBudget(
     const tax = typeof tx.taxAmount === 'number' && !isNaN(tx.taxAmount) ? Math.max(0, tx.taxAmount) : 0;
     const effectiveTotal = (tx.amount || 0) + tax;
     const amtMinor = toMinorUnits(effectiveTotal, minorFactor);
-    const targetPool = getTransactionBudgetPool(tx, effectiveConfig.fixedCategoryIds);
+    const targetPool = getTransactionBudgetPool(
+      tx,
+      effectiveConfig.fixedCategoryIds,
+      undefined,
+      effectiveConfig.categoryPoolMap
+    );
 
     if (targetPool === 'daily' && dailyMinor > 0 && amtMinor > ANOMALY_POOL_DRAIN_RATIO * dailyMinor) {
       anomalies.push({

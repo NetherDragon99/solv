@@ -8,7 +8,9 @@ import React, {
 } from 'react';
 import { useApp } from './AppContext';
 import { CURRENT_APP_VERSION } from '../utils/versionChecker';
+import { channelKey } from '../utils/channel';
 import { TabType } from '../types';
+import { registerNativeBackButton, exitNativeApp } from '../platform/backButton';
 
 export interface NavigationContextType {
   goBack: () => void;
@@ -129,6 +131,9 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
     if (s.isBillSplitOpen) {
       stack.push(`subview:bill_split:${s.activeBillSplitId || 'draft'}`);
+    }
+    if (s.isDebtsViewOpen) {
+      stack.push('subview:debts');
     }
     if (s.activeLiveBillId) {
       stack.push(`subview:live_bill:${s.activeLiveBillId}`);
@@ -318,6 +323,7 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     app.selectedAccountId,
     app.isBillSplitOpen,
     app.activeBillSplitId,
+    app.isDebtsViewOpen,
     app.activeLiveBillId,
     app.activeSharedId,
     app.activeSharedSnapshot,
@@ -470,7 +476,7 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (s.isWhatsNewOpen) {
         s.setIsWhatsNewOpen(false);
         try {
-          localStorage.setItem('last_seen_app_version', CURRENT_APP_VERSION);
+          localStorage.setItem(channelKey('last_seen_app_version'), CURRENT_APP_VERSION);
         } catch {}
         return;
       }
@@ -562,6 +568,10 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         s.closeBillSplit();
         return;
       }
+      if (s.isDebtsViewOpen) {
+        s.setIsDebtsViewOpen(false);
+        return;
+      }
       if (s.selectedAccountId) {
         s.setSelectedAccountId(null);
         return;
@@ -600,12 +610,22 @@ export const NavigationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
 
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    const removeNativeBack = registerNativeBackButton(() => {
+      navigateBack();
+    });
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      removeNativeBack();
+    };
   }, [isExitModalOpen]);
 
   const confirmExit = () => {
     isExitingAppRef.current = true;
     (window as any).__mm_allow_exit = true;
+
+    if (exitNativeApp()) {
+      return;
+    }
 
     const frames = Math.max(1, appPushedFramesRef.current || 1);
     try {

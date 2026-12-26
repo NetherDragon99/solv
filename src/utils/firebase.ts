@@ -7,6 +7,7 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -28,6 +29,7 @@ import {
 } from 'firebase/database';
 import { AppData, Account, Transaction } from '../types';
 import { getItemFromIndexedDB, saveItemToIndexedDB } from './indexedDB';
+import { isCapacitorShell, DIST_CHANNEL } from '../platform/runtime';
 
 export const firebaseConfig = {
   apiKey: atob('QUl6YVN5RHZtY01iZ0o2bHJvVXdhOUc0UFhVZ2dGLXZ3NzBDX3Q4'),
@@ -188,11 +190,73 @@ export async function ensureFirebaseAuth(): Promise<User | null> {
   }
 }
 
+async function signInWithNativeAndroidGoogle(requestDriveScopes: boolean): Promise<{
+  user: User;
+  accessToken: string | null;
+}> {
+  const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+  const scopes = requestDriveScopes
+    ? ['https://www.googleapis.com/auth/drive.appdata', 'https://www.googleapis.com/auth/drive.file']
+    : undefined;
+
+  let result;
+  try {
+    result = await FirebaseAuthentication.signInWithGoogle({
+      scopes,
+      useCredentialManager: !requestDriveScopes,
+    });
+  } catch (primaryErr: any) {
+    const errMsg = String(primaryErr?.message || primaryErr || '').toLowerCase();
+    const wasCancelled = errMsg.includes('cancel');
+    if (!requestDriveScopes && !wasCancelled) {
+      // Fallback to legacy GoogleSignInClient on devices without Credential Manager provider
+      result = await FirebaseAuthentication.signInWithGoogle({
+        useCredentialManager: false,
+      });
+    } else {
+      throw primaryErr;
+    }
+  }
+
+  const idToken = result?.credential?.idToken;
+  const accessToken = result?.credential?.accessToken || null;
+  if (!idToken) {
+    throw new Error('Google Sign-In did not return a valid ID token');
+  }
+  const oauthCred = GoogleAuthProvider.credential(idToken, accessToken || undefined);
+  const cred = await signInWithCredential(auth, oauthCred);
+  return { user: cred.user, accessToken };
+}
+
+function isNativeAndroidAuthShell(): boolean {
+  return isCapacitorShell();
+}
+
 /**
- * Sign In With Google (Popup with Redirect Fallback for mobile/PWA)
+ * Sign In With Google (Native Android picker in Capacitor, Popup + Redirect Fallback on Web/PWA)
  * Captures and securely persists OAuth Access Token for Google Drive sync.
  */
 export async function loginWithGoogle(): Promise<User> {
+  if (isNativeAndroidAuthShell()) {
+    const { user, accessToken } = await signInWithNativeAndroidGoogle(false);
+    if (accessToken) {
+      setGoogleDriveAccessToken(accessToken);
+    }
+    if (user) {
+      try {
+        localStorage.setItem('mm_drive_perm_prompted_' + user.uid, 'true');
+      } catch {}
+      setCachedAuthUser({
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        photoURL: user.photoURL,
+        phoneNumber: user.phoneNumber,
+      });
+    }
+    return user;
+  }
+
   try {
     const cred = await signInWithPopup(auth, googleProvider);
     const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
@@ -213,7 +277,7 @@ export async function loginWithGoogle(): Promise<User> {
     }
     return cred.user;
   } catch (err: any) {
-    if (err?.code === 'auth/popup-blocked' || err?.code === 'auth/popup-closed-by-user') {
+    if (err?.code === 'auth/popup-blocked') {
       await signInWithRedirect(auth, googleProvider);
       throw new Error('Redirecting to Google Sign-In...');
     }
@@ -225,6 +289,7 @@ export async function loginWithGoogle(): Promise<User> {
  * Handle Google OAuth Redirect on app startup to retrieve Drive access token
  */
 export async function checkAndHandleGoogleRedirect(): Promise<User | null> {
+  if (isNativeAndroidAuthShell()) return null;
   try {
     const cred = await getRedirectResult(auth);
     if (cred) {
@@ -261,6 +326,18 @@ export async function requestGoogleDriveStorageAccess(
 ): Promise<{ success: boolean; token: string | null }> {
   const uid = targetUid || auth.currentUser?.uid || getCachedAuthUser()?.uid;
   try {
+    if (isNativeAndroidAuthShell()) {
+      const { user, accessToken } = await signInWithNativeAndroidGoogle(true);
+      if (accessToken) {
+        setGoogleDriveAccessToken(accessToken);
+      }
+      if (uid || user?.uid) {
+        try {
+          localStorage.setItem('mm_drive_perm_prompted_' + (uid || user?.uid), 'true');
+        } catch {}
+      }
+      return { success: Boolean(accessToken), token: accessToken };
+    }
     const cred = await signInWithPopup(auth, googleProvider);
     const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
     const token = oauthCred?.accessToken || null;
@@ -301,6 +378,12 @@ export async function logoutUser(): Promise<void> {
   try {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('app_user_signed_out'));
+    }
+  } catch {}
+  try {
+    if (isNativeAndroidAuthShell()) {
+      const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+      await FirebaseAuthentication.signOut();
     }
   } catch {}
   try {
@@ -428,51 +511,6 @@ function sanitizeAppData(data: AppData): AppData {
   };
 }
 
-let syncTimeout: any = null;
-
-/**
- * Debounced Delta Sync to Firebase Realtime Database
- */
-export function syncUserDataToFirebase(uid: string, data: AppData, debounceMs = 1200): void {
-  if (!uid || typeof navigator === 'undefined' || !navigator.onLine) return;
-
-  if (syncTimeout) {
-    clearTimeout(syncTimeout);
-  }
-
-  syncTimeout = setTimeout(async () => {
-    try {
-      const sanitized = sanitizeAppData(data);
-      const userRef = ref(rtdb, `users/${uid}/data`);
-      await set(userRef, {
-        ...sanitized,
-        updatedAt: Date.now(),
-      });
-      localStorage.setItem('firebase_last_synced_at', String(Date.now()));
-    } catch (err) {
-      console.warn('[Firebase RTDB] Sync error:', err);
-    }
-  }, debounceMs);
-}
-
-/**
- * Listen to remote user data changes
- */
-export function listenToUserData(
-  uid: string,
-  onData: (data: AppData) => void
-): () => void {
-  const userRef = ref(rtdb, `users/${uid}/data`);
-  const callback = (snapshot: any) => {
-    if (snapshot.exists()) {
-      const val = snapshot.val();
-      onData(val as AppData);
-    }
-  };
-  onValue(userRef, callback);
-  return () => off(userRef, 'value', callback);
-}
-
 /**
  * Shared Accounts Management
  */
@@ -484,38 +522,6 @@ export interface SharedAccountData {
   account: Account;
   transactions: Transaction[];
   updatedAt: number;
-}
-
-export async function publishSharedAccount(
-  ownerUid: string,
-  ownerEmail: string,
-  account: Account,
-  transactions: Transaction[]
-): Promise<string> {
-  const sharedId = `share_${account.id}`;
-  const sharedRef = ref(rtdb, `shared_accounts/${sharedId}`);
-
-  const relevantTxs = transactions.filter(
-    (tx) => tx.accountId === account.id || tx.toAccountId === account.id
-  );
-
-  const payload: SharedAccountData = {
-    sharedId,
-    ownerUid,
-    ownerEmail,
-    accountName: String(account.name || 'Shared Account').slice(0, 100),
-    account,
-    transactions: relevantTxs,
-    updatedAt: Date.now(),
-  };
-
-  await set(sharedRef, payload);
-  return sharedId;
-}
-
-export async function stopSharingAccount(sharedId: string): Promise<void> {
-  const sharedRef = ref(rtdb, `shared_accounts/${sharedId}`);
-  await remove(sharedRef);
 }
 
 export function listenToSharedAccount(

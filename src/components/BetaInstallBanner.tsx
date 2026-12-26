@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Download, X } from 'lucide-react';
 import { IS_BETA_BUILD } from '../utils/channel';
-import { installPwa } from '../utils/pwaInstall';
+import { openInstallChoice } from '../utils/installChoice';
+import { isNativeShell } from '../platform/runtime';
 import { useApp } from '../context/AppContext';
 
 export const BetaInstallBanner: React.FC = () => {
-  const { settings, showToast } = useApp();
+  const { settings } = useApp();
   const isArabic = settings.language === 'ar';
 
   const [dismissed, setDismissed] = useState<boolean>(() => {
@@ -69,8 +70,8 @@ export const BetaInstallBanner: React.FC = () => {
     };
   }, []);
 
-  // Only show inside beta build and if not dismissed
-  if (!IS_BETA_BUILD || dismissed) return null;
+  // Only show inside beta web builds (never inside native Capacitor/Tauri shells) and if not dismissed
+  if (!IS_BETA_BUILD || isNativeShell() || dismissed) return null;
 
   // Show if in browser tab (!isStandalone) OR if beforeinstallprompt is active even in standalone window
   // (which occurs when running cross-channel inside a stable-installed standalone window)
@@ -78,10 +79,7 @@ export const BetaInstallBanner: React.FC = () => {
   if (!shouldShow) return null;
 
   const handleInstall = () => {
-    installPwa({
-      isArabic,
-      showToast,
-    });
+    openInstallChoice();
   };
 
   const handleDismiss = () => {

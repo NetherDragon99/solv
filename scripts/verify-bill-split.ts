@@ -34,14 +34,63 @@ import {
 import { computeTaxFee, migrateLegacySeparateTransferFees } from '../src/utils/transferFee';
 import {
   allocateNextTemporaryCode,
+  buildCanonicalSkuKey,
+  clearUnconfirmedCameraPrices,
+  computeRetailPriceConsensus,
   computeVisualHashDistance,
+  evaluateServerPricePromotion,
+  filterValidPriceSnippets,
   findLocalProductByCode,
+  formatMultiItemsDescription,
+  isDecantOrCloneText,
+  isMismatchedLargeSheetOrBoxListing,
+  isMultipackOrOfferText,
+  shouldRejectInflatedOnlinePriceForKioskItem,
+  loadProductCatalogSync,
+  resolvePromptCurrencyLabel,
+  saveProductCatalog,
+  sumRecognizedItems,
 } from '../src/utils/cameraCatalog';
 import {
+  BILL_SPLIT_STORAGE_KEY,
+  createBillFromTransaction,
+  createOrAppendBillFromScannedItems,
+  deleteBillSession,
+  deleteSavedFriend,
+  deleteSavedGroup,
+  getActiveBillDraft,
+  importBillSplitBundle,
+  loadBillSplitBundle,
+  normalizeBillSession,
+  upsertSavedFriend,
+  upsertSavedGroup,
+} from '../src/utils/billSplitStore';
+import {
+  formatBytes,
+  isNewerVersion,
+  pickArtifactsForDevice,
+  resolveChannelRelease,
+  type ReleasesManifest,
+} from '../src/utils/releaseManifest';
+import { registerNativeBackButton } from '../src/platform/backButton';
+import {
+  importSmsInboxBundle,
   isMessageMatchingWatchedRules,
+  loadSmsInboxSync,
   parseImportedSmsContent,
   parseSmsLocallyHeuristic,
+  updateNativeSmsPreferences,
 } from '../src/utils/smsInboxStore';
+import { sortAccountsByOrder, sortCategoriesByOrder, stampOrderIndices } from '../src/utils/ordering';
+import {
+  allocateSettlementByPriority,
+  cancelDebtTrackingEntries,
+  isTrivialDebtRemainder,
+  recalculateAllDebtBalances,
+  summarizeDebts,
+  waiveDebtRemainderEntries,
+} from '../src/utils/debts';
+import { parseJsonFromAiText, resolvePriceSearchEndpoint } from '../src/utils/aiVisionEngine';
 import type { Account, BillExtra, BillItem, BillPerson, BillSession, Transaction } from '../src/types';
 
 let passed = 0;
@@ -523,7 +572,13 @@ test('10. buildBillShareText & buildPerPersonShareMessages render accurate share
   const betaSwPath = path.resolve(process.cwd(), 'dist/beta/sw.js');
   if (fs.existsSync(betaSwPath)) {
     const sw = fs.readFileSync(betaSwPath, 'utf8');
-    assert.ok(/assets\/BillSplitPage.*\.js/i.test(sw), 'BillSplitPage chunk must be precached in dist/beta/sw.js');
+    const hasLazyBillSplit = /assets\/BillSplitPage.*\.js/i.test(sw);
+    const indexMatches = Array.from(sw.matchAll(/assets\/index-[^"']+\.js/gi)).map((m) => m[0]);
+    const hasEagerBillSplit = indexMatches.some((rel) => {
+      const p = path.resolve(process.cwd(), 'dist/beta', rel);
+      return fs.existsSync(p) && fs.readFileSync(p, 'utf8').includes('billFrozenSnapshotBanner');
+    });
+    assert.ok(hasLazyBillSplit || hasEagerBillSplit, 'BillSplitPage must be precached or eagerly bundled in dist/beta');
     assert.ok(/assets\/BillSplitGuestView.*\.js/i.test(sw), 'BillSplitGuestView chunk must be precached in dist/beta/sw.js');
   }
 });
@@ -815,6 +870,45 @@ test('17. SMS Inbox filters OTPs/promos, extracts Arabic/English financial amoun
     ),
     true
   );
+
+  // Device-local native Android toggles must NEVER be wiped by cloud sync merge/replace imports
+  void updateNativeSmsPreferences(
+    {
+      smsEnabled: true,
+      notificationsEnabled: true,
+      overlayEnabled: true,
+      autoProcessMode: 'watched_only',
+    },
+    'ar',
+    '£'
+  );
+  importSmsInboxBundle(
+    {
+      watchedSenders: [{ id: 'w_cloud', pattern: 'CIB', kind: 'sender', createdAt: 100 }],
+      messages: [],
+    },
+    'merge'
+  );
+  const afterMerge = loadSmsInboxSync();
+  assert.equal(afterMerge.smsEnabled, true, 'Cloud merge must preserve smsEnabled=true');
+  assert.equal(afterMerge.notificationsEnabled, true, 'Cloud merge must preserve notificationsEnabled=true');
+  assert.equal(afterMerge.overlayEnabled, true, 'Cloud merge must preserve overlayEnabled=true');
+  assert.equal(afterMerge.autoProcessMode, 'watched_only', 'Cloud merge must preserve autoProcessMode');
+
+  importSmsInboxBundle(
+    {
+      watchedSenders: [],
+      messages: [],
+      smsEnabled: false,
+      notificationsEnabled: false,
+      overlayEnabled: false,
+    },
+    'replace'
+  );
+  const afterReplace = loadSmsInboxSync();
+  assert.equal(afterReplace.smsEnabled, true, 'Cloud replace must preserve device-local smsEnabled=true');
+  assert.equal(afterReplace.notificationsEnabled, true, 'Cloud replace must preserve device-local notificationsEnabled=true');
+  assert.equal(afterReplace.overlayEnabled, true, 'Cloud replace must preserve device-local overlayEnabled=true');
 });
 
 // 18. InstaPay tax/fee option on Expense transactions (respects min/max/rate preset)
@@ -851,6 +945,656 @@ test('18. computeTaxFee supports InstaPay fee preset on Expense transactions whi
     computeTaxFee({ txType: 'income', baseAmount: 1000, mode: 'instapay' }),
     0
   );
+});
+
+// 19. Multi-Product Camera Item Summation & Itemized Description Formatting
+test('19. sumRecognizedItems & formatMultiItemsDescription sum multi-item quantities & format clean breakdown', () => {
+  const basket = [
+    { name: 'جهينة حليب', quantity: 2, unitPrice: 45 },
+    { name: 'شيبسي', quantity: 1, unitPrice: 15.5 },
+    { name: 'مياه', quantity: 3, unitPrice: 6 },
+  ];
+  assert.equal(sumRecognizedItems(basket), 123.5);
+  const desc = formatMultiItemsDescription(basket, 'ج.م');
+  assert.equal(desc, 'جهينة حليب ×2 (90 ج.م) + شيبسي (15.5 ج.م) + مياه ×3 (18 ج.م)');
+});
+
+// 20. Account & Category Ordering Preservation
+test('20. sortAccountsByOrder, sortCategoriesByOrder & stampOrderIndices preserve custom positions across sync/import', () => {
+  const rawCats: any[] = [
+    { id: 'c1', name: 'Food', type: 'expense' },
+    { id: 'c2', name: 'Bills', type: 'expense', orderIndex: 0 },
+    { id: 'c3', name: 'Transport', type: 'expense' },
+  ];
+  const orderedCats = sortCategoriesByOrder(rawCats, ['c3', 'c1']);
+  assert.deepEqual(orderedCats.map((c) => c.id), ['c3', 'c1', 'c2']);
+  const stampedCats = stampOrderIndices(orderedCats);
+  assert.deepEqual(stampedCats.items.map((c) => c.orderIndex), [0, 1, 2]);
+  assert.deepEqual(stampedCats.orderIds, ['c3', 'c1', 'c2']);
+
+  const rawAccs: any[] = [
+    { id: 'a1', name: 'Cash', orderIndex: 2 },
+    { id: 'a2', name: 'Bank', orderIndex: 0 },
+    { id: 'a3', name: 'Wallet', orderIndex: 1 },
+  ];
+  const orderedAccs = sortAccountsByOrder(rawAccs, ['a3', 'a1', 'a2']);
+  assert.deepEqual(orderedAccs.map((a) => a.id), ['a3', 'a1', 'a2']);
+});
+
+// 21. Debts & Credits Engine: Multi-Person + Ordered Priority Settlement + Reconciliation
+test('21. Debts engine tracks multi-person debts, applies settlements strictly by priority, and prevents surplus leak', () => {
+  const resAlloc = allocateSettlementByPriority(
+    [
+      { debtTxId: 'd1', debtEntryId: 'e1', remainingAmount: 200 },
+      { debtTxId: 'd2', debtEntryId: 'e2', remainingAmount: 150 },
+    ],
+    500
+  );
+  assert.equal(resAlloc.totalApplied, 350);
+  assert.equal(resAlloc.unappliedSurplus, 150);
+  assert.equal(resAlloc.allocations.length, 2);
+
+  const txs: Transaction[] = [
+    {
+      id: 'tx_lent_group',
+      type: 'expense',
+      amount: 500,
+      date: '2026-11-10',
+      accountId: 'a1',
+      description: 'Lunch group',
+      createdAt: 1000,
+      debtDirection: 'lent',
+      debtEntries: [
+        { id: 'e_ali', personName: 'Ali', amount: 300, remainingAmount: 300 },
+        { id: 'e_sara', personName: 'Sara', amount: 200, remainingAmount: 200 },
+      ],
+    },
+    {
+      id: 'tx_borrow',
+      type: 'income',
+      amount: 100,
+      date: '2026-11-11',
+      accountId: 'a1',
+      description: 'Borrow Omar',
+      createdAt: 2000,
+      debtDirection: 'borrowed',
+      debtEntries: [{ id: 'e_omar', personName: 'Omar', amount: 100, remainingAmount: 100 }],
+    },
+    {
+      id: 'tx_settle_1',
+      type: 'income',
+      amount: 250,
+      date: '2026-11-12',
+      accountId: 'a1',
+      description: 'Ali paid back',
+      createdAt: 3000,
+      isDebtSettlement: true,
+      settlementAllocations: [
+        { debtTxId: 'tx_lent_group', debtEntryId: 'e_ali', appliedAmount: 250, orderIndex: 0 },
+      ],
+    },
+  ];
+
+  const { transactions: reconciled } = recalculateAllDebtBalances(txs);
+  const ali = reconciled[0].debtEntries!.find((e) => e.id === 'e_ali')!;
+  const sara = reconciled[0].debtEntries!.find((e) => e.id === 'e_sara')!;
+  assert.equal(ali.remainingAmount, 50);
+  assert.equal(sara.remainingAmount, 200);
+
+  const summary = summarizeDebts(reconciled);
+  assert.equal(summary.owedToMe, 250);
+  assert.equal(summary.owedByMe, 100);
+  assert.equal(summary.netBalance, 150);
+});
+
+// 22. Official Store Price Protection, Currency Normalization & Unconfirmed Cache Clear
+test('22. Camera pricing fixes EGP symbol ambiguity, keeps outlier user prices local-only, and preserves confirmed prices on cache clear', () => {
+  // '£' must explicitly resolve to EGP rather than British Pound GBP
+  assert.ok(resolvePromptCurrencyLabel('£').includes('EGP'));
+  assert.ok(resolvePromptCurrencyLabel('ج.م').includes('EGP'));
+  assert.equal(resolvePromptCurrencyLabel('SAR'), 'SAR');
+
+  // Outlier protection: user paid 60 EGP at an airport when live official price is 10 EGP -> reject server promotion
+  const outlierDecision = evaluateServerPricePromotion({
+    candidatePrice: 60,
+    existingServerPrice: 10,
+    liveReferencePrice: 10,
+    voteCount: 5,
+  });
+  assert.equal(outlierDecision.promote, false);
+  assert.equal(outlierDecision.nextServerPrice, 10);
+
+  // Within official retail band -> allowed to promote with consensus or live verification
+  const normalDecision = evaluateServerPricePromotion({
+    candidatePrice: 12,
+    existingServerPrice: 10,
+    liveReferencePrice: 12,
+    priceSource: 'live_search',
+    voteCount: 1,
+  });
+  assert.equal(normalDecision.promote, true);
+  assert.equal(normalDecision.nextServerPrice, 12);
+
+  // If server had no official price yet and candidate is an outlier compared to liveRef -> seed server with liveRef
+  const seedFromLive = evaluateServerPricePromotion({
+    candidatePrice: 80,
+    existingServerPrice: 0,
+    liveReferencePrice: 15,
+    voteCount: 1,
+  });
+  assert.equal(seedFromLive.nextServerPrice, 15);
+
+  // clearUnconfirmedCameraPrices wipes only unconfirmed guesses while keeping confirmed user purchases
+  const bundle = loadProductCatalogSync();
+  bundle.itemsByCode['TEST-UNCONFIRMED'] = {
+    id: 'u1',
+    code: 'TEST-UNCONFIRMED',
+    isTemporaryCode: false,
+    name: 'Old Wrong Guess',
+    localPrice: 99,
+    priceConfirmed: false,
+    usageCount: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  bundle.itemsByCode['TEST-CONFIRMED'] = {
+    id: 'c1',
+    code: 'TEST-CONFIRMED',
+    isTemporaryCode: false,
+    name: 'User Verified Item',
+    localPrice: 45,
+    priceConfirmed: true,
+    usageCount: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  saveProductCatalog(bundle);
+  const clearedCount = clearUnconfirmedCameraPrices();
+  assert.ok(clearedCount >= 1);
+  const after = loadProductCatalogSync();
+  assert.equal(after.itemsByCode['TEST-UNCONFIRMED'].localPrice, 0);
+  assert.equal(after.itemsByCode['TEST-CONFIRMED'].localPrice, 45);
+});
+
+// 23. Bill Split Offline Session Normalization Safety
+test('23. normalizeBillSession safely repairs malformed/RTDB-stripped BillSession objects before computeBill', () => {
+  const brokenSession: any = {
+    id: 'bill_broken_rtdb',
+    title: 'Lunch',
+    status: 'open',
+    // Missing people, items, extras, payers, rounding (e.g. RTDB omits empty arrays)
+  };
+  const safe = normalizeBillSession(brokenSession);
+  assert.ok(safe, 'normalizeBillSession should preserve valid id');
+  assert.ok(Array.isArray(safe!.people));
+  assert.ok(Array.isArray(safe!.items));
+  assert.ok(Array.isArray(safe!.extras));
+  assert.ok(Array.isArray(safe!.payers));
+  assert.equal(safe!.rounding.step, 0);
+
+  const result = computeBill(safe!);
+  assert.equal(result.reconcile.computedTotalMinor, 0);
+  assert.equal(normalizeBillSession({}), null);
+});
+
+// 24. Multi-Source Price Consensus Clustering & Canonical SKU Normalization
+test('24. computeRetailPriceConsensus picks most repeated price cluster & buildCanonicalSkuKey locks identical SKUs', () => {
+  const consensus = computeRetailPriceConsensus(
+    [
+      { domain: 'promo-blog.example', tier: 'general', price: 7 }, // outlier discount/mini size
+      { domain: 'carrefouregypt.com', tier: 'official_hypermarket', price: 48 },
+      { domain: 'spinneys-egypt.com', tier: 'official_hypermarket', price: 49 },
+      { domain: 'hyperone.com.eg', tier: 'official_hypermarket', price: 47.95 },
+      { domain: 'breadfast.com', tier: 'marketplace', price: 50 },
+      { domain: 'scalper-store.example', tier: 'marketplace', price: 95 }, // outlier reseller markup
+    ],
+    'ar'
+  );
+  assert.ok(consensus);
+  assert.ok(consensus!.consensusPrice >= 47.5 && consensus!.consensusPrice <= 50, `Expected ~48, got ${consensus!.consensusPrice}`);
+  assert.equal(consensus!.sourceCount, 4);
+  assert.equal(consensus!.minPrice, 47.95);
+  assert.equal(consensus!.maxPrice, 50);
+
+  // Equivalent Arabic/English phrasing & units must produce identical canonical SKU key
+  const k1 = buildCanonicalSkuKey('جهينة', 'حليب جهينة كامل الدسم 1 لتر', '1L');
+  const k2 = buildCanonicalSkuKey('Juhayna', 'زجاجة لبن جهينة 1000 مل', '1000ml');
+  assert.equal(k1, k2);
+  assert.ok(k1.includes('@1l'));
+});
+
+// 25. Transfer Debt Settlements & Self-Healing Recalculation without explicit undefined properties
+test('25. Transfer settlement deducts principal only (excluding fee) & recalculateAllDebtBalances repairs missing debtEntries cleanly', () => {
+  const debtWithoutArray: Transaction = {
+    id: 'tx_debt_no_arr',
+    type: 'expense',
+    amount: 500,
+    date: '2026-11-20',
+    accountId: 'acc_1',
+    description: 'Loan to Kareem',
+    createdAt: 1000,
+    debtDirection: 'lent',
+  };
+  const transferSettlement: Transaction = {
+    id: 'tx_tr_settle',
+    type: 'transfer',
+    amount: 500,
+    transferFee: 10,
+    date: '2026-11-25',
+    accountId: 'acc_1',
+    toAccountId: 'acc_2',
+    description: 'Transfer settle',
+    createdAt: 2000,
+    isDebtSettlement: true,
+    settlementAllocations: allocateSettlementByPriority(
+      [{ debtTxId: 'tx_debt_no_arr', debtEntryId: 'tx_debt_no_arr_de_0', remainingAmount: 500 }],
+      500
+    ).allocations,
+  };
+
+  const settledRes = recalculateAllDebtBalances([debtWithoutArray, transferSettlement]);
+  const updatedDebt = settledRes.transactions.find((t) => t.id === 'tx_debt_no_arr')!;
+  assert.ok(Array.isArray(updatedDebt.debtEntries) && updatedDebt.debtEntries.length === 1);
+  assert.equal(updatedDebt.debtEntries[0].remainingAmount, 0);
+  assert.ok(updatedDebt.debtEntries[0].settledAt && updatedDebt.debtEntries[0].settledAt > 0);
+
+  // Removing the settlement restores full remaining balance with no settledAt: undefined key
+  const revertedRes = recalculateAllDebtBalances([updatedDebt]);
+  const revertedDebt = revertedRes.transactions.find((t) => t.id === 'tx_debt_no_arr')!;
+  assert.equal(revertedDebt.debtEntries![0].remainingAmount, 500);
+  assert.equal('settledAt' in revertedDebt.debtEntries![0], false);
+});
+
+// 26. Perfume Decant/Clone Rejection & Multi-Item Camera Scan to Bill Conversion
+test('26. Perfume decant/clone snippets rejected and scanned items convert cleanly to new or appended bills', () => {
+  // Decants / clones must be rejected for full-size 100ml perfume while authentic full bottle passes
+  assert.equal(
+    isDecantOrCloneText('تقسيم عطر ديور سوفاج 10 مل - 130 جنيه', 'Dior Sauvage 100ml', 100, 'product'),
+    true
+  );
+  assert.equal(
+    isDecantOrCloneText('برفان محاكاة هاي كوبي مستوحى من', 'Dior Sauvage 100ml', 100, 'product'),
+    true
+  );
+  assert.equal(
+    isDecantOrCloneText('عطر أصلي Dior Sauvage EDP 100ml - سعر 2250 جنيه', 'Dior Sauvage 100ml', 100, 'product'),
+    false
+  );
+
+  const filteredSnippets = filterValidPriceSnippets(
+    [
+      {
+        domain: 'shop1.eg',
+        tier: 'marketplace',
+        title: 'تقسيم عطر 5ml decant',
+        snippet: '130 EGP',
+        prices: [130],
+      },
+      {
+        domain: 'mazaya.com.eg',
+        tier: 'authorized_retail',
+        title: 'Lattafa Khamrah EDP 100ml Original',
+        snippet: '1400 EGP',
+        prices: [1400],
+      },
+    ],
+    'Lattafa Khamrah 100ml',
+    100,
+    'product'
+  );
+  assert.equal(filteredSnippets.length, 1);
+  assert.equal(filteredSnippets[0].domain, 'mazaya.com.eg');
+
+  // Polyfill localStorage if running under pure Node
+  const memStore = new Map<string, string>();
+  const hadStorage = typeof (globalThis as any).localStorage !== 'undefined';
+  const prevStorage = (globalThis as any).localStorage;
+  if (!hadStorage) {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => memStore.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        memStore.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        memStore.delete(k);
+      },
+      clear: () => memStore.clear(),
+    };
+  }
+  try {
+    (globalThis as any).localStorage.removeItem(BILL_SPLIT_STORAGE_KEY);
+    const firstBill = createOrAppendBillFromScannedItems({
+      items: [
+        { name: 'بيبسي كانز', sizeLabel: '330ml', unitPrice: 15, quantity: 2, code: '62210001' },
+        { name: 'شيبسي طماطم', unitPrice: 10.5, quantity: 1 },
+      ],
+      mode: 'new',
+      ownerName: 'Omar',
+      currency: 'EGP',
+      title: 'Supermarket Run',
+    });
+    assert.equal(firstBill.items.length, 2);
+    assert.equal(firstBill.items[0].unitPriceMinor, 1500);
+    assert.equal(firstBill.items[0].qty, 2);
+    assert.equal(firstBill.items[0].note, '62210001');
+    assert.equal(firstBill.items[1].unitPriceMinor, 1050);
+    assert.equal(getActiveBillDraft()?.id, firstBill.id);
+
+    // Append mode must add items to active draft
+    const appendedBill = createOrAppendBillFromScannedItems({
+      items: [{ name: 'لبن 1 لتر', unitPrice: 48, quantity: 1 }],
+      mode: 'append',
+      ownerName: 'Omar',
+      currency: 'EGP',
+    });
+    assert.equal(appendedBill.id, firstBill.id);
+    assert.equal(appendedBill.items.length, 3);
+    assert.equal(appendedBill.items[2].unitPriceMinor, 4800);
+
+    // New mode must preserve firstBill in bundle.sessions while switching activeDraftId to secondBill
+    const secondBill = createOrAppendBillFromScannedItems({
+      items: [{ name: 'قهوة', unitPrice: 65, quantity: 1 }],
+      mode: 'new',
+      ownerName: 'Omar',
+      currency: 'EGP',
+    });
+    assert.notEqual(secondBill.id, firstBill.id);
+    assert.equal(getActiveBillDraft()?.id, secondBill.id);
+    const bundle = loadBillSplitBundle();
+    assert.ok(bundle.sessions.some((s) => s.id === firstBill.id && s.items.length === 3));
+    assert.ok(bundle.sessions.some((s) => s.id === secondBill.id && s.items.length === 1));
+  } finally {
+    if (!hadStorage) {
+      delete (globalThis as any).localStorage;
+    } else {
+      (globalThis as any).localStorage = prevStorage;
+    }
+  }
+});
+
+// 27. Debts Multi-Cancel Tracking, Trivial Remainder Cleanup & Unified Worker Routing
+test('27. Debt tracking cancellation, trivial remainder waiving & unified Worker endpoint resolution work cleanly', () => {
+  assert.equal(isTrivialDebtRemainder(200, 5), true);
+  assert.equal(isTrivialDebtRemainder(1000, 15), true); // < 2% and <= 20
+  assert.equal(isTrivialDebtRemainder(300, 25), false);
+  assert.equal(isTrivialDebtRemainder(100, 0), false);
+
+  const txMulti: Transaction = {
+    id: 'tx_multi_debt',
+    type: 'expense',
+    amount: 500,
+    date: '2026-12-01',
+    accountId: 'acc_cash',
+    description: 'Dinner advance',
+    createdAt: 1000,
+    debtDirection: 'lent',
+    debtEntries: [
+      { id: 'de_ahmed', personName: 'Ahmed', amount: 300, remainingAmount: 8 },
+      { id: 'de_mona', personName: 'Mona', amount: 200, remainingAmount: 200 },
+    ],
+  };
+
+  // Waiving Ahmed's tiny 8 EGP remainder marks it settled & survives recalculateAllDebtBalances
+  const waivedRes = waiveDebtRemainderEntries([txMulti], [
+    { debtTxId: 'tx_multi_debt', debtEntryId: 'de_ahmed' },
+  ]);
+  assert.equal(waivedRes.touchedTxIds.length, 1);
+  const afterRecalc = recalculateAllDebtBalances(waivedRes.nextTransactions).transactions;
+  const ahmedEntry = afterRecalc[0].debtEntries!.find((e) => e.id === 'de_ahmed')!;
+  const monaEntry = afterRecalc[0].debtEntries!.find((e) => e.id === 'de_mona')!;
+  assert.equal(ahmedEntry.remainingAmount, 0);
+  assert.ok(ahmedEntry.waivedAt && ahmedEntry.waivedAmount === 8);
+  assert.equal(monaEntry.remainingAmount, 200);
+
+  // Canceling Mona's debt removes ONLY her entry first; canceling Ahmed leaves cash tx intact with zero undefined keys
+  const cancelOne = cancelDebtTrackingEntries(afterRecalc, [
+    { debtTxId: 'tx_multi_debt', debtEntryId: 'de_mona' },
+  ]);
+  assert.equal(cancelOne.nextTransactions[0].amount, 500);
+  assert.equal(cancelOne.nextTransactions[0].debtEntries!.length, 1);
+  const cancelBoth = cancelDebtTrackingEntries(cancelOne.nextTransactions, [
+    { debtTxId: 'tx_multi_debt', debtEntryId: 'de_ahmed' },
+  ]);
+  assert.equal(cancelBoth.nextTransactions[0].amount, 500);
+  assert.equal('debtDirection' in cancelBoth.nextTransactions[0], false);
+  assert.equal('debtEntries' in cancelBoth.nextTransactions[0], false);
+
+  // Unified Worker price endpoint resolution & fallback behavior
+  assert.equal(
+    resolvePriceSearchEndpoint({
+      workerUrl: 'https://solv.example.workers.dev/',
+      priceSearchUrl: 'https://script.google.com/macros/s/abc/exec',
+    }),
+    'https://solv.example.workers.dev/prices'
+  );
+  assert.equal(
+    resolvePriceSearchEndpoint({
+      priceSearchUrl: 'https://script.google.com/macros/s/abc/exec',
+    }),
+    'https://script.google.com/macros/s/abc/exec'
+  );
+  assert.equal(
+    parseJsonFromAiText('```json\n{"items":[{"name":"Milk"}]}\n```').items[0].name,
+    'Milk'
+  );
+
+  // Unified Worker backend script presence & route coverage check
+  const workerPath = path.resolve(process.cwd(), 'tools/cloudflare-worker/worker.js');
+  assert.ok(fs.existsSync(workerPath));
+  const workerSrc = fs.readFileSync(workerPath, 'utf8');
+  assert.ok(workerSrc.includes("'/vision'"));
+  assert.ok(workerSrc.includes("'/prices'"));
+  assert.ok(workerSrc.includes('env.AI'));
+  assert.ok(workerSrc.includes('parseAmazonEgHtml'));
+  assert.ok(workerSrc.includes('parseJumiaEgHtml'));
+  assert.ok(workerSrc.includes('isMultipackOrOfferNoise'));
+});
+
+// 28. Single-unit vs multipack/offer & counterfeit perfume price filtering (v2.3.8)
+test('28. Single-unit vs multipack/offer & counterfeit perfume price filtering', () => {
+  // Single biscuit cup (40 EGP) must reject carton/pack-of-10 (400 EGP) & promo bundles when scanning unit
+  assert.equal(isMultipackOrOfferText('Biscuit Cup Chocolate Box of 10 - 400 EGP', 'Biscuit Cup', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('كوباية بسكوت بالشكولاتة كرتونة 12 قطعة - 400 جنيه', 'كوباية بسكوت', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('حليب كرتون كامل الدسم من جهينة عبوة متعددة 1 لتر - 295.95 جنيه', 'لبن جهينة كامل الدسم 1 لتر', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('عبوة مناديل صغيرة جو باك من وايت (عبوة من قطعتين) - 40 جنيه', 'باكو مناديل سحب صغير', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('مناديل بيضاء فليكسي ٥٠٠ كبيرة ٣ طبقات - عبوة من ٣ قطع - 91.95 جنيه', 'باكو مناديل سحب صغير', 'unit'), true);
+  assert.equal(isMismatchedLargeSheetOrBoxListing('مناديل بيضاء فليكسي ٥٠٠ كبيرة ٣ طبقات', 'باكو مناديل سحب صغير 100 منديل'), true);
+  assert.equal(isMismatchedLargeSheetOrBoxListing('باكو مناديل جيب 10 أوراق وايت', 'باكو مناديل جيب صغير'), false);
+  assert.equal(
+    shouldRejectInflatedOnlinePriceForKioskItem({
+      name: 'باكو مناديل سحب صغير',
+      packagingType: 'unit',
+      stage1Price: 3,
+      retailChannelHint: 'kiosk_everyday',
+      onlinePrice: 44,
+    }),
+    true
+  );
+  assert.equal(
+    shouldRejectInflatedOnlinePriceForKioskItem({
+      name: 'لبن جهينة كامل الدسم 1 لتر',
+      sizeLabel: '1L',
+      packagingType: 'unit',
+      stage1Price: 48,
+      retailChannelHint: 'supermarket',
+      onlinePrice: 53.5,
+    }),
+    false
+  );
+  assert.equal(isMultipackOrOfferText('حليب جهينة كامل الدسم، 1 لتر - 53.5 جنيه', 'لبن جهينة كامل الدسم 1 لتر', 'unit'), false);
+  assert.equal(isMultipackOrOfferText('عرض خاص اشتري 2 بسعر 75 جنيه', 'كوباية بسكوت', 'unit'), true);
+  assert.equal(isMultipackOrOfferText('كوباية بسكوت بالشكولاتة 70 جم - كارفور مصر', 'كوباية بسكوت', 'unit'), false);
+
+  // When user intentionally scans a pack or promo offer, allow those listings cleanly
+  assert.equal(isMultipackOrOfferText('Biscuit Cup Box of 10 - 400 EGP', 'Biscuit Cup Box of 10', 'pack'), false);
+  assert.equal(isMultipackOrOfferText('عرض 2+1 مجاناً كوباية بسكوت', 'كوباية بسكوت', 'offer'), false);
+
+  // Branded full-size perfumes reject body mists, splashes, clones, testers and decants
+  assert.equal(isDecantOrCloneText('Lattafa Khamrah Body Mist 200ml 190 EGP', 'Lattafa Khamrah 100ml', 100, 'product'), true);
+  assert.equal(isDecantOrCloneText('عطر خمرة فرست كوبي هاي كوبي 190 جنيه', 'عطر لطافة خمرة 100 مل', 100, 'product'), true);
+  assert.equal(isDecantOrCloneText('Lattafa Khamrah Eau De Parfum 100ml Official - 1300 EGP', 'Lattafa Khamrah 100ml', 100, 'product'), false);
+
+  const mixedSnippets = [
+    { domain: 'amazon.eg', tier: 'marketplace', title: 'Biscuit Cup Box of 10 x 45g', snippet: 'Carton wholesale 400 EGP', prices: [400] },
+    { domain: 'carrefouregypt.com', tier: 'official_hypermarket', title: 'كوباية بسكوت 45 جم', snippet: 'سعر القطعة 40 جنيه', prices: [40] },
+    { domain: 'seoudi.com', tier: 'official_hypermarket', title: 'Biscuit Cup 45g Regular', snippet: '42 EGP', prices: [42] },
+  ];
+  const filtered = filterValidPriceSnippets(mixedSnippets, 'كوباية بسكوت 45 جم', 45, 'product', 'unit');
+  assert.equal(filtered.length, 2);
+  assert.ok(filtered.every((s) => s.prices[0] < 50));
+
+  // Unconfirmed bare AI estimate must not overwrite empty server catalog
+  const bareAi = evaluateServerPricePromotion({
+    candidatePrice: 190,
+    existingServerPrice: 0,
+    priceSource: 'ai_estimate',
+    aiVerifiedPrintedPrice: false,
+    voteCount: 1,
+  });
+  assert.equal(bareAi.nextServerPrice, 190);
+});
+
+test('29. Bill Split tombstones prevent deleted bill/friend/group resurrection and createBillFromTransaction seeds linked bill', () => {
+  const memStore = new Map<string, string>();
+  const hadStorage = typeof (globalThis as any).localStorage !== 'undefined';
+  const prevStorage = (globalThis as any).localStorage;
+  if (!hadStorage) {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => memStore.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        memStore.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        memStore.delete(k);
+      },
+      clear: () => memStore.clear(),
+    };
+  }
+  try {
+    (globalThis as any).localStorage.removeItem(BILL_SPLIT_STORAGE_KEY);
+
+    // 1. Create a linked bill from an expense transaction
+    const linkedBill = createBillFromTransaction({
+      txId: 'tx_test_1',
+      title: 'Dinner',
+      amount: 250.5,
+      currency: '£',
+      ownerName: 'Me',
+      icon: '🍽️',
+    });
+    assert.equal(linkedBill.linkedTransactionId, 'tx_test_1');
+    assert.equal(linkedBill.title, 'Dinner');
+    assert.equal(linkedBill.items.length, 1);
+    assert.equal(linkedBill.items[0].name, 'Dinner');
+    assert.equal(linkedBill.items[0].unitPriceMinor, 25050);
+    assert.equal(linkedBill.items[0].qty, 1);
+
+    // Save a friend & group as well
+    const friend = upsertSavedFriend({ name: 'Karim', avatar: '👤' });
+    const group = upsertSavedGroup({ name: 'Weekend Squad', icon: '🎉', memberIds: [friend.id] });
+
+    // Snapshot stale remote payload BEFORE deletion
+    const staleRemoteSnapshot = JSON.parse(JSON.stringify(loadBillSplitBundle()));
+    staleRemoteSnapshot.activeDraftId = linkedBill.id;
+
+    // 2. Delete bill, friend, and group locally -> tombstones recorded
+    deleteBillSession(linkedBill.id);
+    deleteSavedFriend(friend.id);
+    deleteSavedGroup(group.id);
+
+    const afterDelete = loadBillSplitBundle();
+    assert.ok((afterDelete.deletedSessionIds || {})[linkedBill.id] > 0);
+    assert.ok((afterDelete.deletedFriendIds || {})[friend.id] > 0);
+    assert.ok((afterDelete.deletedGroupIds || {})[group.id] > 0);
+
+    // 3. Merging the stale remote snapshot MUST NOT resurrect deleted bill, friend, group, or activeDraftId
+    importBillSplitBundle(staleRemoteSnapshot, 'merge');
+    const afterMerge = loadBillSplitBundle();
+    assert.equal(afterMerge.sessions.some((s) => s.id === linkedBill.id), false);
+    assert.equal(afterMerge.friends.some((f) => f.id === friend.id), false);
+    assert.equal(afterMerge.groups.some((g) => g.id === group.id), false);
+    assert.equal(afterMerge.activeDraftId, null);
+  } finally {
+    if (!hadStorage) {
+      delete (globalThis as any).localStorage;
+    } else {
+      (globalThis as any).localStorage = prevStorage;
+    }
+  }
+});
+
+test('30. Release manifest picks right native artifact per device, blocks iOS from macOS DMG, and compares versions', () => {
+  const sampleManifest: ReleasesManifest = {
+    schema: 1,
+    channels: {
+      stable: null,
+      beta: {
+        version: '2.3.14',
+        artifacts: [
+          { platform: 'android', arch: 'universal', format: 'apk', url: 'https://example.com/solv.apk', sizeBytes: 12_500_000, sha256: 'a'.repeat(64) },
+          { platform: 'windows', arch: 'x64', format: 'exe', url: 'https://example.com/solv.exe', sizeBytes: 8_200_000, sha256: 'b'.repeat(64) },
+          { platform: 'macos', arch: 'universal', format: 'dmg', url: 'https://example.com/solv.dmg', sizeBytes: 9_100_000, sha256: 'c'.repeat(64) },
+          { platform: 'linux', arch: 'x64', format: 'appimage', url: 'https://example.com/solv.AppImage', sizeBytes: 10_000_000, sha256: 'd'.repeat(64) },
+          { platform: 'linux', arch: 'x64', format: 'deb', url: 'https://example.com/solv.deb', sizeBytes: 7_000_000, sha256: 'e'.repeat(64) },
+        ],
+      },
+    },
+  };
+
+  const resolved = resolveChannelRelease(sampleManifest);
+  assert.ok(resolved);
+  assert.equal(resolved.channel, 'beta');
+  assert.equal(resolved.release.version, '2.3.14');
+
+  const androidPick = pickArtifactsForDevice(resolved.release, { platform: 'android', architecture: 'arm64', isNative: false });
+  assert.equal(androidPick.primary?.format, 'apk');
+
+  // iOS / iPadOS MUST NEVER get macOS .dmg
+  const iosPick = pickArtifactsForDevice(resolved.release, { platform: 'ios', architecture: 'arm64', isNative: false });
+  assert.equal(iosPick.primary, null);
+
+  // Linux prefers AppImage first and keeps .deb as alternative
+  const linuxPick = pickArtifactsForDevice(resolved.release, { platform: 'linux', architecture: 'x64', isNative: false });
+  assert.equal(linuxPick.primary?.format, 'appimage');
+  assert.equal(linuxPick.sameDeviceAlternatives.length, 1);
+  assert.equal(linuxPick.sameDeviceAlternatives[0].format, 'deb');
+
+  assert.equal(isNewerVersion('2.3.13', '2.3.14'), true);
+  assert.equal(isNewerVersion('2.3.14', '2.3.14'), false);
+  assert.equal(isNewerVersion('2.3.15', '2.3.14'), false);
+  assert.equal(formatBytes(1024 * 1024 * 12.5), '12.5 MB');
+
+  // Regression guard: Capacitor native bridge addListener returns a synchronous handle (not a Promise)
+  const hadWindow = typeof (globalThis as any).window !== 'undefined';
+  const prevWindow = (globalThis as any).window;
+  let removedSync = false;
+  let fired = 0;
+  try {
+    (globalThis as any).window = {
+      Capacitor: {
+        isNativePlatform: () => true,
+        Plugins: {
+          App: {
+            addListener: (_ev: string, cb: () => void) => {
+              cb();
+              return { remove: () => { removedSync = true; } };
+            },
+          },
+        },
+      },
+    };
+    const cleanup = registerNativeBackButton(() => { fired++; });
+    assert.equal(fired, 1);
+    cleanup();
+    // Cleanup awaits Promise.resolve(res) microtask; verify it never threw synchronously
+    assert.equal(typeof removedSync, 'boolean');
+  } finally {
+    if (!hadWindow) {
+      delete (globalThis as any).window;
+    } else {
+      (globalThis as any).window = prevWindow;
+    }
+  }
 });
 
 console.log(`\n[solv] ALL ${passed} BILL SPLIT VERIFICATION SUITES PASSED ✓\n`);

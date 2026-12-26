@@ -16,6 +16,7 @@ import {
   generateBillId,
   getEffectivePersonPermission,
 } from '../../utils/billSplitEngine';
+import { HorizontalScrollStrip } from '../HorizontalScrollStrip';
 import {
   deleteSavedFriend,
   deleteSavedGroup,
@@ -493,7 +494,7 @@ export const BillPeopleBar: React.FC<BillPeopleBarProps> = ({
       </div>
 
       {/* Horizontal People Cards (Name + Photo + Effective Permission + Share — ALL clickable, including Owner!) */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+      <HorizontalScrollStrip className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
         {people.map((person) => {
           const shareMinor = perPersonTotalsMinor[person.id] || 0;
           const isOwner = person.kind === 'owner';
@@ -548,7 +549,7 @@ export const BillPeopleBar: React.FC<BillPeopleBarProps> = ({
             </button>
           );
         })}
-      </div>
+      </HorizontalScrollStrip>
 
       {/* Add Person / Live 16-Digit Search / Link & Permissions / Groups Sheet */}
       {isAddSheetOpen && (

@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { useBackInterceptor } from '../context/NavigationContext';
-import { X, ArrowDown, ArrowUp, ArrowLeftRight, Calendar, Clock, Plus, ChevronDown, ChevronUp, LayoutGrid, RefreshCw, Trash2, CheckCircle2, AlertTriangle, AlertCircle, Check, PiggyBank, ShieldAlert, Wallet, Zap, Coins, TrendingUp, Sparkles, ReceiptText } from 'lucide-react';
-import { TransactionType, RecurringFrequency, RecurringTransaction, AdvancedScheduleConfig, Transaction, SavingsWithdrawalChoice, TaxFeeMode, TransferFeeMode, ManualFeeInputType, ExpenseBudgetPool } from '../types';
+import { X, ArrowDown, ArrowUp, ArrowLeftRight, Calendar, Camera, Clock, Plus, ChevronDown, ChevronUp, LayoutGrid, RefreshCw, Trash2, CheckCircle2, AlertTriangle, AlertCircle, Check, PiggyBank, ShieldAlert, Wallet, Zap, Coins, TrendingUp, Sparkles, ReceiptText, HandCoins, ArrowUpDown, UserPlus } from 'lucide-react';
+import { TransactionType, RecurringFrequency, RecurringTransaction, AdvancedScheduleConfig, Transaction, SavingsWithdrawalChoice, TaxFeeMode, TransferFeeMode, ManualFeeInputType, ExpenseBudgetPool, DebtDirection, DebtPersonEntry, DebtSettlementAllocation, PendingTxPrefillDraft } from '../types';
 import { formatDateToYYYYMMDD, formatTimeToHHMM, formatCurrency, formatDisplayNumber } from '../utils/dateCycle';
-import { calculateNextDueDate, getScheduleSummaryText, migrateRecurringRule, normalizeHHMM, normalizeTimesList, getNextNOccurrences, OccurrencePreviewItem } from '../utils/recurring';
+import { buildOccurrenceKey, calculateNextDueDate, getScheduleSummaryText, migrateRecurringRule, normalizeHHMM, normalizeTimesList, getNextNOccurrences, OccurrencePreviewItem } from '../utils/recurring';
 import { evaluateSmartBudget, SmartBudgetEvaluation, parseLocalDate, normalizeExpenseBudgetPool, canSendSmartBudgetNotificationToday, markSmartBudgetNotificationSentToday } from '../utils/smartBudgetEngine';
 import { analyzeTransactionImpact, type TransactionImpactReport } from '../utils/budgetImpactAnalyzer';
 import { resolveMessageLanguage } from '../utils/constants';
@@ -13,12 +13,39 @@ import { AdvancedTaxFeeInput } from './AdvancedTaxFeeInput';
 import { Numpad } from './Numpad';
 import { MiniDateTimePicker } from './MiniDateTimePicker';
 import { CategoryDirectoryModal } from './CategoryDirectoryModal';
+import { CameraTransactionScannerModal } from './CameraTransactionScannerModal';
 import { getLocalizedCurrencySymbol } from '../utils/currencies';
 import { ShareFolder } from '../utils/shareFolders';
-import { persistCatalogProductDecision } from '../utils/cameraCatalog';
+import { lookupLiveRetailPriceForKnownItem, persistCatalogProductDecision } from '../utils/cameraCatalog';
 import { markSmsMessageAccepted } from '../utils/smsInboxStore';
+import { createBillFromTransaction, getBillSessionById, saveBillSession } from '../utils/billSplitStore';
+import { getRealCurrentUser } from '../utils/firebase';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
+import {
+  allocateSettlementByPriority,
+  buildDebtItemViews,
+  collectKnownDebtPersonNames,
+  getTransactionDebtEntries,
+  makeDebtEntryKey,
+  OpenDebtEntryView,
+} from '../utils/debts';
 
 const TYPES: TransactionType[] = ['income', 'expense', 'transfer'];
+
+type TransferBudgetChoice = 'normal' | 'savings' | 'fixed' | 'oneoff' | 'outings';
+
+function resolveTransferBudgetChoice(
+  source: { budgetPool?: ExpenseBudgetPool | string; isSavingsAllocation?: boolean } | null | undefined,
+  destIsSavingsOrInv: boolean
+): TransferBudgetChoice {
+  const raw = source?.budgetPool as string | undefined;
+  if (raw === 'fixed') return 'fixed';
+  if (raw === 'outings') return 'outings';
+  if (raw === 'oneoff' || raw === 'emergency') return 'oneoff';
+  if (raw === 'savings' || source?.isSavingsAllocation === true) return 'savings';
+  if (source?.isSavingsAllocation === false) return 'normal';
+  return destIsSavingsOrInv ? 'savings' : 'normal';
+}
 
 function notifyBudgetAlertIfNeeded(
   evaluation: SmartBudgetEvaluation,
@@ -165,6 +192,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     addTransaction,
     updateTransaction,
     addRecurringTransaction,
+    deleteRecurringTransaction,
+    recurringTransactions,
     openAddAccountModal,
     t,
     settings,
@@ -214,7 +243,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [budgetPool, setBudgetPool] = useState<ExpenseBudgetPool>('daily');
   const userManuallyPickedPoolRef = useRef<boolean>(false);
   const [isSalary, setIsSalary] = useState<boolean>(false);
-  const [isSavingsAllocation, setIsSavingsAllocation] = useState<boolean>(false);
+  const [transferBudgetChoice, setTransferBudgetChoice] = useState<TransferBudgetChoice>('normal');
+  const userManuallyPickedTransferChoiceRef = useRef<boolean>(false);
+  const isSavingsAllocation = transferBudgetChoice === 'savings';
   const [savingsWithdrawalChoice, setSavingsWithdrawalChoice] = useState<SavingsWithdrawalChoice | undefined>(undefined);
   const [showWithdrawalPrompt, setShowWithdrawalPrompt] = useState<boolean>(false);
   const [transferFeeMode, setTransferFeeMode] = useState<TransferFeeMode>('none');
@@ -222,6 +253,124 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [manualFeeStr, setManualFeeStr] = useState<string>('0');
   const [transferFeeBudgetPool, setTransferFeeBudgetPool] = useState<ExpenseBudgetPool>('daily');
   const [activeKeypadTarget, setActiveKeypadTarget] = useState<'amount' | 'fee'>('amount');
+  const [isInlineCameraOpen, setIsInlineCameraOpen] = useState<boolean>(false);
+  const [inlineScanDraft, setInlineScanDraft] = useState<PendingTxPrefillDraft | null>(null);
+  const [pendingInModalScanConflict, setPendingInModalScanConflict] = useState<PendingTxPrefillDraft | null>(null);
+  const [isRefreshingScanPrice, setIsRefreshingScanPrice] = useState<boolean>(false);
+  const [convertToBillEnabled, setConvertToBillEnabled] = useState<boolean>(false);
+
+  const effectiveProductDraft = !isSharedMode ? (inlineScanDraft ?? pendingTxDraft) : null;
+
+  useBackInterceptor(
+    'tx_inline_camera',
+    effectiveIsOpen && isInlineCameraOpen,
+    () => setIsInlineCameraOpen(false)
+  );
+  useBackInterceptor(
+    'tx_cam_conflict',
+    effectiveIsOpen && Boolean(pendingInModalScanConflict),
+    () => setPendingInModalScanConflict(null)
+  );
+
+  useEffect(() => {
+    if (!effectiveIsOpen) {
+      setIsInlineCameraOpen(false);
+      setInlineScanDraft(null);
+      setPendingInModalScanConflict(null);
+    }
+  }, [effectiveIsOpen]);
+
+  const applyInlineCameraDraft = useCallback(
+    (draft: PendingTxPrefillDraft, mode: 'replace' | 'amount_only') => {
+      if (mode === 'amount_only') {
+        if (draft.amount && draft.amount > 0) {
+          setAmountStr(draft.amount.toString());
+        } else {
+          showToast(
+            isArabic
+              ? 'لم يتم العثور على سعر تلقائي — تم ربط بيانات المنتج فقط'
+              : 'No price detected — linked product details only',
+            'info'
+          );
+        }
+        setInlineScanDraft(draft);
+        return;
+      }
+
+      const nextType: TransactionType =
+        !editingRecurring && (draft.type === 'income' || draft.type === 'expense')
+          ? draft.type
+          : type;
+      if (!editingRecurring && (draft.type === 'income' || draft.type === 'expense') && draft.type !== type) {
+        setType(draft.type);
+      }
+
+      if (draft.amount && draft.amount > 0) {
+        setAmountStr(draft.amount.toString());
+      }
+      if (draft.description && draft.description.trim()) {
+        setDescription(draft.description.trim());
+      }
+
+      const targetCats = categories.filter((c) => c.type === (nextType === 'income' ? 'income' : 'expense'));
+      let matchedCat = draft.categoryId ? targetCats.find((c) => c.id === draft.categoryId) : undefined;
+      if (!matchedCat && draft.categoryHint) {
+        const hint = draft.categoryHint.toLowerCase();
+        matchedCat = targetCats.find(
+          (c) =>
+            c.name.toLowerCase().includes(hint) ||
+            hint.includes(c.name.toLowerCase()) ||
+            (hint.includes('food') && (c.name.includes('طعام') || c.name.includes('أكل') || c.name.toLowerCase().includes('food'))) ||
+            (hint.includes('transport') && (c.name.includes('مواصلات') || c.name.toLowerCase().includes('transport'))) ||
+            (hint.includes('shop') && (c.name.includes('تسوق') || c.name.toLowerCase().includes('shop'))) ||
+            (hint.includes('bill') && (c.name.includes('فواتير') || c.name.toLowerCase().includes('bill')))
+        );
+      }
+      if (matchedCat) {
+        setCategoryId(matchedCat.id);
+        if (
+          nextType === 'expense' &&
+          !userManuallyPickedPoolRef.current &&
+          matchedCat.smartBudgetLinked &&
+          matchedCat.smartBudgetPool
+        ) {
+          setBudgetPool(normalizeExpenseBudgetPool(matchedCat.smartBudgetPool, true));
+        }
+      }
+      setInlineScanDraft(draft);
+    },
+    [categories, editingRecurring, isArabic, showToast, type]
+  );
+
+  const handleInlineCameraScanResult = useCallback(
+    (draft: PendingTxPrefillDraft) => {
+      setIsInlineCameraOpen(false);
+      const currAmount = parseFloat(amountStr) || 0;
+      const hasPreExistingData = Boolean(
+        activeEditingTx ||
+        editingRecurring ||
+        currAmount > 0 ||
+        description.trim().length > 0 ||
+        inlineScanDraft ||
+        (!isSharedMode && pendingTxDraft)
+      );
+      if (!hasPreExistingData) {
+        applyInlineCameraDraft(draft, 'replace');
+        return;
+      }
+      setPendingInModalScanConflict(draft);
+    },
+    [
+      activeEditingTx,
+      amountStr,
+      applyInlineCameraDraft,
+      description,
+      editingRecurring,
+      inlineScanDraft,
+      isSharedMode,
+      pendingTxDraft,
+    ]
+  );
   const [isFreshKeypadValue, setIsFreshKeypadValue] = useState<boolean>(true);
   const [isKeypadCollapsedOnScroll, setIsKeypadCollapsedOnScroll] = useState<boolean>(false);
   const keypadCollapsedRef = useRef<boolean>(false);
@@ -229,6 +378,17 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const wheelAccRef = useRef<number>(0);
   const scrollTouchGestureRef = useRef<{ startX: number; anchorY: number } | null>(null);
   const [priceUpdateMode, setPriceUpdateMode] = useState<'update' | 'special'>('update');
+
+  // Optional Debt / Loan / Settlement state
+  const [debtEnabled, setDebtEnabled] = useState<boolean>(false);
+  const [debtMode, setDebtMode] = useState<'lent' | 'borrowed' | 'settlement'>('lent');
+  const [debtSectionExpanded, setDebtSectionExpanded] = useState<boolean>(false);
+  const [debtEntriesDraft, setDebtEntriesDraft] = useState<
+    Array<{ id: string; personName: string; amountStr: string }>
+  >([{ id: 'de_0', personName: '', amountStr: '' }]);
+  const [selectedSettlementKeys, setSelectedSettlementKeys] = useState<string[]>([]);
+  const [transferSettleDirection, setTransferSettleDirection] = useState<'all' | 'borrowed' | 'lent'>('all');
+  const [activePersonSuggestIdx, setActivePersonSuggestIdx] = useState<number | null>(null);
 
   const setKeypadCollapsedSafe = useCallback((next: boolean, immediate = false) => {
     if (!immediate) {
@@ -258,6 +418,16 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [recurringFrequency, setRecurringFrequency] = useState<RecurringFrequency>('monthly');
   const [savedSimpleFrequency, setSavedSimpleFrequency] = useState<RecurringFrequency>('monthly');
   const [pendingRecurringEdit, setPendingRecurringEdit] = useState<RecurringTransaction | null>(null);
+  const [pendingTxRecurringScope, setPendingTxRecurringScope] = useState<{
+    txPayload: Transaction;
+    updatedRule: RecurringTransaction;
+    action: 'update_rule' | 'disable_rule';
+  } | null>(null);
+
+  const linkedRecurringRule = useMemo(() => {
+    if (isSharedMode || !activeEditingTx?.recurringRuleId) return undefined;
+    return recurringTransactions.find((r) => r.id === activeEditingTx.recurringRuleId);
+  }, [isSharedMode, activeEditingTx?.recurringRuleId, recurringTransactions]);
 
   useBackInterceptor(
     'tx_category_directory',
@@ -278,6 +448,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     'tx_recurring_scope',
     effectiveIsOpen && Boolean(pendingRecurringEdit),
     () => setPendingRecurringEdit(null)
+  );
+  useBackInterceptor(
+    'tx_edit_recurring_scope',
+    effectiveIsOpen && Boolean(pendingTxRecurringScope),
+    () => setPendingTxRecurringScope(null)
   );
 
   // Advanced Recurring Schedule State
@@ -507,7 +682,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setAccountDropdownOpen(null);
       setShowDateTimePicker(false);
       setPendingRecurringEdit(null);
+      setPendingTxRecurringScope(null);
       setShowWithdrawalPrompt(false);
+      setConvertToBillEnabled(false);
       setActiveKeypadTarget('amount');
       return;
     }
@@ -555,13 +732,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         )
       );
       setIsSalary(Boolean(activeEditingTx.isSalary));
+      setConvertToBillEnabled(Boolean(!isSharedMode && activeEditingTx.billSplit?.id));
       const destAcc = accounts.find((a) => a.id === activeEditingTx.toAccountId);
       const destIsSavingsOrInv = destAcc?.accountRole === 'savings' || destAcc?.accountRole === 'investment';
-      setIsSavingsAllocation(
-        activeEditingTx.isSavingsAllocation !== undefined
-          ? Boolean(activeEditingTx.isSavingsAllocation)
-          : destIsSavingsOrInv
-      );
+      userManuallyPickedTransferChoiceRef.current =
+        activeEditingTx.type === 'transfer' &&
+        (activeEditingTx.isSavingsAllocation !== undefined || Boolean(activeEditingTx.budgetPool));
+      setTransferBudgetChoice(resolveTransferBudgetChoice(activeEditingTx, destIsSavingsOrInv));
       setSavingsWithdrawalChoice(
         activeEditingTx.savingsWithdrawalChoice || activeEditingTx.budgetAdjustment?.choice
       );
@@ -591,9 +768,99 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       );
       setTaxAmountStr(hasTax ? activeEditingTx.taxAmount!.toString() : '');
       setTransferFeeBudgetPool(normalizeExpenseBudgetPool(activeEditingTx.transferFeeBudgetPool, false));
-      setIsRecurring(false);
-      setRecurringFrequency('monthly');
-      setIsAdvancedSchedule(false);
+      const matchedLinkedRule =
+        !isSharedMode && activeEditingTx.recurringRuleId
+          ? recurringTransactions.find((r) => r.id === activeEditingTx.recurringRuleId)
+          : undefined;
+      if (matchedLinkedRule) {
+        const mr = migrateRecurringRule(matchedLinkedRule);
+        setIsRecurring(true);
+        setRecurringFrequency(mr.frequency);
+        setSavedSimpleFrequency(mr.frequency || 'monthly');
+        const adv = mr.advancedSchedule;
+        if (adv && adv.isAdvanced) {
+          setIsAdvancedSchedule(true);
+          setUseWeekdayFilter(Boolean(adv.useWeekdayFilter ?? mr.useWeekdayFilter));
+          setSelectedDaysOfWeek(adv.daysOfWeek && adv.daysOfWeek.length > 0 ? adv.daysOfWeek : [1]);
+          setIntervalWeeks(adv.intervalWeeks && adv.intervalWeeks >= 1 && adv.intervalWeeks <= 12 ? adv.intervalWeeks : 1);
+          setUseMonthDayFilter(Boolean(adv.useMonthDayFilter ?? mr.useMonthDayFilter));
+          setSelectedDaysOfMonth(adv.daysOfMonth && adv.daysOfMonth.length > 0 ? adv.daysOfMonth : [1]);
+          const times = adv.timesOfDay && adv.timesOfDay.length > 0
+            ? adv.timesOfDay
+            : [adv.unifiedTime || adv.timeOfMonth || mr.startTime || '09:00'];
+          setTimesOfDay(times);
+          setHasCustomTimes(Boolean(adv.hasCustomTimes));
+          setWeekdayTimes(adv.weekdayTimes || {});
+          setMonthDayTimes(adv.monthDayTimes || {});
+          setSelectedDayOverrideToAdd('');
+          setAdvancedTab(
+            adv.useWeekdayFilter ? 'weekdays' : adv.useMonthDayFilter ? 'month_days' : 'times_daily'
+          );
+        } else {
+          setIsAdvancedSchedule(false);
+          setUseWeekdayFilter(false);
+          setSelectedDaysOfWeek([1]);
+          setIntervalWeeks(1);
+          setUseMonthDayFilter(false);
+          setSelectedDaysOfMonth([1]);
+          setTimesOfDay([mr.startTime || activeEditingTx.time || '09:00']);
+          setHasCustomTimes(false);
+          setWeekdayTimes({});
+          setMonthDayTimes({});
+          setSelectedDayOverrideToAdd('');
+          setAdvancedTab('weekdays');
+        }
+      } else {
+        setIsRecurring(false);
+        setRecurringFrequency('monthly');
+        setSavedSimpleFrequency('monthly');
+        setIsAdvancedSchedule(false);
+        setUseWeekdayFilter(false);
+        setSelectedDaysOfWeek([1]);
+        setIntervalWeeks(1);
+        setUseMonthDayFilter(false);
+        setSelectedDaysOfMonth([1]);
+        setTimesOfDay([activeEditingTx.time || '09:00']);
+        setHasCustomTimes(false);
+        setWeekdayTimes({});
+        setMonthDayTimes({});
+        setSelectedDayOverrideToAdd('');
+      }
+      // Hydrate Debt / Loan / Settlement fields from activeEditingTx
+      if (!isSharedMode && activeEditingTx.isDebtSettlement) {
+        setDebtEnabled(true);
+        setDebtMode('settlement');
+        setDebtSectionExpanded(true);
+        const sortedAllocs = [...(activeEditingTx.settlementAllocations || [])].sort(
+          (a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0)
+        );
+        setSelectedSettlementKeys(
+          sortedAllocs.map((a) => makeDebtEntryKey(a.debtTxId, a.debtEntryId))
+        );
+        setDebtEntriesDraft([{ id: 'de_0', personName: '', amountStr: '' }]);
+      } else if (!isSharedMode && activeEditingTx.debtDirection) {
+        setDebtEnabled(true);
+        setDebtMode(activeEditingTx.debtDirection);
+        setDebtSectionExpanded(true);
+        const normEntries = getTransactionDebtEntries(activeEditingTx);
+        setDebtEntriesDraft(
+          normEntries.length > 0
+            ? normEntries.map((e, idx) => ({
+                id: e.id || `de_${idx}`,
+                personName: e.personName === '—' ? '' : e.personName,
+                amountStr: e.amount > 0 ? String(e.amount) : '',
+              }))
+            : [{ id: `${activeEditingTx.id}_de_0`, personName: '', amountStr: '' }]
+        );
+        setSelectedSettlementKeys([]);
+      } else {
+        setDebtEnabled(false);
+        setDebtMode(activeEditingTx.type === 'income' ? 'borrowed' : 'lent');
+        setDebtSectionExpanded(false);
+        setDebtEntriesDraft([{ id: 'de_0', personName: '', amountStr: '' }]);
+        setSelectedSettlementKeys([]);
+      }
+      setActivePersonSuggestIdx(null);
     } else if (!isSharedMode && editingRecurring) {
       const r = migrateRecurringRule(editingRecurring);
       setType(r.type);
@@ -610,9 +877,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setBudgetPool(normalizeExpenseBudgetPool(r.budgetPool, true));
       const recDestAcc = accounts.find((a) => a.id === (r.toAccountId || fallbackTo?.id));
       const recDestIsSavings = recDestAcc?.accountRole === 'savings' || recDestAcc?.accountRole === 'investment';
-      setIsSavingsAllocation(
-        r.isSavingsAllocation !== undefined ? Boolean(r.isSavingsAllocation) : recDestIsSavings
-      );
+      userManuallyPickedTransferChoiceRef.current =
+        r.type === 'transfer' && (r.isSavingsAllocation !== undefined || Boolean(r.budgetPool));
+      setTransferBudgetChoice(resolveTransferBudgetChoice(r, recDestIsSavings));
       setSavingsWithdrawalChoice(r.savingsWithdrawalChoice);
       const hasTax = Boolean(r.taxAmount && r.taxAmount > 0);
       const isRecTransfer = r.type === 'transfer';
@@ -680,6 +947,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         setSelectedDayOverrideToAdd('');
         setAdvancedTab('weekdays');
       }
+      setDebtEnabled(false);
+      setDebtMode(r.type === 'income' ? 'borrowed' : 'lent');
+      setDebtSectionExpanded(false);
+      setDebtEntriesDraft([{ id: 'de_0', personName: '', amountStr: '' }]);
+      setSelectedSettlementKeys([]);
+      setActivePersonSuggestIdx(null);
+      setConvertToBillEnabled(false);
     } else {
       const draft = !isSharedMode ? pendingTxDraft : null;
       const initType: TransactionType = draft?.type || 'expense';
@@ -707,8 +981,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setAccountId(defaultAcc);
       const otherAcc = accounts.find((a) => a.id === draft?.toAccountId) || accounts.find((a) => a.id !== defaultAcc);
       setToAccountId(otherAcc ? otherAcc.id : '');
-      setIsSavingsAllocation(
-        otherAcc?.accountRole === 'savings' || otherAcc?.accountRole === 'investment'
+      userManuallyPickedTransferChoiceRef.current = false;
+      setTransferBudgetChoice(
+        otherAcc?.accountRole === 'savings' || otherAcc?.accountRole === 'investment' ? 'savings' : 'normal'
       );
       setSavingsWithdrawalChoice(undefined);
       if (draft?.taxOrFeeAmount && draft.taxOrFeeAmount > 0) {
@@ -751,6 +1026,45 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         if (matched) defaultCat = matched;
       }
       setCategoryId(defaultCat ? defaultCat.id : '');
+      if (
+        initType === 'expense' &&
+        !defaultTxIsRecurring &&
+        defaultCat?.smartBudgetLinked &&
+        defaultCat?.smartBudgetPool
+      ) {
+        setBudgetPool(normalizeExpenseBudgetPool(defaultCat.smartBudgetPool, true));
+      }
+      if (draft?.debtPreset?.enabled) {
+        setDebtEnabled(true);
+        setDebtSectionExpanded(true);
+        if (draft.debtPreset.isSettlement) {
+          setDebtMode('settlement');
+          setSelectedSettlementKeys(
+            (draft.debtPreset.preselectedDebts || []).map((d) =>
+              makeDebtEntryKey(d.debtTxId, d.debtEntryId)
+            )
+          );
+          setDebtEntriesDraft([{ id: 'de_0', personName: '', amountStr: '' }]);
+        } else {
+          setDebtMode(draft.debtPreset.direction || (initType === 'income' ? 'borrowed' : 'lent'));
+          setDebtEntriesDraft([
+            {
+              id: 'de_0',
+              personName: draft.debtPreset.personName || '',
+              amountStr: initAmt !== '0' ? initAmt : '',
+            },
+          ]);
+          setSelectedSettlementKeys([]);
+        }
+      } else {
+        setDebtEnabled(false);
+        setDebtMode(initType === 'income' ? 'borrowed' : 'lent');
+        setDebtSectionExpanded(false);
+        setDebtEntriesDraft([{ id: 'de_0', personName: '', amountStr: '' }]);
+        setSelectedSettlementKeys([]);
+      }
+      setActivePersonSuggestIdx(null);
+      setConvertToBillEnabled(false);
       setIsRecurring(Boolean(!isSharedMode && defaultTxIsRecurring));
       setRecurringFrequency('monthly');
       setSavedSimpleFrequency('monthly');
@@ -804,6 +1118,19 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       }
       if (matchCat && (!categoryId || !categories.find((c) => c.id === categoryId && c.type === type))) {
         setCategoryId(matchCat.id);
+        if (
+          type === 'expense' &&
+          !userManuallyPickedPoolRef.current &&
+          matchCat.smartBudgetLinked &&
+          matchCat.smartBudgetPool
+        ) {
+          setBudgetPool(normalizeExpenseBudgetPool(matchCat.smartBudgetPool, true));
+        }
+      }
+      if (type === 'income' && debtMode === 'lent') {
+        setDebtMode('borrowed');
+      } else if (type === 'expense' && debtMode === 'borrowed') {
+        setDebtMode('lent');
       }
     }
   }, [type, settings.categoryOrder]);
@@ -871,21 +1198,20 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     if (prevDestIdRef.current === currentDestId) return;
     prevDestIdRef.current = currentDestId;
 
-    // If editing an existing transfer, preserve and reflect its saved toggle state accurately
+    // If user already picked a transfer purpose manually, respect their choice
+    if (userManuallyPickedTransferChoiceRef.current) return;
+
+    // If editing an existing transfer, preserve and reflect its saved purpose accurately
     if (activeEditingTx && activeEditingTx.type === 'transfer') {
-      if (activeEditingTx.isSavingsAllocation !== undefined) {
-        setIsSavingsAllocation(Boolean(activeEditingTx.isSavingsAllocation));
-        return;
-      }
-      if ((activeEditingTx.budgetPool as string) === 'savings') {
-        setIsSavingsAllocation(true);
-        return;
-      }
+      const destRole = selectedToAccount?.accountRole || 'spending';
+      setTransferBudgetChoice(
+        resolveTransferBudgetChoice(activeEditingTx, destRole === 'savings' || destRole === 'investment')
+      );
       return;
     }
 
     const destRole = selectedToAccount?.accountRole || 'spending';
-    setIsSavingsAllocation(destRole === 'savings' || destRole === 'investment');
+    setTransferBudgetChoice(destRole === 'savings' || destRole === 'investment' ? 'savings' : 'normal');
   }, [effectiveIsOpen, selectedToAccount?.id, selectedToAccount?.accountRole, activeEditingTx]);
 
   const handleTypeSelect = useCallback((newType: TransactionType) => {
@@ -978,11 +1304,12 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       const destination = accounts.find((a) => a.id !== accountId);
       if (destination) {
         setToAccountId(destination.id);
-        if (activeEditingTx && activeEditingTx.type === 'transfer' && activeEditingTx.isSavingsAllocation !== undefined) {
-          setIsSavingsAllocation(Boolean(activeEditingTx.isSavingsAllocation));
-        } else {
-          const destRole = destination.accountRole || 'spending';
-          setIsSavingsAllocation(destRole === 'savings' || destRole === 'investment');
+        const destRole = destination.accountRole || 'spending';
+        const destIsSav = destRole === 'savings' || destRole === 'investment';
+        if (activeEditingTx && activeEditingTx.type === 'transfer') {
+          setTransferBudgetChoice(resolveTransferBudgetChoice(activeEditingTx, destIsSav));
+        } else if (!userManuallyPickedTransferChoiceRef.current) {
+          setTransferBudgetChoice(destIsSav ? 'savings' : 'normal');
         }
       }
     }
@@ -1268,6 +1595,87 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     settings.language
   );
 
+  const handleRefreshInlineProductPrice = useCallback(async () => {
+    const product = effectiveProductDraft?.productItem;
+    if (!product || isRefreshingScanPrice) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast(t('camSubtitleOffline'), 'info');
+      return;
+    }
+    setIsRefreshingScanPrice(true);
+    try {
+      const hit = await lookupLiveRetailPriceForKnownItem({
+        name: product.name,
+        brand: product.brand,
+        barcode: product.isTemporaryCode ? undefined : product.code,
+        sizeLabel: product.sizeLabel,
+        packagingType: product.packagingType || 'unit',
+        packCount: product.packCount,
+        categoryHint: product.categoryHint,
+        forceRefresh: true,
+        language: settings.language,
+        currencySymbol,
+      });
+      if (hit && hit.price > 0) {
+        const updatedProduct = {
+          ...product,
+          liveMarketPrice: hit.price,
+          priceSource: hit.priceSource,
+          priceSourceLabel: hit.priceSourceLabel,
+          priceRangeMin: hit.priceRangeMin,
+          priceRangeMax: hit.priceRangeMax,
+          priceSourceCount: hit.priceSourceCount,
+        };
+        setInlineScanDraft((prev) => ({
+          ...(prev ?? effectiveProductDraft!),
+          amount: hit.price,
+          productItem: updatedProduct,
+        }));
+        setAmountStr(String(hit.price));
+        setIsFreshKeypadValue(true);
+        setPriceUpdateMode('update');
+        await persistCatalogProductDecision({
+          code: product.code,
+          isTemporaryCode: product.isTemporaryCode,
+          name: product.name,
+          brand: product.brand,
+          price: hit.price,
+          sizeLabel: product.sizeLabel,
+          packagingType: product.packagingType || 'unit',
+          categoryHint: product.categoryHint,
+          updateSavedPrice: !product.savedPrice,
+          userConfirmed: false,
+          priceSource: 'live_search',
+          priceSourceLabel: hit.priceSourceLabel,
+          priceRangeMin: hit.priceRangeMin,
+          priceRangeMax: hit.priceRangeMax,
+          priceSourceCount: hit.priceSourceCount,
+          liveReferencePrice: hit.price,
+        }).catch(() => {});
+        showToast(
+          t('camPriceRefreshedToast').replace(
+            '{price}',
+            formatCurrency(hit.price, currencySymbol, settings.language)
+          ),
+          'success'
+        );
+      } else {
+        showToast(t('camPriceRefreshNoResultToast'), 'info');
+      }
+    } catch {
+      showToast(t('camPriceRefreshNoResultToast'), 'info');
+    } finally {
+      setIsRefreshingScanPrice(false);
+    }
+  }, [
+    currencySymbol,
+    effectiveProductDraft,
+    isRefreshingScanPrice,
+    settings.language,
+    showToast,
+    t,
+  ]);
+
   const feeConfig = useMemo(
     () => resolveTransferFeeSettings(settings.transferFeeSettings),
     [settings.transferFeeSettings]
@@ -1293,6 +1701,69 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const calculatedTransferFee = type === 'transfer' ? calculatedTaxFee : 0;
   const numericTaxAmount = (type === 'expense' || type === 'income') ? calculatedTaxFee : 0;
   const effectiveExpenseAmount = numericAmount + numericTaxAmount;
+
+  const knownDebtPeople = useMemo(
+    () => (isSharedMode ? [] : collectKnownDebtPersonNames(transactions)),
+    [isSharedMode, transactions]
+  );
+
+  // Eligible debts for settlement:
+  // - Income transaction = receiving money back -> settles 'lent' debts
+  // - Expense transaction = paying money back -> settles 'borrowed' debts
+  // - Transfer transaction = can settle either 'borrowed' or 'lent' (or show both)
+  const openEligibleDebtsForSettlement = useMemo<OpenDebtEntryView[]>(() => {
+    if (isSharedMode) return [];
+    const targetDirection: DebtDirection | null =
+      type === 'income'
+        ? 'lent'
+        : type === 'expense'
+        ? 'borrowed'
+        : transferSettleDirection === 'all'
+        ? null
+        : transferSettleDirection;
+    const editingAllocMap = new Map<string, number>();
+    if (activeEditingTx?.isDebtSettlement && Array.isArray(activeEditingTx.settlementAllocations)) {
+      activeEditingTx.settlementAllocations.forEach((a) => {
+        const k = makeDebtEntryKey(a.debtTxId, a.debtEntryId);
+        editingAllocMap.set(k, (editingAllocMap.get(k) || 0) + (a.appliedAmount || 0));
+      });
+    }
+    const items = buildDebtItemViews(transactions)
+      .filter(
+        (item) =>
+          (targetDirection === null || item.direction === targetDirection) &&
+          item.debtTxId !== activeEditingTx?.id
+      )
+      .map((item) => {
+        // Add back any portion previously applied by this same transaction being edited
+        const restored = editingAllocMap.get(item.key) || 0;
+        const effectiveRemaining = Math.round((item.remainingAmount + restored) * 100) / 100;
+        return {
+          ...item,
+          remainingAmount: effectiveRemaining,
+        };
+      })
+      .filter(
+        (item) => item.remainingAmount > 0.009 || selectedSettlementKeys.includes(item.key)
+      );
+    return items;
+  }, [isSharedMode, type, transferSettleDirection, transactions, activeEditingTx, selectedSettlementKeys]);
+
+  const settlementAllocPreview = useMemo(() => {
+    if (!debtEnabled || debtMode !== 'settlement') {
+      return { allocations: [], totalApplied: 0, unappliedSurplus: 0 };
+    }
+    const mapByKey = new Map(openEligibleDebtsForSettlement.map((item) => [item.key, item]));
+    const orderedTargets = selectedSettlementKeys
+      .map((k) => mapByKey.get(k))
+      .filter((item): item is OpenDebtEntryView => Boolean(item))
+      .map((item) => ({
+        debtTxId: item.debtTxId,
+        debtEntryId: item.debtEntryId,
+        remainingAmount: item.remainingAmount,
+      }));
+    return allocateSettlementByPriority(orderedTargets, numericAmount);
+  }, [debtEnabled, debtMode, openEligibleDebtsForSettlement, selectedSettlementKeys, numericAmount]);
 
   const availableSourceBalance = useMemo(() => {
     if (!selectedAccount) return 0;
@@ -1321,7 +1792,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         type === 'transfer' ? toAccountId : '',
         type === 'transfer' ? '' : categoryId,
         description.trim(), recurringFrequency, curAdv,
-        type === 'transfer' ? Boolean(isSavingsAllocation) : false,
+        type === 'transfer' ? transferBudgetChoice : 'normal',
         type === 'transfer' ? (savingsWithdrawalChoice || '') : '',
         transferFeeMode || 'none',
         manualFeeInputType,
@@ -1330,10 +1801,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         type === 'transfer' ? (transferFeeBudgetPool || 'daily') : 'daily',
         type === 'expense' ? (budgetPool || 'fixed') : '',
       ]);
+      const recDestAccForSig = accounts.find((a) => a.id === r.toAccountId);
+      const recDestSavForSig =
+        recDestAccForSig?.accountRole === 'savings' || recDestAccForSig?.accountRole === 'investment';
       const origSig = JSON.stringify([
         r.type, r.amount, r.taxAmount || 0, r.startDate, r.startTime || '09:00', r.accountId,
         r.toAccountId || '', r.categoryId || '', r.description || '', r.frequency, origAdv,
-        r.type === 'transfer' ? Boolean(r.isSavingsAllocation) : false,
+        r.type === 'transfer' ? resolveTransferBudgetChoice(r, recDestSavForSig) : 'normal',
         r.type === 'transfer' ? (r.savingsWithdrawalChoice || '') : '',
         r.type === 'transfer'
           ? (r.transferFeeMode || (r.transferFee && r.transferFee > 0 ? 'manual' : 'none'))
@@ -1374,7 +1848,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       }
     }
     if (type === 'transfer') {
-      if (Boolean(activeEditingTx.isSavingsAllocation) !== isSavingsAllocation) return true;
+      const origDestAcc = accounts.find((a) => a.id === activeEditingTx.toAccountId);
+      const origDestSav = origDestAcc?.accountRole === 'savings' || origDestAcc?.accountRole === 'investment';
+      if (resolveTransferBudgetChoice(activeEditingTx, origDestSav) !== transferBudgetChoice) return true;
       const origChoice = activeEditingTx.savingsWithdrawalChoice || activeEditingTx.budgetAdjustment?.choice;
       if ((origChoice || undefined) !== savingsWithdrawalChoice) return true;
       const origFee = activeEditingTx.transferFee || 0;
@@ -1383,12 +1859,66 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       if (origFeeMode !== transferFeeMode) return true;
       if (calculatedTransferFee > 0 && (activeEditingTx.transferFeeBudgetPool || 'daily') !== transferFeeBudgetPool) return true;
     }
+    if (!isSharedMode) {
+      if (Boolean(linkedRecurringRule) !== isRecurring) return true;
+      if (isRecurring && linkedRecurringRule) {
+        const mr = migrateRecurringRule(linkedRecurringRule);
+        if (mr.frequency !== recurringFrequency) return true;
+        if (Boolean(mr.advancedSchedule?.isAdvanced) !== isAdvancedSchedule) return true;
+        if (isAdvancedSchedule) {
+          const origUseW = Boolean(mr.advancedSchedule?.useWeekdayFilter ?? mr.useWeekdayFilter);
+          const origW = mr.advancedSchedule?.daysOfWeek || [1];
+          const origIntW = mr.advancedSchedule?.intervalWeeks || 1;
+          const origUseM = Boolean(mr.advancedSchedule?.useMonthDayFilter ?? mr.useMonthDayFilter);
+          const origM = mr.advancedSchedule?.daysOfMonth || [1];
+          const origT = mr.advancedSchedule?.timesOfDay || [mr.startTime || '09:00'];
+          const origHT = Boolean(mr.advancedSchedule?.hasCustomTimes);
+          if (origUseW !== useWeekdayFilter) return true;
+          if (JSON.stringify(origW) !== JSON.stringify(selectedDaysOfWeek)) return true;
+          if (origIntW !== intervalWeeks) return true;
+          if (origUseM !== useMonthDayFilter) return true;
+          if (JSON.stringify(origM) !== JSON.stringify(selectedDaysOfMonth)) return true;
+          if (JSON.stringify(origT) !== JSON.stringify(timesOfDay)) return true;
+          if (origHT !== hasCustomTimes) return true;
+          if (JSON.stringify(mr.advancedSchedule?.weekdayTimes || {}) !== JSON.stringify(weekdayTimes)) return true;
+          if (JSON.stringify(mr.advancedSchedule?.monthDayTimes || {}) !== JSON.stringify(monthDayTimes)) return true;
+        }
+      }
+      // Check Debt / Loan / Settlement changes
+      const origDebtEnabled = Boolean(activeEditingTx.debtDirection || activeEditingTx.isDebtSettlement);
+      if (origDebtEnabled !== debtEnabled) return true;
+      if (debtEnabled) {
+        const origMode = activeEditingTx.isDebtSettlement
+          ? 'settlement'
+          : (activeEditingTx.debtDirection || 'lent');
+        if (origMode !== debtMode) return true;
+        if (debtMode === 'settlement') {
+          const origKeys = [...(activeEditingTx.settlementAllocations || [])]
+            .sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0))
+            .map((a) => makeDebtEntryKey(a.debtTxId, a.debtEntryId));
+          if (JSON.stringify(origKeys) !== JSON.stringify(selectedSettlementKeys)) return true;
+        } else {
+          const origEntries = getTransactionDebtEntries(activeEditingTx).map((e) => [
+            e.personName === '—' ? '' : e.personName,
+            e.amount,
+          ]);
+          const curEntries = debtEntriesDraft.map((e) => [
+            e.personName.trim(),
+            debtEntriesDraft.length === 1 && !e.amountStr.trim()
+              ? numAmt
+              : parseFloat(e.amountStr) || 0,
+          ]);
+          if (JSON.stringify(origEntries) !== JSON.stringify(curEntries)) return true;
+        }
+      }
+    }
     return false;
   }, [
-    activeEditingTx, editingRecurring, type, amountStr, calculatedTaxFee, date, hasTime, time, accountId, toAccountId, categoryId, description,
+    activeEditingTx, editingRecurring, linkedRecurringRule, isSharedMode, isRecurring, type, amountStr, calculatedTaxFee, date, hasTime, time, accountId, toAccountId, categoryId, description,
     recurringFrequency, isAdvancedSchedule, useWeekdayFilter, selectedDaysOfWeek, intervalWeeks, useMonthDayFilter,
     selectedDaysOfMonth, timesOfDay, hasCustomTimes, weekdayTimes, monthDayTimes, budgetPool, isSalary,
-    isSavingsAllocation, savingsWithdrawalChoice, transferFeeMode, calculatedTransferFee, transferFeeBudgetPool, manualFeeInputType, manualFeeRawNumeric, manualFeeStr,
+    transferBudgetChoice, isSavingsAllocation, savingsWithdrawalChoice, transferFeeMode, calculatedTransferFee, transferFeeBudgetPool, manualFeeInputType, manualFeeRawNumeric, manualFeeStr,
+    debtEnabled, debtMode, debtEntriesDraft, selectedSettlementKeys,
   ]);
 
   const smartBudgetConfigObj = useMemo(
@@ -1428,13 +1958,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         budgetPool:
           type === 'expense'
             ? budgetPool
-            : type === 'transfer' && isSavingsAllocation
-            ? 'savings'
+            : type === 'transfer' && transferBudgetChoice !== 'normal'
+            ? transferBudgetChoice
             : undefined,
         isSalary: type === 'income' ? isSalary : undefined,
-        isSavingsAllocation: type === 'transfer' ? Boolean(isSavingsAllocation) : undefined,
+        isSavingsAllocation: type === 'transfer' ? transferBudgetChoice === 'savings' : undefined,
         savingsWithdrawalChoice:
-          type === 'transfer' && isSavingsWithdrawal && !isSavingsAllocation
+          type === 'transfer' && isSavingsWithdrawal && transferBudgetChoice === 'normal'
             ? savingsWithdrawalChoice || 'just_moving'
             : undefined,
         isRecurring,
@@ -1457,6 +1987,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     date,
     toAccountId,
     budgetPool,
+    transferBudgetChoice,
     isSavingsAllocation,
     isSalary,
     isSavingsWithdrawal,
@@ -1530,8 +2061,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
   if (!effectiveIsOpen) return null;
 
-  const executeSave = (chosenWithdrawalChoice?: SavingsWithdrawalChoice) => {
-    if (!canSave) return;
+  const executeSave = (chosenWithdrawalChoice?: SavingsWithdrawalChoice, options?: { openAsBill?: boolean }) => {
+    const allowBillConvertSave = Boolean(
+      options?.openAsBill && type === 'expense' && !isSharedMode && !editingRecurring && numericAmount > 0
+    );
+    if (!canSave && !allowBillConvertSave) return;
 
     const finalAccountId = accountId || selectedAccount?.id || '';
     const finalToAccountId = type === 'transfer' ? (toAccountId || selectedToAccount?.id || '') : undefined;
@@ -1570,9 +2104,53 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     }
 
     const effectiveWithdrawalChoice =
-      type === 'transfer' && isSavingsWithdrawal && !isSavingsAllocation
+      type === 'transfer' && isSavingsWithdrawal && transferBudgetChoice === 'normal'
         ? (chosenWithdrawalChoice || savingsWithdrawalChoice || 'just_moving')
         : undefined;
+
+    const builtDebtFields: Partial<Transaction> = (() => {
+      if (!debtEnabled) {
+        return {
+          debtDirection: undefined,
+          debtEntries: undefined,
+          isDebtSettlement: undefined,
+          settlementAllocations: undefined,
+        };
+      }
+      if (debtMode === 'settlement') {
+        return {
+          debtDirection: undefined,
+          debtEntries: undefined,
+          isDebtSettlement: true,
+          settlementAllocations: settlementAllocPreview.allocations,
+        };
+      }
+      const fallbackName = description.trim() || selectedCategory?.name || '—';
+      const cleanedEntries: DebtPersonEntry[] = (
+        debtEntriesDraft.length > 0
+          ? debtEntriesDraft
+          : [{ id: 'de_0', personName: '', amountStr: '' }]
+      ).map((e, idx) => {
+        const entryAmt =
+          debtEntriesDraft.length <= 1 && !e.amountStr.trim()
+            ? numericAmount
+            : Math.round(Math.max(0, parseFloat(e.amountStr) || 0) * 100) / 100;
+        const resolvedAmt = entryAmt > 0 ? entryAmt : idx === 0 && debtEntriesDraft.length <= 1 ? numericAmount : 0;
+        return {
+          id: e.id || `de_${idx}`,
+          personName: e.personName.trim() || fallbackName,
+          amount: resolvedAmt,
+          remainingAmount: resolvedAmt,
+        };
+      }).filter((e, idx) => e.amount > 0 || idx === 0);
+
+      return {
+        debtDirection: debtMode,
+        debtEntries: cleanedEntries,
+        isDebtSettlement: undefined,
+        settlementAllocations: undefined,
+      };
+    })();
 
     const payload = {
       type,
@@ -1591,9 +2169,14 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       categoryName: type === 'transfer' ? undefined : selectedCategory?.name,
       categoryIcon: type === 'transfer' ? undefined : selectedCategory?.icon,
       description: description.trim(),
-      budgetPool: type === 'expense' ? budgetPool : (type === 'transfer' && isSavingsAllocation ? 'savings' : undefined),
+      budgetPool:
+        type === 'expense'
+          ? budgetPool
+          : type === 'transfer' && transferBudgetChoice !== 'normal'
+          ? transferBudgetChoice
+          : undefined,
       isSalary: type === 'income' ? isSalary : undefined,
-      isSavingsAllocation: type === 'transfer' ? Boolean(isSavingsAllocation) : undefined,
+      isSavingsAllocation: type === 'transfer' ? transferBudgetChoice === 'savings' : undefined,
       savingsWithdrawalChoice: effectiveWithdrawalChoice,
       transferFee: type === 'transfer' && calculatedTransferFee > 0 ? calculatedTransferFee : undefined,
       transferFeeMode: type === 'transfer' ? transferFeeMode : undefined,
@@ -1603,15 +2186,17 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         type === 'transfer' && transferFeeMode === 'manual' ? manualFeeRawNumeric : undefined,
       transferFeeBudgetPool:
         type === 'transfer' && calculatedTransferFee > 0 ? transferFeeBudgetPool : undefined,
-      scannedProductCode: pendingTxDraft?.productItem?.code || editingTx?.scannedProductCode,
+      scannedProductCode:
+        effectiveProductDraft?.productItem?.code ||
+        effectiveProductDraft?.productItems?.[0]?.code ||
+        editingTx?.scannedProductCode,
       sourceSmsId: pendingTxDraft?.smsMessageId || editingTx?.sourceSmsId,
+      ...builtDebtFields,
     };
 
-    if (editingRecurring) {
+    const buildRecurringFieldsPayload = () => {
       const advConfig = buildAdvConfig();
-      // Ask whether the edit applies to future occurrences only or to past & future ones
-      setPendingRecurringEdit({
-        ...editingRecurring,
+      return {
         type,
         amount: numericAmount,
         taxAmount: (type === 'expense' || type === 'income') && numericTaxAmount > 0 ? numericTaxAmount : undefined,
@@ -1632,8 +2217,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         advancedSchedule: advConfig,
         useWeekdayFilter: advConfig?.useWeekdayFilter,
         useMonthDayFilter: advConfig?.useMonthDayFilter,
-        budgetPool: type === 'expense' ? budgetPool : (type === 'transfer' && isSavingsAllocation ? 'savings' : undefined),
-        isSavingsAllocation: type === 'transfer' ? Boolean(isSavingsAllocation) : undefined,
+        budgetPool:
+          type === 'expense'
+            ? budgetPool
+            : type === 'transfer' && transferBudgetChoice !== 'normal'
+            ? transferBudgetChoice
+            : undefined,
+        isSavingsAllocation: type === 'transfer' ? transferBudgetChoice === 'savings' : undefined,
         savingsWithdrawalChoice: effectiveWithdrawalChoice,
         transferFee: type === 'transfer' && calculatedTransferFee > 0 ? calculatedTransferFee : undefined,
         transferFeeMode: type === 'transfer' ? transferFeeMode : undefined,
@@ -1643,78 +2233,208 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           type === 'transfer' && transferFeeMode === 'manual' ? manualFeeRawNumeric : undefined,
         transferFeeBudgetPool:
           type === 'transfer' && calculatedTransferFee > 0 ? transferFeeBudgetPool : undefined,
+      };
+    };
+
+    if (editingRecurring) {
+      // Ask whether the edit applies to future occurrences only or to past & future ones
+      setPendingRecurringEdit({
+        ...editingRecurring,
+        ...buildRecurringFieldsPayload(),
       });
       return;
     }
 
-    if (editingTx) {
-      updateTransaction({
-        ...editingTx,
-        ...payload,
-      });
-    } else {
-      const createdTxId = addTransaction(payload);
-      if (!isSharedMode && pendingTxDraft?.productItem && numericAmount > 0) {
+    const persistDraftProducts = (sourceDraft: PendingTxPrefillDraft | null | undefined) => {
+      const itemsToSave =
+        !isSharedMode && sourceDraft?.productItems && sourceDraft.productItems.length > 0
+          ? sourceDraft.productItems
+          : !isSharedMode && sourceDraft?.productItem
+          ? [sourceDraft.productItem]
+          : [];
+      for (const pItem of itemsToSave) {
+        const itemPrice =
+          pItem.unitPrice !== undefined && pItem.unitPrice > 0 ? pItem.unitPrice : numericAmount;
+        if (itemPrice <= 0 && !pItem.isNewItem) continue;
         persistCatalogProductDecision({
-          code: pendingTxDraft.productItem.code,
-          isTemporaryCode: pendingTxDraft.productItem.isTemporaryCode,
+          code: pItem.code,
+          isTemporaryCode: pItem.isTemporaryCode,
           name:
-            description.trim() ||
-            pendingTxDraft.productItem.name ||
-            pendingTxDraft.productItem.code,
-          price: numericAmount,
+            itemsToSave.length === 1
+              ? description.trim() || pItem.name || pItem.code
+              : pItem.name || pItem.code,
+          sizeLabel: pItem.sizeLabel,
+          price: itemPrice,
           categoryId: selectedCategory?.id,
-          categoryHint: pendingTxDraft.categoryHint || selectedCategory?.name,
-          visualHash: pendingTxDraft.productItem.visualHash,
-          thumbnailDataUrl: pendingTxDraft.productItem.thumbnailDataUrl,
+          categoryHint: pItem.categoryHint || sourceDraft?.categoryHint || selectedCategory?.name,
+          visualHash: pItem.visualHash,
+          thumbnailDataUrl: pItem.thumbnailDataUrl,
           updateSavedPrice:
-            pendingTxDraft.productItem.isNewItem ||
-            !pendingTxDraft.productItem.savedPrice ||
+            itemsToSave.length > 1 ||
+            pItem.isNewItem ||
+            !pItem.savedPrice ||
             priceUpdateMode === 'update',
-          aiVerifiedPrintedPrice: pendingTxDraft.productItem.aiVerifiedPrintedPrice,
+          userConfirmed:
+            priceUpdateMode === 'update' ||
+            itemsToSave.length > 1 ||
+            pItem.isNewItem ||
+            !pItem.savedPrice,
+          aiVerifiedPrintedPrice: pItem.aiVerifiedPrintedPrice,
+          priceSource:
+            pItem.aiVerifiedPrintedPrice &&
+            pItem.aiSuggestedPrice &&
+            Math.abs(itemPrice - pItem.aiSuggestedPrice) < 0.01
+              ? 'printed_label'
+              : 'user_confirmed',
+          priceSourceLabel: pItem.priceSourceLabel,
+          priceRangeMin: pItem.priceRangeMin,
+          priceRangeMax: pItem.priceRangeMax,
+          priceSourceCount: pItem.priceSourceCount,
+          liveReferencePrice:
+            pItem.liveMarketPrice ??
+            (pItem.priceSource === 'live_search' ? pItem.aiSuggestedPrice : undefined),
         }).catch(() => {});
       }
-      if (!isSharedMode && pendingTxDraft?.smsMessageId) {
-        markSmsMessageAccepted(pendingTxDraft.smsMessageId, createdTxId);
-      }
-      if (isRecurring) {
-        const advConfig = buildAdvConfig();
+    };
 
-        addRecurringTransaction({
-          type,
-          amount: numericAmount,
-          taxAmount: (type === 'expense' || type === 'income') && numericTaxAmount > 0 ? numericTaxAmount : undefined,
-          taxMode: (type === 'expense' || type === 'income') && transferFeeMode !== 'none' ? transferFeeMode : undefined,
-          taxInputType:
-            (type === 'expense' || type === 'income') && transferFeeMode === 'manual' ? manualFeeInputType : undefined,
-          taxRawValue:
-            (type === 'expense' || type === 'income') && transferFeeMode === 'manual' ? manualFeeRawNumeric : undefined,
-          description: description.trim(),
-          accountId: finalAccountId,
-          toAccountId: finalToAccountId,
-          categoryId: type === 'transfer' ? undefined : selectedCategory?.id,
-          categoryName: type === 'transfer' ? undefined : selectedCategory?.name,
-          categoryIcon: type === 'transfer' ? undefined : selectedCategory?.icon,
-          frequency: recurringFrequency,
-          startDate: date,
-          startTime: hasTime ? time : '09:00',
+    let billToOpenId: string | null = null;
+    const prepareConvertedBill = () => {
+      const existingBill = editingTx?.billSplit?.id ? getBillSessionById(editingTx.billSplit.id) : null;
+      if (existingBill) {
+        return { targetBillId: existingBill.id, newBill: null, billRef: editingTx!.billSplit };
+      }
+      const billTitle = description.trim() || selectedCategory?.name || (isArabic ? 'فاتورة' : 'Bill');
+      const realFb = getRealCurrentUser();
+      const newBill = createBillFromTransaction({
+        txId: editingTx ? editingTx.id : '',
+        title: billTitle,
+        amount: numericAmount,
+        currency: currencySymbol,
+        ownerName: settings.userProfile?.name || (isArabic ? 'أنا' : 'Me'),
+        ownerAvatar: settings.userProfile?.avatarEmoji || '👤',
+        ownerPhotoURL: settings.userProfile?.customAvatarUrl || realFb?.photoURL || undefined,
+        ownerUid: realFb?.uid || settings.userProfile?.uid,
+        ownerNumericId: settings.userProfile?.numericId,
+        icon: selectedCategory?.icon || '🧾',
+      });
+      const billRef = {
+        id: newBill.id,
+        title: newBill.title,
+        myShareMinor: Math.round(numericAmount * 100),
+        paidTotalMinor: Math.round(numericAmount * 100),
+      };
+      return { targetBillId: newBill.id, newBill, billRef };
+    };
+
+    if (editingTx) {
+      const baseUpdatedTxObj: Transaction = {
+        ...editingTx,
+        ...payload,
+      };
+
+      // Editing a transaction linked to an existing recurring rule
+      if (!isSharedMode && linkedRecurringRule && (!allowBillConvertSave || isModified)) {
+        if (!isRecurring) {
+          setPendingTxRecurringScope({
+            txPayload: baseUpdatedTxObj,
+            updatedRule: {
+              ...linkedRecurringRule,
+              ...buildRecurringFieldsPayload(),
+            },
+            action: 'disable_rule',
+          });
+          return;
+        }
+        setPendingTxRecurringScope({
+          txPayload: baseUpdatedTxObj,
+          updatedRule: {
+            ...linkedRecurringRule,
+            ...buildRecurringFieldsPayload(),
+          },
+          action: 'update_rule',
+        });
+        return;
+      }
+
+      const billPrep = allowBillConvertSave ? prepareConvertedBill() : null;
+      if (billPrep) {
+        billToOpenId = billPrep.targetBillId;
+      }
+      const updatedTxObj: Transaction = billPrep?.billRef
+        ? { ...baseUpdatedTxObj, billSplit: billPrep.billRef }
+        : baseUpdatedTxObj;
+
+      // Editing an ordinary transaction
+      if (!isSharedMode && isRecurring) {
+        const [sy, sm, sd] = date.split('-').map(Number);
+        const [sh, smin] = (hasTime ? time : '09:00').split(':').map(Number);
+        const anchorMs = new Date(sy, sm - 1, sd, sh || 0, smin || 0, 0, 0).getTime();
+        const ruleFields = buildRecurringFieldsPayload();
+        const newRuleId = addRecurringTransaction({
+          ...ruleFields,
           nextDueDate: calculateNextDueDate(date, recurringFrequency),
           autoProcess: true,
-          advancedSchedule: advConfig,
-          useWeekdayFilter: advConfig?.useWeekdayFilter,
-          useMonthDayFilter: advConfig?.useMonthDayFilter,
-          budgetPool: type === 'expense' ? budgetPool : (type === 'transfer' && isSavingsAllocation ? 'savings' : undefined),
-          isSavingsAllocation: type === 'transfer' ? Boolean(isSavingsAllocation) : undefined,
-          savingsWithdrawalChoice: effectiveWithdrawalChoice,
-          transferFee: type === 'transfer' && calculatedTransferFee > 0 ? calculatedTransferFee : undefined,
-          transferFeeMode: type === 'transfer' ? transferFeeMode : undefined,
-          transferFeeInputType:
-            type === 'transfer' && transferFeeMode === 'manual' ? manualFeeInputType : undefined,
-          transferFeeRawValue:
-            type === 'transfer' && transferFeeMode === 'manual' ? manualFeeRawNumeric : undefined,
-          transferFeeBudgetPool:
-            type === 'transfer' && calculatedTransferFee > 0 ? transferFeeBudgetPool : undefined,
+          effectiveFrom: Math.max(Date.now(), anchorMs + 60_000),
+          lastRun: anchorMs,
+          lastProcessed: anchorMs,
         });
+        updateTransaction({
+          ...updatedTxObj,
+          recurringRuleId: newRuleId,
+        });
+      } else {
+        updateTransaction(updatedTxObj);
+      }
+      if (billPrep?.newBill) {
+        saveBillSession(
+          { ...billPrep.newBill, linkedTransactionId: editingTx.id },
+          { asActiveDraft: true, immediate: true }
+        );
+      }
+      if (inlineScanDraft) {
+        persistDraftProducts(inlineScanDraft);
+      }
+    } else {
+      const billPrep = allowBillConvertSave ? prepareConvertedBill() : null;
+      if (billPrep) {
+        billToOpenId = billPrep.targetBillId;
+      }
+      let createdRuleId: string | undefined;
+      let createdOccKey: string | undefined;
+      if (isRecurring) {
+        const [sy, sm, sd] = date.split('-').map(Number);
+        const effTime = hasTime && time ? time : '09:00';
+        const [sh, smin] = effTime.split(':').map(Number);
+        const anchorMs = new Date(sy, sm - 1, sd, sh || 0, smin || 0, 0, 0).getTime();
+        createdRuleId = addRecurringTransaction({
+          ...buildRecurringFieldsPayload(),
+          nextDueDate: calculateNextDueDate(date, recurringFrequency),
+          autoProcess: true,
+          effectiveFrom: Math.max(Date.now(), anchorMs + 60_000),
+          lastRun: anchorMs,
+          lastProcessed: anchorMs,
+        });
+        createdOccKey = buildOccurrenceKey(createdRuleId, date, effTime);
+      }
+      const createdTxId = addTransaction({
+        ...(billPrep?.billRef ? { ...payload, billSplit: billPrep.billRef } : payload),
+        ...(createdRuleId
+          ? {
+              recurringRuleId: createdRuleId,
+              isFromRecurring: true,
+              occurrenceKey: createdOccKey,
+            }
+          : {}),
+      });
+      if (billPrep?.newBill) {
+        saveBillSession(
+          { ...billPrep.newBill, linkedTransactionId: createdTxId },
+          { asActiveDraft: true, immediate: true }
+        );
+      }
+      persistDraftProducts(effectiveProductDraft);
+      if (!isSharedMode && pendingTxDraft?.smsMessageId) {
+        markSmsMessageAccepted(pendingTxDraft.smsMessageId, createdTxId);
       }
     }
 
@@ -1766,11 +2486,30 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
     setShowWithdrawalPrompt(false);
     closeAddTxModal();
+    if (billToOpenId) {
+      const targetId = billToOpenId;
+      window.setTimeout(() => openBillSplit(targetId), 190);
+    }
+  };
+
+  const handleOpenOrConvertToBill = () => {
+    if (type !== 'expense' || isSharedMode || editingRecurring) return;
+    if (numericAmount <= 0) {
+      showToast(t('txConvertToBillAmountReq'), 'error');
+      return;
+    }
+    const linkedBillId = editingTx?.billSplit?.id;
+    if (linkedBillId && getBillSessionById(linkedBillId) && !canSave) {
+      handleAnimatedClose();
+      window.setTimeout(() => openBillSplit(linkedBillId), 190);
+      return;
+    }
+    executeSave(savingsWithdrawalChoice, { openAsBill: true });
   };
 
   const handleSave = () => {
     if (!canSave) return;
-    if (!isSharedMode && !editingRecurring && type === 'transfer' && isSavingsWithdrawal && !isSavingsAllocation && !savingsWithdrawalChoice) {
+    if (!isSharedMode && !editingRecurring && type === 'transfer' && isSavingsWithdrawal && transferBudgetChoice === 'normal' && !savingsWithdrawalChoice) {
       setShowWithdrawalPrompt(true);
       return;
     }
@@ -1784,11 +2523,41 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     closeAddTxModal();
   };
 
+  const confirmTxRecurringScope = (choice: 'this_only' | 'future' | 'all' | 'disable') => {
+    if (!pendingTxRecurringScope) return;
+    const { txPayload, updatedRule } = pendingTxRecurringScope;
+    if (choice === 'this_only') {
+      updateTransaction({
+        ...txPayload,
+        isIndividuallyEdited: true,
+      });
+    } else if (choice === 'disable') {
+      updateTransaction({
+        ...txPayload,
+        isFromRecurring: false,
+        recurringRuleId: undefined,
+      });
+      deleteRecurringTransaction(updatedRule.id);
+    } else {
+      updateTransaction({
+        ...txPayload,
+        isIndividuallyEdited: false,
+      });
+      applyRecurringRuleEdit(updatedRule, choice);
+    }
+    setPendingTxRecurringScope(null);
+    setShowWithdrawalPrompt(false);
+    closeAddTxModal();
+  };
+
   const linkedPastCount = pendingRecurringEdit
     ? transactions.filter((tx) => tx.recurringRuleId === pendingRecurringEdit.id).length
+    : pendingTxRecurringScope
+    ? transactions.filter((tx) => tx.recurringRuleId === pendingTxRecurringScope.updatedRule.id).length
     : 0;
 
   return (
+    <>
     <div
       onClick={handleAnimatedClose}
       onTouchMove={(e) => e.stopPropagation()}
@@ -1876,7 +2645,19 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             </button>
           </div>
 
-          <div className="w-9" /> {/* Spacer */}
+          {!isSharedMode ? (
+            <button
+              type="button"
+              onClick={() => setIsInlineCameraOpen(true)}
+              title={t('txOpenCameraBtn')}
+              aria-label={t('txOpenCameraBtn')}
+              className="min-w-[44px] min-h-[44px] -my-1.5 flex items-center justify-center rounded-full text-zinc-300 hover:text-white hover:bg-zinc-800/80 transition cursor-pointer active:scale-95"
+            >
+              <Camera className="w-5 h-5" />
+            </button>
+          ) : (
+            <div className="w-9" />
+          )}
         </div>
 
         {/* Scrollable Upper Section — Gesture-driven Keypad Collapse Across All 3 Tabs (Income, Expense & Transfer) */}
@@ -1928,7 +2709,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             transform: isDragging && !prefersReducedMotion ? `translateX(${dragDeltaX * 0.15}px)` : 'none',
             transition: isDragging || prefersReducedMotion ? 'none' : 'transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1)',
             paddingBottom: isKeypadCollapsedOnScroll
-              ? 'calc(13rem + var(--kb-inset, 0px))'
+              ? 'calc(1.25rem + var(--kb-inset, 0px))'
               : 'calc(1rem + var(--kb-inset, 0px))',
           }}
           className="flex-1 overflow-y-auto overscroll-contain touch-pan-y px-5 py-3 space-y-3.5 kb-scroll-pad"
@@ -2013,26 +2794,170 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 </span>
               )}
 
-              {/* Scanned Product Code Badge + Inline Price-Difference Prompt Directly Below Price */}
-              {!isSharedMode && pendingTxDraft?.productItem && (
-                <div className="mt-2 w-full max-w-md mx-auto space-y-2">
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]">
-                    <span>{t('txScannedCodeBadge')}</span>
-                    <span dir="ltr" className="font-bold text-[var(--accent-primary)]">
-                      {pendingTxDraft.productItem.code}
+              {/* Scanned Product Code(s) Badge + Inline Price-Difference Prompt Directly Below Price */}
+              {!isSharedMode && effectiveProductDraft?.productItems && effectiveProductDraft.productItems.length > 1 ? (
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-primary)]/40 text-[11px] font-bold text-[var(--accent-primary)]">
+                    <span>
+                      {t('txScannedItemsBadge').replace(
+                        '{count}',
+                        String(effectiveProductDraft.productItems.length)
+                      )}
                     </span>
                   </div>
+                  {effectiveProductDraft.productItems.some((p) => p.packagingType === 'pack') && (
+                    <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold text-amber-300">
+                      <span>📦</span>
+                      <span>
+                        {t('camPackBadge').replace(
+                          '{count}',
+                          String(
+                            effectiveProductDraft.productItems.find((p) => p.packagingType === 'pack')
+                              ?.packCount || 1
+                          )
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : !isSharedMode && !effectiveProductDraft?.productItem && editingTx?.scannedProductCode ? (
+                <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]">
+                  <span>{t('txScannedCodeBadge')}</span>
+                  <span dir="ltr" className="font-bold text-[var(--accent-primary)]">
+                    {editingTx.scannedProductCode}
+                  </span>
+                </div>
+              ) : !isSharedMode && effectiveProductDraft?.productItem && (
+                <div className="mt-2 w-full max-w-md mx-auto space-y-2">
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]">
+                      <span>{t('txScannedCodeBadge')}</span>
+                      <span dir="ltr" className="font-bold text-[var(--accent-primary)]">
+                        {effectiveProductDraft.productItem.code}
+                      </span>
+                    </div>
+                    {effectiveProductDraft.productItem.sizeLabel && (
+                      <div dir="ltr" className="inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--text-secondary)]">
+                        {effectiveProductDraft.productItem.sizeLabel}
+                      </div>
+                    )}
+                    {effectiveProductDraft.productItem.priceSource === 'live_search' ? (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-bold text-emerald-300">
+                        <span>🟢</span>
+                        <span>{effectiveProductDraft.productItem.priceSourceLabel || t('camSourceLive')}</span>
+                      </div>
+                    ) : effectiveProductDraft.productItem.priceSource === 'printed_label' ? (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/15 border border-sky-500/35 text-[11px] font-bold text-sky-300">
+                        <span>🏷️</span>
+                        <span>{t('camSourcePrinted')}</span>
+                      </div>
+                    ) : effectiveProductDraft.productItem.priceSource === 'user_confirmed' ? (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-500/15 border border-blue-500/35 text-[11px] font-bold text-blue-300">
+                        <span>🔵</span>
+                        <span>{t('camSourceSaved')}</span>
+                      </div>
+                    ) : effectiveProductDraft.productItem.priceSource === 'server_verified' ? (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-teal-500/15 border border-teal-500/35 text-[11px] font-bold text-teal-300">
+                        <span>✓</span>
+                        <span>{effectiveProductDraft.productItem.priceSourceLabel || t('camSourceServer')}</span>
+                      </div>
+                    ) : (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-bold text-amber-300">
+                        <span>🟡</span>
+                        <span>{t('camSourceEstimate')}</span>
+                      </div>
+                    )}
+                    {effectiveProductDraft.productItem.priceSourceCount &&
+                      effectiveProductDraft.productItem.priceSourceCount > 0 &&
+                      effectiveProductDraft.productItem.priceRangeMin &&
+                      effectiveProductDraft.productItem.priceRangeMax && (
+                        <div
+                          dir="auto"
+                          className="inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--text-secondary)] tabular-nums"
+                        >
+                          {effectiveProductDraft.productItem.priceSourceCount > 1
+                            ? t('camConsensusBadge')
+                                .replace('{count}', String(effectiveProductDraft.productItem.priceSourceCount))
+                                .replace('{min}', String(effectiveProductDraft.productItem.priceRangeMin))
+                                .replace('{max}', String(effectiveProductDraft.productItem.priceRangeMax))
+                            : t('camConsensusSingleSource').replace(
+                                '{min}',
+                                String(effectiveProductDraft.productItem.priceRangeMin)
+                              )}
+                        </div>
+                      )}
+                    {effectiveProductDraft.productItem.liveMarketPrice &&
+                      effectiveProductDraft.productItem.liveMarketPrice > 0 &&
+                      Math.abs(effectiveProductDraft.productItem.liveMarketPrice - numericAmount) >= 0.5 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAmountStr(String(effectiveProductDraft.productItem!.liveMarketPrice));
+                            setIsFreshKeypadValue(true);
+                            setPriceUpdateMode('update');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-[11px] font-extrabold text-emerald-200 cursor-pointer active:scale-[0.97]"
+                        >
+                          <span>
+                            {t('camUseLivePriceBtn').replace(
+                              '{price}',
+                              formatCurrency(
+                                effectiveProductDraft.productItem.liveMarketPrice,
+                                currencySymbol,
+                                settings.language
+                              )
+                            )}
+                          </span>
+                        </button>
+                      )}
+                    {effectiveProductDraft.productItem.packagingType === 'pack' && (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-bold text-amber-300">
+                        <span>📦</span>
+                        <span>
+                          {t('camPackBadge').replace(
+                            '{count}',
+                            String(effectiveProductDraft.productItem.packCount || 1)
+                          )}
+                        </span>
+                      </div>
+                    )}
+                    {effectiveProductDraft.productItem.packagingType === 'offer' && (
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-pink-500/15 border border-pink-500/35 text-[11px] font-bold text-pink-300">
+                        <span>{isArabic ? '🎁 عرض خاص' : '🎁 Promo Offer'}</span>
+                      </div>
+                    )}
+                    {effectiveProductDraft.productItem.authenticityNote && (
+                      <div
+                        dir="auto"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-semibold text-emerald-300"
+                      >
+                        <span>✨</span>
+                        <span>{effectiveProductDraft.productItem.authenticityNote}</span>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isRefreshingScanPrice}
+                      onClick={handleRefreshInlineProductPrice}
+                      title={t('camRefreshPriceBtn')}
+                      aria-label={t('camRefreshPriceBtn')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-tertiary)] hover:bg-[var(--accent-soft)] border border-[var(--border-subtle)] text-[11px] font-bold text-[var(--accent-primary)] cursor-pointer active:scale-[0.97] disabled:opacity-45"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isRefreshingScanPrice ? 'animate-spin' : ''}`} />
+                      <span>{t('camRefreshPriceBtn')}</span>
+                    </button>
+                  </div>
 
-                  {pendingTxDraft.productItem.savedPrice !== undefined &&
-                    pendingTxDraft.productItem.savedPrice > 0 &&
+                  {effectiveProductDraft.productItem.savedPrice !== undefined &&
+                    effectiveProductDraft.productItem.savedPrice > 0 &&
                     numericAmount > 0 &&
-                    Math.abs(numericAmount - pendingTxDraft.productItem.savedPrice) >= 0.01 && (
+                    Math.abs(numericAmount - effectiveProductDraft.productItem.savedPrice) >= 0.01 && (
                       <div className="p-3 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--status-warning)] text-start space-y-2 shadow-lg">
                         <div className="text-xs font-bold text-[var(--status-warning)]">
                           {t('txPriceDiffPromptTitle').replace(
                             '{oldPrice}',
                             formatCurrency(
-                              pendingTxDraft.productItem.savedPrice,
+                              effectiveProductDraft.productItem.savedPrice,
                               currencySymbol,
                               settings.language
                             )
@@ -2436,12 +3361,12 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               )}
             </div>
           ) : (
-            /* Transfer: Two Dropdowns Side-by-Side with Swap */
-            <div>
+            /* Transfer: Two Dropdowns Side-by-Side with Full-Width Spacious Account Menus */
+            <div className="relative">
               <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
                 {/* From Account */}
-                <div className="relative">
-                  <span className="block text-[11px] text-zinc-400 mb-1">{t('fromAccount')}</span>
+                <div className="relative min-w-0">
+                  <span className="block text-[11px] text-zinc-400 mb-1 text-start">{t('fromAccount')}</span>
                   <button
                     type="button"
                     onPointerDown={(e) => e.stopPropagation()}
@@ -2449,46 +3374,21 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                       e.stopPropagation();
                       setAccountDropdownOpen(accountDropdownOpen === 'from' ? null : 'from');
                     }}
-                    className="w-full flex flex-col p-2.5 rounded-2xl bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-left rtl:text-right cursor-pointer"
+                    className={`w-full min-h-[54px] flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-zinc-900 border transition text-start cursor-pointer active:scale-[0.98] ${
+                      accountDropdownOpen === 'from' ? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/20' : 'border-zinc-800 hover:border-zinc-700'
+                    }`}
                   >
-                    <div className="flex items-center gap-1.5 truncate">
-                      <span className="text-lg">{selectedAccount?.icon}</span>
-                      <span className="text-xs font-semibold truncate">{selectedAccount?.name}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xl shrink-0">{selectedAccount?.icon}</span>
+                        <span className="text-xs font-semibold truncate">{selectedAccount?.name}</span>
+                      </div>
+                      <span dir="ltr" className="block text-[11px] font-mono tabular-nums text-zinc-400 mt-0.5 truncate">
+                        {selectedAccount ? formatCurrency(selectedAccount.balance, currencySymbol) : ''}
+                      </span>
                     </div>
-                    <span className="text-[10px] text-zinc-400 mt-0.5">
-                      {selectedAccount ? formatCurrency(selectedAccount.balance, currencySymbol) : ''}
-                    </span>
+                    <ChevronDown className={`w-4 h-4 text-zinc-400 shrink-0 transition-transform duration-150 ${accountDropdownOpen === 'from' ? 'rotate-180' : ''}`} />
                   </button>
-
-                  {accountDropdownOpen === 'from' && (
-                    <div
-                      ref={dropdownRef}
-                      data-dropdown="true"
-                      onClick={(e) => e.stopPropagation()}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      className="absolute z-30 left-0 w-48 mt-1 rounded-2xl bg-zinc-900 border border-zinc-700 shadow-2xl p-1.5 max-h-48 overflow-y-auto"
-                    >
-                      {accounts.map((acc) => (
-                        <button
-                          key={acc.id}
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            if (acc.id === toAccountId) {
-                              setToAccountId(accountId);
-                            }
-                            setAccountId(acc.id);
-                            setAccountDropdownOpen(null);
-                          }}
-                          className={`w-full flex items-center justify-between p-2 rounded-xl text-left rtl:text-right text-xs cursor-pointer ${
-                            acc.id === accountId ? 'bg-blue-600/20 text-white' : 'text-zinc-300 hover:bg-zinc-800'
-                          }`}
-                        >
-                          <span className="truncate">{acc.icon} {acc.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
                 </div>
 
                 {/* Swap button */}
@@ -2499,14 +3399,15 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     setAccountId(toAccountId);
                     setToAccountId(temp);
                   }}
-                  className="p-2.5 rounded-full bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 text-blue-400 mt-4 active:scale-90 transition cursor-pointer"
+                  aria-label={isArabic ? 'تبديل الحسابين' : 'Swap accounts'}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 text-blue-400 mt-4 active:scale-90 transition cursor-pointer"
                 >
                   <ArrowLeftRight className="w-4 h-4" />
                 </button>
 
                 {/* To Account */}
-                <div className="relative">
-                  <span className="block text-[11px] text-zinc-400 mb-1">{t('toAccount')}</span>
+                <div className="relative min-w-0">
+                  <span className="block text-[11px] text-zinc-400 mb-1 text-start">{t('toAccount')}</span>
                   <button
                     type="button"
                     onPointerDown={(e) => e.stopPropagation()}
@@ -2514,53 +3415,96 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                       e.stopPropagation();
                       setAccountDropdownOpen(accountDropdownOpen === 'to' ? null : 'to');
                     }}
-                    className="w-full flex flex-col p-2.5 rounded-2xl bg-zinc-900 border border-zinc-800 hover:border-zinc-700 text-left rtl:text-right cursor-pointer"
+                    className={`w-full min-h-[54px] flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-zinc-900 border transition text-start cursor-pointer active:scale-[0.98] ${
+                      accountDropdownOpen === 'to' ? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/20' : 'border-zinc-800 hover:border-zinc-700'
+                    }`}
                   >
-                    <div className="flex items-center gap-1.5 truncate">
-                      <span className="text-lg">{selectedToAccount?.icon || '🏦'}</span>
-                      <span className="text-xs font-semibold truncate">{selectedToAccount?.name || 'Select'}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xl shrink-0">{selectedToAccount?.icon || '🏦'}</span>
+                        <span className="text-xs font-semibold truncate">{selectedToAccount?.name || t('selectAccountPlaceholder')}</span>
+                      </div>
+                      <span dir="ltr" className="block text-[11px] font-mono tabular-nums text-zinc-400 mt-0.5 truncate">
+                        {selectedToAccount ? formatCurrency(selectedToAccount.balance, currencySymbol) : ''}
+                      </span>
                     </div>
-                    <span className="text-[10px] text-zinc-400 mt-0.5">
-                      {selectedToAccount ? formatCurrency(selectedToAccount.balance, currencySymbol) : ''}
-                    </span>
+                    <ChevronDown className={`w-4 h-4 text-zinc-400 shrink-0 transition-transform duration-150 ${accountDropdownOpen === 'to' ? 'rotate-180' : ''}`} />
                   </button>
-
-                  {accountDropdownOpen === 'to' && (
-                    <div
-                      ref={dropdownRef}
-                      data-dropdown="true"
-                      onClick={(e) => e.stopPropagation()}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      className="absolute z-30 right-0 w-48 mt-1 rounded-2xl bg-zinc-900 border border-zinc-700 shadow-2xl p-1.5 max-h-48 overflow-y-auto"
-                    >
-                      {accounts.map((acc) => {
-                        const isSelected = acc.id === toAccountId;
-                        return (
-                          <button
-                            key={acc.id}
-                            type="button"
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => {
-                              if (acc.id === accountId) {
-                                setAccountId(toAccountId);
-                              }
-                              setToAccountId(acc.id);
-                              setAccountDropdownOpen(null);
-                            }}
-                            className={`w-full flex items-center justify-between p-2 rounded-xl text-left rtl:text-right text-xs cursor-pointer ${
-                              isSelected
-                                ? 'bg-blue-600/20 text-white'
-                                : 'text-zinc-300 hover:bg-zinc-800'
-                            }`}
-                          >
-                            <span className="truncate">{acc.icon} {acc.name}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
                 </div>
               </div>
+
+              {/* Unified Full-Width Dropdown Popover for From / To Account Selection */}
+              {(accountDropdownOpen === 'from' || accountDropdownOpen === 'to') && (
+                <div
+                  ref={dropdownRef}
+                  data-dropdown="true"
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute z-[200] inset-x-0 mt-1.5 rounded-2xl bg-zinc-900 border border-zinc-700 shadow-2xl p-2 max-h-60 overflow-y-auto overscroll-contain space-y-1 animate-in fade-in zoom-in-95 duration-150"
+                >
+                  <div className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-zinc-400 flex items-center justify-between">
+                    <span>{accountDropdownOpen === 'from' ? t('fromAccount') : t('toAccount')}</span>
+                    <span>{accounts.length}</span>
+                  </div>
+                  {accounts.map((acc) => {
+                    const isFromMode = accountDropdownOpen === 'from';
+                    const isSelected = isFromMode ? acc.id === accountId : acc.id === toAccountId;
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          if (isFromMode) {
+                            if (acc.id === toAccountId) {
+                              setToAccountId(accountId);
+                            }
+                            setAccountId(acc.id);
+                          } else {
+                            if (acc.id === accountId) {
+                              setAccountId(toAccountId);
+                            }
+                            setToAccountId(acc.id);
+                          }
+                          setAccountDropdownOpen(null);
+                        }}
+                        className={`w-full min-h-[48px] flex items-center justify-between gap-3 p-2.5 rounded-xl text-start transition cursor-pointer active:scale-[0.98] ${
+                          isSelected
+                            ? 'bg-blue-600/20 border border-blue-500/40 text-white'
+                            : 'text-zinc-200 border border-transparent hover:bg-zinc-800'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="text-2xl shrink-0">{acc.icon}</span>
+                          <div className="min-w-0">
+                            <span className="block text-sm font-bold truncate">{acc.name}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span dir="ltr" className="text-xs font-mono font-bold tabular-nums text-zinc-300">
+                            {formatCurrency(acc.balance, currencySymbol)}
+                          </span>
+                          {isSelected && <Check className="w-4 h-4 text-blue-400 shrink-0" />}
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {!isSharedMode && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setAccountDropdownOpen(null);
+                        openAddAccountModal();
+                      }}
+                      className="w-full min-h-[44px] flex items-center gap-2 p-2.5 rounded-xl text-xs font-bold text-blue-400 hover:bg-blue-500/10 border-t border-zinc-800 mt-1 transition cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{t('addNewAccount')}</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {isTransferSameAccount && (
                 <div className="mt-2 text-xs text-red-400 text-center font-medium">
@@ -2568,49 +3512,86 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 </div>
               )}
 
-              {/* Savings / Investment Allocation Toggle & Withdrawal 3-Choice Selector */}
+              {/* Transfer Purpose / Smart Budget Pool 5-Choice Selector & Withdrawal Prompt */}
               {!isSharedMode && !isTransferSameAccount && (
                 <div className="mt-3 space-y-2.5">
-                  {/* Savings / Investment Allocation Toggle - Always visible on every Transfer */}
-                  <button
-                    type="button"
-                    onClick={() => setIsSavingsAllocation((prev) => !prev)}
-                    className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl border text-left rtl:text-right transition cursor-pointer ${
-                      isSavingsAllocation
-                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200 shadow-sm'
-                        : 'bg-zinc-900/80 border-zinc-800 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0 pr-2 rtl:pr-0 rtl:pl-2">
-                      <div
-                        className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 transition ${
-                          isSavingsAllocation
-                            ? 'bg-emerald-600 text-white shadow'
-                            : 'bg-zinc-800 text-zinc-400'
-                        }`}
-                      >
-                        <PiggyBank className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-white truncate">
-                          {t('savingsInvestmentAllocation')}
-                        </div>
-                        <div className="text-[10px] text-zinc-400 truncate">
-                          {t('savingsInvestmentAllocationDesc')}
-                        </div>
-                      </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between px-0.5">
+                      <span className="text-xs font-semibold text-zinc-400">
+                        {t('transferPurposeLabel')}
+                      </span>
                     </div>
-                    <div
-                      className={`w-10 h-5.5 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
-                        isSavingsAllocation ? 'bg-emerald-600 justify-end' : 'bg-zinc-800 justify-start'
-                      }`}
-                    >
-                      <div className="w-4.5 h-4.5 rounded-full bg-white shadow-md transform transition" />
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          {
+                            id: 'normal' as TransferBudgetChoice,
+                            icon: '🔄',
+                            label: t('transferChoiceNormal'),
+                            activeCls: 'bg-blue-500/20 border-blue-500/50 text-blue-200 shadow-sm',
+                          },
+                          {
+                            id: 'savings' as TransferBudgetChoice,
+                            icon: '💰',
+                            label: t('transferChoiceSavings'),
+                            activeCls: 'bg-emerald-500/20 border-emerald-500/50 text-emerald-200 shadow-sm',
+                          },
+                          {
+                            id: 'fixed' as TransferBudgetChoice,
+                            icon: '🧾',
+                            label: t('transferChoiceFixed'),
+                            activeCls: 'bg-purple-500/20 border-purple-500/50 text-purple-200 shadow-sm',
+                          },
+                          {
+                            id: 'oneoff' as TransferBudgetChoice,
+                            icon: '✨',
+                            label: t('transferChoiceOneOff'),
+                            activeCls: 'bg-sky-500/20 border-sky-500/50 text-sky-200 shadow-sm',
+                          },
+                          {
+                            id: 'outings' as TransferBudgetChoice,
+                            icon: '☕',
+                            label: t('transferChoiceOutings'),
+                            activeCls: 'bg-amber-500/20 border-amber-500/50 text-amber-200 shadow-sm',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const isSelected = transferBudgetChoice === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              userManuallyPickedTransferChoiceRef.current = true;
+                              setTransferBudgetChoice(opt.id);
+                            }}
+                            className={`py-2 px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer min-w-0 ${
+                              isSelected
+                                ? opt.activeCls
+                                : 'bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            <span className="shrink-0">{opt.icon}</span>
+                            <span className="truncate">{opt.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                  </button>
+                    <div className="text-[11px] text-zinc-400 px-1 pt-0.5 leading-snug">
+                      {transferBudgetChoice === 'savings'
+                        ? t('transferChoiceSavingsHint')
+                        : transferBudgetChoice === 'fixed'
+                        ? t('transferChoiceFixedHint')
+                        : transferBudgetChoice === 'oneoff'
+                        ? t('transferChoiceOneOffHint')
+                        : transferBudgetChoice === 'outings'
+                        ? t('transferChoiceOutingsHint')
+                        : t('transferChoiceNormalHint')}
+                    </div>
+                  </div>
 
-                  {/* Inline 3-Choice Withdrawal Selector when transferring OUT of 'savings'/'investment' to 'spending' AND not tagged as savings */}
-                  {isSavingsWithdrawal && !isSavingsAllocation && (
+                  {/* Inline 3-Choice Withdrawal Selector when transferring OUT of 'savings'/'investment' to 'spending' as a normal transfer */}
+                  {isSavingsWithdrawal && transferBudgetChoice === 'normal' && (
                     <div className="p-3 rounded-2xl bg-amber-950/20 border border-amber-500/30 space-y-2">
                       <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
                         <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400" />
@@ -2753,8 +3734,8 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             />
           )}
 
-          {/* Modern Responsive Recurring Transaction Toggle (Directly ABOVE Description) */}
-          {!editingTx && !isSharedMode && (
+          {/* Modern Responsive Recurring Transaction Toggle (Always Available on Both Create & Edit) */}
+          {!isSharedMode && (
             <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800/80 p-2.5 transition-all shadow-sm">
               <div
                 role="button"
@@ -3646,6 +4627,531 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               </button>
             </div>
           )}
+
+          {/* Optional Debt / Loan / Settlement Section (Expense, Income & Transfer, Non-Shared) */}
+          {!isSharedMode && (
+            <div className="pt-1">
+              <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 overflow-hidden">
+                {/* Accordion Header with Quick Switch */}
+                <div className="flex items-center justify-between px-3.5 py-2.5 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDebtSectionExpanded((prev) => !prev)}
+                    className="flex-1 flex items-center gap-2 text-start cursor-pointer min-w-0"
+                  >
+                    <HandCoins
+                      className={`w-4 h-4 shrink-0 ${
+                        debtEnabled ? 'text-amber-400' : 'text-zinc-400'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-bold text-white truncate">
+                          {t('debtToggleTitle')}
+                        </span>
+                        {debtEnabled && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              debtMode === 'settlement'
+                                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/35'
+                                : debtMode === 'lent'
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                                : 'bg-rose-500/20 text-rose-300 border border-rose-500/35'
+                            }`}
+                          >
+                            {debtMode === 'settlement'
+                              ? t('debtModeSettle')
+                              : debtMode === 'lent'
+                              ? t('debtModeLent')
+                              : t('debtModeBorrowed')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {debtSectionExpanded ? (
+                      <ChevronUp className="w-4 h-4 text-zinc-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-zinc-400 shrink-0" />
+                    )}
+                  </button>
+
+                  {/* Enable / Disable Toggle Switch */}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={debtEnabled}
+                    onClick={() => {
+                      const next = !debtEnabled;
+                      setDebtEnabled(next);
+                      if (next) {
+                        setDebtSectionExpanded(true);
+                        if (type === 'transfer' && !activeEditingTx && openEligibleDebtsForSettlement.length > 0) {
+                          setDebtMode('settlement');
+                        } else if (debtMode !== 'settlement') {
+                          setDebtMode(type === 'income' ? 'borrowed' : 'lent');
+                        }
+                      }
+                    }}
+                    className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 flex items-center ${
+                      debtEnabled ? 'bg-amber-500' : 'bg-zinc-700'
+                    }`}
+                  >
+                    <div
+                      className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                        debtEnabled
+                          ? isArabic
+                            ? '-translate-x-4'
+                            : 'translate-x-4'
+                          : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Expanded Body */}
+                {debtSectionExpanded && (
+                  <div className="px-3.5 pb-3 pt-1 border-t border-zinc-800/80 space-y-2.5">
+                    {/* Mode Pills */}
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDebtEnabled(true);
+                          setDebtMode('lent');
+                          if (type === 'income') handleTypeSelect('expense');
+                        }}
+                        className={`py-2 px-2 rounded-xl border text-[11px] font-bold text-center transition cursor-pointer ${
+                          debtEnabled && debtMode === 'lent'
+                            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                            : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {t('debtModeLent')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDebtEnabled(true);
+                          setDebtMode('borrowed');
+                          if (type === 'expense') handleTypeSelect('income');
+                        }}
+                        className={`py-2 px-2 rounded-xl border text-[11px] font-bold text-center transition cursor-pointer ${
+                          debtEnabled && debtMode === 'borrowed'
+                            ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
+                            : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {t('debtModeBorrowed')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDebtEnabled(true);
+                          setDebtMode('settlement');
+                        }}
+                        className={`py-2 px-2 rounded-xl border text-[11px] font-bold text-center transition cursor-pointer ${
+                          debtEnabled && debtMode === 'settlement'
+                            ? 'bg-sky-500/20 border-sky-500/50 text-sky-300'
+                            : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {t('debtModeSettle')}
+                      </button>
+                    </div>
+
+                    {/* New Debt Entries UI (Lent / Borrowed) */}
+                    {debtEnabled && debtMode !== 'settlement' && (
+                      <div className="space-y-2">
+                        {debtEntriesDraft.map((entry, idx) => {
+                          const q = entry.personName.trim().toLowerCase();
+                          const suggestions =
+                            activePersonSuggestIdx === idx
+                              ? knownDebtPeople
+                                  .filter((name) => !q || name.toLowerCase().includes(q))
+                                  .slice(0, 6)
+                              : [];
+                          return (
+                            <div key={entry.id} className="relative space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  dir="auto"
+                                  value={entry.personName}
+                                  onFocus={() => setActivePersonSuggestIdx(idx)}
+                                  onBlur={() =>
+                                    setTimeout(() => setActivePersonSuggestIdx((cur) => (cur === idx ? null : cur)), 160)
+                                  }
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDebtEntriesDraft((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, personName: val } : item
+                                      )
+                                    );
+                                  }}
+                                  placeholder={t('debtPersonNamePlaceholder')}
+                                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500/70"
+                                />
+                                {debtEntriesDraft.length > 1 && (
+                                  <input
+                                    type="number"
+                                    inputMode="decimal"
+                                    step="0.01"
+                                    min="0"
+                                    value={entry.amountStr}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setDebtEntriesDraft((prev) =>
+                                        prev.map((item, i) =>
+                                          i === idx ? { ...item, amountStr: val } : item
+                                        )
+                                      );
+                                    }}
+                                    placeholder={isArabic ? 'المبلغ' : 'Amount'}
+                                    className="w-24 px-2.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500/70 tabular-nums"
+                                  />
+                                )}
+                                {debtEntriesDraft.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDebtEntriesDraft((prev) =>
+                                        prev.filter((_, i) => i !== idx)
+                                      )
+                                    }
+                                    className="p-2 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-rose-400 transition cursor-pointer shrink-0"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+
+                              {/* Known Person Autocomplete Dropdown */}
+                              {suggestions.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {suggestions.map((name) => (
+                                    <button
+                                      key={name}
+                                      type="button"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        setDebtEntriesDraft((prev) =>
+                                          prev.map((item, i) =>
+                                            i === idx ? { ...item, personName: name } : item
+                                          )
+                                        );
+                                        setActivePersonSuggestIdx(null);
+                                      }}
+                                      className="px-2.5 py-1 rounded-full bg-zinc-800 hover:bg-amber-500/20 border border-zinc-700 hover:border-amber-500/40 text-[11px] font-semibold text-zinc-200 cursor-pointer transition"
+                                    >
+                                      {name}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDebtEntriesDraft((prev) => {
+                              const next = [...prev];
+                              if (next.length === 1 && !next[0].amountStr.trim() && numericAmount > 0) {
+                                next[0] = { ...next[0], amountStr: String(numericAmount) };
+                              }
+                              next.push({
+                                id: `de_${Date.now()}_${next.length}`,
+                                personName: '',
+                                amountStr: '',
+                              });
+                              return next;
+                            });
+                          }}
+                          className="w-full py-1.5 rounded-xl bg-zinc-950/70 hover:bg-zinc-950 border border-dashed border-zinc-700 text-[11px] font-bold text-amber-300 flex items-center justify-center gap-1.5 transition cursor-pointer"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>{t('debtAddAnotherPersonBtn')}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Settlement Selector & Ordered Priority Allocation */}
+                    {debtEnabled && debtMode === 'settlement' && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="text-[11px] text-zinc-400 font-medium">
+                            {t('debtSelectDebtsToSettle')}
+                          </div>
+                          {type === 'transfer' && (
+                            <div className="inline-flex items-center p-0.5 rounded-xl bg-zinc-950 border border-zinc-800 gap-0.5">
+                              {(['all', 'borrowed', 'lent'] as const).map((dir) => (
+                                <button
+                                  key={dir}
+                                  type="button"
+                                  onClick={() => setTransferSettleDirection(dir)}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                                    transferSettleDirection === dir
+                                      ? 'bg-sky-500/25 text-sky-300'
+                                      : 'text-zinc-400 hover:text-zinc-200'
+                                  }`}
+                                >
+                                  {dir === 'all'
+                                    ? isArabic
+                                      ? 'الكل'
+                                      : 'All'
+                                    : dir === 'borrowed'
+                                    ? isArabic
+                                      ? 'عليّ'
+                                      : 'I owe'
+                                    : isArabic
+                                    ? 'ليا'
+                                    : 'Owed to me'}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {openEligibleDebtsForSettlement.length === 0 ? (
+                          <div className="p-3 rounded-xl bg-zinc-950/70 border border-zinc-800 text-[11px] text-zinc-500 text-center">
+                            {t('debtNoOpenDebtsMatch')}
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5 max-h-48 overflow-y-auto overscroll-contain pe-0.5">
+                            {openEligibleDebtsForSettlement.map((item) => {
+                              const priorityIdx = selectedSettlementKeys.indexOf(item.key);
+                              const isSelected = priorityIdx >= 0;
+                              const isBudgetExhaustedForMore =
+                                !isSelected &&
+                                (numericAmount <= 0 || settlementAllocPreview.unappliedSurplus <= 0.009);
+                              const alloc = settlementAllocPreview.allocations.find(
+                                (a) => makeDebtEntryKey(a.debtTxId, a.debtEntryId) === item.key
+                              );
+                              return (
+                                <div
+                                  key={item.key}
+                                  className={`p-2 rounded-xl border transition flex items-center justify-between gap-2 ${
+                                    isSelected
+                                      ? 'bg-sky-500/15 border-sky-500/45'
+                                      : isBudgetExhaustedForMore
+                                      ? 'bg-zinc-950/40 border-zinc-800/60 opacity-55'
+                                      : 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-700'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isSelected) {
+                                        setSelectedSettlementKeys((prev) =>
+                                          prev.filter((k) => k !== item.key)
+                                        );
+                                        return;
+                                      }
+                                      if (numericAmount <= 0) {
+                                        showToast(t('debtEnterAmountFirstToast'), 'info', undefined, 3200);
+                                        return;
+                                      }
+                                      if (settlementAllocPreview.unappliedSurplus <= 0.009) {
+                                        showToast(t('debtBudgetExhaustedToast'), 'info', undefined, 3500);
+                                        return;
+                                      }
+                                      setSelectedSettlementKeys((prev) => [...prev, item.key]);
+                                    }}
+                                    className="flex-1 flex items-center gap-2 min-w-0 text-start cursor-pointer"
+                                  >
+                                    <div
+                                      className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                                        isSelected
+                                          ? 'bg-sky-500 border-sky-400 text-white'
+                                          : 'border-zinc-600 bg-zinc-900'
+                                      }`}
+                                    >
+                                      {isSelected && <Check className="w-3 h-3" />}
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span dir="auto" className="text-xs font-bold text-white truncate">
+                                          {item.displayLabel}
+                                        </span>
+                                        {type === 'transfer' && (
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold ${
+                                              item.direction === 'lent'
+                                                ? 'bg-emerald-500/20 text-emerald-300'
+                                                : 'bg-rose-500/20 text-rose-300'
+                                            }`}
+                                          >
+                                            {item.direction === 'lent'
+                                              ? isArabic
+                                                ? 'ليا'
+                                                : 'Owed to me'
+                                              : isArabic
+                                              ? 'عليّ'
+                                              : 'I owe'}
+                                          </span>
+                                        )}
+                                        {isSelected && (
+                                          <span className="px-1.5 py-0.5 rounded-full bg-sky-500/25 text-sky-300 text-[9px] font-extrabold">
+                                            {t('debtPriorityBadge').replace(
+                                              '{num}',
+                                              String(priorityIdx + 1)
+                                            )}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[10px] text-zinc-400 font-mono tabular-nums">
+                                        {t('debtRemainingShort').replace(
+                                          '{amount}',
+                                          formatCurrency(item.remainingAmount, currencySymbol, settings.language)
+                                        )}
+                                        {' · '}
+                                        {item.date}
+                                        {alloc && alloc.appliedAmount > 0 && (
+                                          <span className="ms-1.5 text-emerald-400 font-bold">
+                                            (-{formatCurrency(alloc.appliedAmount, currencySymbol, settings.language)})
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </button>
+
+                                  {isSelected && selectedSettlementKeys.length > 1 && (
+                                    <div className="flex items-center gap-0.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={priorityIdx === 0}
+                                        onClick={() =>
+                                          setSelectedSettlementKeys((prev) => {
+                                            if (priorityIdx <= 0) return prev;
+                                            const copy = [...prev];
+                                            [copy[priorityIdx - 1], copy[priorityIdx]] = [
+                                              copy[priorityIdx],
+                                              copy[priorityIdx - 1],
+                                            ];
+                                            return copy;
+                                          })
+                                        }
+                                        className="p-1 rounded-lg bg-zinc-900 text-zinc-300 disabled:opacity-30 cursor-pointer"
+                                        title={isArabic ? 'أولوية أعلى' : 'Move up'}
+                                      >
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={priorityIdx === selectedSettlementKeys.length - 1}
+                                        onClick={() =>
+                                          setSelectedSettlementKeys((prev) => {
+                                            if (priorityIdx < 0 || priorityIdx >= prev.length - 1) return prev;
+                                            const copy = [...prev];
+                                            [copy[priorityIdx], copy[priorityIdx + 1]] = [
+                                              copy[priorityIdx + 1],
+                                              copy[priorityIdx],
+                                            ];
+                                            return copy;
+                                          })
+                                        }
+                                        className="p-1 rounded-lg bg-zinc-900 text-zinc-300 disabled:opacity-30 cursor-pointer"
+                                        title={isArabic ? 'أولوية أقل' : 'Move down'}
+                                      >
+                                        <ChevronDown className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {selectedSettlementKeys.length > 0 && numericAmount > 0 && (
+                          <div className="p-2.5 rounded-xl bg-zinc-950/90 border border-zinc-800 space-y-1 text-[11px]">
+                            <div className="font-bold text-sky-300 flex items-center gap-1">
+                              <ArrowUpDown className="w-3 h-3" />
+                              <span>{t('debtDistributionPreview')}</span>
+                            </div>
+                            <div className="text-zinc-300 font-mono tabular-nums">
+                              {formatCurrency(settlementAllocPreview.totalApplied, currencySymbol, settings.language)}
+                            </div>
+                            {settlementAllocPreview.unappliedSurplus > 0.009 && (
+                              <div className="text-amber-400 text-[10px]">
+                                {t('debtUnappliedSurplusNote').replace(
+                                  '{amount}',
+                                  formatCurrency(
+                                    settlementAllocPreview.unappliedSurplus,
+                                    currencySymbol,
+                                    settings.language
+                                  )
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Optional Convert Expense Transaction to Bill Split Section */}
+          {type === 'expense' && !isSharedMode && !editingRecurring && (
+            <div className="pt-1">
+              <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 overflow-hidden">
+                <div className="flex items-center justify-between px-3.5 py-2.5 gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1 text-left rtl:text-right">
+                    <div
+                      className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
+                        convertToBillEnabled
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      <ReceiptText className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-white truncate">
+                        {t('txConvertToBillTitle')}
+                      </div>
+                      <div className="text-[10px] text-zinc-400 truncate">
+                        {t('txConvertToBillDesc')}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={convertToBillEnabled}
+                    onClick={() => setConvertToBillEnabled((prev) => !prev)}
+                    className={`w-10 h-6 rounded-full p-0.5 transition cursor-pointer shrink-0 flex items-center ${
+                      convertToBillEnabled ? 'bg-emerald-500 justify-end' : 'bg-zinc-700 justify-start'
+                    }`}
+                  >
+                    <span className="w-5 h-5 rounded-full bg-white shadow transition-transform" />
+                  </button>
+                </div>
+
+                {convertToBillEnabled && (
+                  <div className="px-3.5 pb-3 pt-1 border-t border-zinc-800/80">
+                    <button
+                      type="button"
+                      onClick={handleOpenOrConvertToBill}
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-bold text-emerald-300 flex items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer"
+                    >
+                      <ReceiptText className="w-4 h-4 shrink-0" />
+                      <span>
+                        {editingTx?.billSplit?.id && getBillSessionById(editingTx.billSplit.id)
+                          ? t('billOpenFromTransaction')
+                          : t('txOpenConvertedBillBtn')}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Fixed Bottom Dock Container (Category Bar Pinned Above Keypad, with Quick Toggle Handle) */}
@@ -3694,7 +5200,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               </div>
 
               {/* Horizontally scrollable row of Category pills */}
-              <div
+              <HorizontalScrollStrip
                 data-category-scroll="true"
                 className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none overscroll-contain touch-pan-x"
               >
@@ -3709,6 +5215,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                         if (type === 'income' && (cat.name.toLowerCase().includes('salary') || cat.name.includes('راتب') || cat.name.includes('مرتب'))) {
                           setIsSalary(true);
                         }
+                        // Auto-select budgetPool from smart-budget-linked category (only when user hasn't manually overridden)
+                        if (type === 'expense' && !userManuallyPickedPoolRef.current && cat.smartBudgetLinked && cat.smartBudgetPool) {
+                          setBudgetPool(normalizeExpenseBudgetPool(cat.smartBudgetPool, true));
+                        }
                       }}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition cursor-pointer ${
                         isSelected
@@ -3721,7 +5231,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                     </button>
                   );
                 })}
-              </div>
+              </HorizontalScrollStrip>
             </div>
           )}
 
@@ -3952,7 +5462,105 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         </div>
       )}
 
-      {/* Full-Screen Category Directory Modal with Search & Create */}
+      {/* Transaction Edit + Linked Recurring Rule Scope Confirmation */}
+      {pendingTxRecurringScope && (
+        <div
+          role="dialog"
+          className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          onClick={(e) => {
+            e.stopPropagation();
+            setPendingTxRecurringScope(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            dir={isArabic ? 'rtl' : 'ltr'}
+            className="w-full max-w-sm rounded-3xl bg-zinc-950 border border-zinc-800 shadow-2xl p-5 space-y-3 text-white"
+          >
+            <div className="space-y-1">
+              <h3 className="text-base font-bold">
+                {isArabic ? 'تطبيق التعديلات على:' : 'Apply your changes to:'}
+              </h3>
+              <p className="text-xs text-zinc-400">
+                {isArabic
+                  ? 'هذه المعاملة مرتبطة بقاعدة تكرار تلقائية. اختر نطاق التعديل:'
+                  : 'This transaction belongs to a recurring rule. Choose how far to apply your changes:'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => confirmTxRecurringScope('this_only')}
+              className="w-full text-left rtl:text-right p-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-emerald-500/50 transition cursor-pointer"
+            >
+              <div className="text-sm font-bold text-white">
+                {t('txEditScopeThisOnlyTitle')}
+              </div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">
+                {t('txEditScopeThisOnlyDesc')}
+              </div>
+            </button>
+
+            {pendingTxRecurringScope.action === 'disable_rule' ? (
+              <button
+                type="button"
+                onClick={() => confirmTxRecurringScope('disable')}
+                className="w-full text-left rtl:text-right p-3 rounded-2xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 transition cursor-pointer"
+              >
+                <div className="text-sm font-bold text-red-200">
+                  {t('txEditDisableRecurringTitle')}
+                </div>
+                <div className="text-[11px] text-zinc-300 mt-0.5">
+                  {t('txEditDisableRecurringDesc')}
+                </div>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => confirmTxRecurringScope('future')}
+                  className="w-full text-left rtl:text-right p-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-blue-500/50 transition cursor-pointer"
+                >
+                  <div className="text-sm font-bold text-white">
+                    {isArabic ? 'القاعدة للمعاملات القادمة فقط' : 'Rule template (future only)'}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                    {isArabic
+                      ? 'تحديث هذه المعاملة وقالب القاعدة للقادم دون لمس المعاملات المسجلة سابقاً.'
+                      : 'Updates this transaction and the rule template; other past transactions stay untouched.'}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => confirmTxRecurringScope('all')}
+                  className="w-full text-left rtl:text-right p-3 rounded-2xl bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/40 transition cursor-pointer"
+                >
+                  <div className="text-sm font-bold text-blue-200">
+                    {isArabic ? 'القاعدة وجميع المعاملات السابقة والقادمة' : 'Rule + past & future occurrences'}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                    {isArabic
+                      ? `تحديث القاعدة وجميع المعاملات المولّدة منها (${linkedPastCount}) مع إعادة حساب الأرصدة.`
+                      : `Updates the rule and all ${linkedPastCount} generated transaction(s) with recalculated balances.`}
+                  </div>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setPendingTxRecurringScope(null)}
+              className="w-full py-2 rounded-xl text-xs font-semibold text-zinc-400 hover:text-white hover:bg-zinc-900 transition cursor-pointer"
+            >
+              {t('cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+
+      {/* Full-Screen Category Directory Modal with Search & Create (rendered outside backdrop to prevent event bubbling) */}
       <CategoryDirectoryModal
         isOpen={showCategoryDirectory}
         onClose={() => setShowCategoryDirectory(false)}
@@ -3963,9 +5571,92 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           if (type === 'income' && (cat.name.toLowerCase().includes('salary') || cat.name.includes('راتب') || cat.name.includes('مرتب'))) {
             setIsSalary(true);
           }
+          if (type === 'expense' && !userManuallyPickedPoolRef.current && cat.smartBudgetLinked && cat.smartBudgetPool) {
+            setBudgetPool(normalizeExpenseBudgetPool(cat.smartBudgetPool, true));
+          }
           setShowCategoryDirectory(false);
         }}
       />
-    </div>
+
+      {/* In-Modal Camera Scanner Overlay */}
+      {!isSharedMode && (
+        <CameraTransactionScannerModal
+          isOpen={isInlineCameraOpen}
+          onClose={() => setIsInlineCameraOpen(false)}
+          onOpenPrefilledTransaction={() => {}}
+          onReturnScanResult={handleInlineCameraScanResult}
+        />
+      )}
+
+      {/* Existing Transaction Data Conflict Prompt after In-Modal Scan */}
+      {pendingInModalScanConflict && (
+        <div
+          className="fixed inset-0 z-[320] flex items-end sm:items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="w-full max-w-sm rounded-[22px] bg-[var(--bg-secondary)] border border-[var(--border-subtle)] shadow-2xl p-4 space-y-3 text-[var(--text-primary)]">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-primary)] flex items-center justify-center shrink-0">
+                <Camera className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h4 className="text-sm font-extrabold">
+                  {t('txCamConflictTitle')}
+                </h4>
+                <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
+                  {isArabic
+                    ? `تم التعرف على: "${pendingInModalScanConflict.description || (pendingInModalScanConflict.productItem?.name || '')}"${pendingInModalScanConflict.amount && pendingInModalScanConflict.amount > 0 ? ` — ${formatCurrency(pendingInModalScanConflict.amount, currencySymbol, settings.language)}` : ''}.`
+                    : `Scanned: "${pendingInModalScanConflict.description || (pendingInModalScanConflict.productItem?.name || '')}"${pendingInModalScanConflict.amount && pendingInModalScanConflict.amount > 0 ? ` — ${formatCurrency(pendingInModalScanConflict.amount, currencySymbol, settings.language)}` : ''}.`}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  applyInlineCameraDraft(pendingInModalScanConflict, 'replace');
+                  setPendingInModalScanConflict(null);
+                }}
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[var(--accent-primary)] text-[var(--text-on-accent)] text-xs font-extrabold text-start cursor-pointer active:scale-[0.98]"
+              >
+                <div>{t('txCamReplaceAllBtn')}</div>
+                <div className="text-[10px] font-medium opacity-85 mt-0.5">
+                  {isArabic
+                    ? 'تحديث السعر واسم المنتج والفئة بالبيانات الجديدة'
+                    : 'Replace amount, product name, and matched category'}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  applyInlineCameraDraft(pendingInModalScanConflict, 'amount_only');
+                  setPendingInModalScanConflict(null);
+                }}
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-extrabold text-start cursor-pointer active:scale-[0.98]"
+              >
+                <div>{t('txCamAmountOnlyBtn')}</div>
+                <div className="text-[10px] text-[var(--text-secondary)] font-medium mt-0.5">
+                  {isArabic
+                    ? 'تحديث المبلغ فقط مع الإبقاء على الوصف والفئة والحساب الحالي'
+                    : 'Update amount only while keeping current description, category, and accounts'}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPendingInModalScanConflict(null)}
+                className="w-full min-h-[44px] rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] cursor-pointer"
+              >
+                {t('cancel')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 };

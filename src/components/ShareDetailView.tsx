@@ -1,6 +1,8 @@
 import { TransferBadge, TransferCard } from './TransferBadge';
 import { formatDisplayNumber, parseFormattedNumber, handleNumericInputChange } from '../utils/formatters';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useBackInterceptor } from '../context/NavigationContext';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 import {
   ArrowLeft,
   Share2,
@@ -638,19 +640,12 @@ export const ShareDetailView: React.FC<ShareDetailViewProps> = ({ folder: initia
     setGlobalEditingShareId?.(null);
   };
 
-  // Hardware Back button / Popstate handling: closes edit space when active without wiping on render
-  useEffect(() => {
-    const handlePop = () => {
-      if (activeSettingsSpaceRef.current) {
-        handleCloseEditSpace();
-      }
-    };
-
-    window.addEventListener('popstate', handlePop);
-    return () => {
-      window.removeEventListener('popstate', handlePop);
-    };
-  }, []);
+  // Hardware Back button / Popstate handling via NavigationContext (prevents competing popstate races)
+  useBackInterceptor(
+    'share_detail_edit_space',
+    Boolean(activeSettingsSpace),
+    handleCloseEditSpace
+  );
 
   // When unmounting ShareDetailView, safely clean up
   useEffect(() => {
@@ -1856,7 +1851,7 @@ export const ShareDetailView: React.FC<ShareDetailViewProps> = ({ folder: initia
             </div>
 
             {/* Row 2: Full-width horizontal list of member chips/avatars */}
-            <div className="w-full overflow-x-auto pt-3 pb-1 flex items-center gap-2.5 no-scrollbar">
+            <HorizontalScrollStrip className="w-full overflow-x-auto pt-3 pb-1 flex items-center gap-2.5 no-scrollbar">
               {/* Owner Chip */}
               <div
                 className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-zinc-950/70 border border-blue-500/30 shrink-0"
@@ -1953,7 +1948,7 @@ export const ShareDetailView: React.FC<ShareDetailViewProps> = ({ folder: initia
                   </div>
                 );
               })}
-            </div>
+            </HorizontalScrollStrip>
           </div>
 
           {/* Quick Action Toolbar if Editor */}

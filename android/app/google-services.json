@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "52541572351",
+    "firebase_url": "https://money-manger9-default-rtdb.firebaseio.com",
+    "project_id": "money-manger9",
+    "storage_bucket": "money-manger9.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:52541572351:android:6cd04a1aa29c2904c678ca",
+        "android_client_info": {
+          "package_name": "com.solv.app.beta"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "52541572351-fgl02792i8378heqla51n4mdpt8qpf1p.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.solv.app.beta",
+            "certificate_hash": "f90fe5d8c559092c0791cdd42d8c6beaf33e6ba9"
+          }
+        },
+        {
+          "client_id": "52541572351-7ncpi7onmo39chmoo18qnr2st5k4jk6t.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBgrioLIsh97_ssWCsmEECYULurhKlGeus"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "52541572351-7ncpi7onmo39chmoo18qnr2st5k4jk6t.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

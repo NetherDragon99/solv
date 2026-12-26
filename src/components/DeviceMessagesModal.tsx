@@ -1,23 +1,32 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { HorizontalScrollStrip } from './HorizontalScrollStrip';
 import {
+  Bell,
   Check,
+  CheckCheck,
   CheckCircle2,
+  CheckSquare,
   ClipboardPaste,
   Copy,
   Eye,
   FileUp,
+  Layers,
   Link2,
   Loader2,
   MessageSquareText,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
+  Smartphone,
   Sparkles,
+  Square,
   Trash2,
   WifiOff,
   X,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useAppData, useAppActions } from '../context/AppContext';
 import { useBackInterceptor } from '../context/NavigationContext';
 import {
   addWatchedSenderRule,
@@ -28,15 +37,30 @@ import {
   ingestSmsMessages,
   isMessageMatchingWatchedRules,
   loadSmsInboxSync,
+  markAllPendingSmsRejected,
   markSmsMessageRejected,
+  markSmsMessagesRejected,
   parseImportedSmsContent,
   parseSmsLocallyHeuristic,
   processSingleMessageWithAi,
+  reconcileAndSyncNativeSmsSettings,
   regenerateSmsWebhookToken,
   removeWatchedSenderRule,
   saveSmsInbox,
+  syncRecentDeviceSmsFromAndroid,
+  updateNativeSmsPreferences,
   WatchedSenderRule,
 } from '../utils/smsInboxStore';
+import {
+  getNativeSmsPermissions,
+  isNativeSmsSupported,
+  openNotificationListenerSettings,
+  openOverlayPermissionSettings,
+  requestNativeSmsPermissions,
+  testNativeOverlay,
+  type NativeAutoProcessMode,
+  type NativeSmsPermissionsStatus,
+} from '../platform/sms';
 import { formatCurrency } from '../utils/dateCycle';
 
 const SMS_ONBOARDING_SEEN_KEY = 'mm_sms_onboarding_seen_v1';
@@ -48,6 +72,7 @@ interface DeviceMessagesModalProps {
   onClose: () => void;
   onAcceptProposalToModal: (msg: DeviceSmsMessage) => void;
   onCreateManualFromMessage: (msg: DeviceSmsMessage) => void;
+  onQuickApproveItems?: (msgs: DeviceSmsMessage[]) => void;
 }
 
 export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
@@ -55,10 +80,13 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
   onClose,
   onAcceptProposalToModal,
   onCreateManualFromMessage,
+  onQuickApproveItems,
 }) => {
-  const { settings, showToast, showConfirm, t } = useApp();
+  const { settings, t } = useAppData();
+  const { showToast, showConfirm } = useAppActions();
   const isArabic = settings.language === 'ar';
   const currencySymbol = settings.currencySymbol || '£';
+  const isNativeAndroid = isNativeSmsSupported();
 
   const [activeTab, setActiveTab] = useState<'approved' | 'device'>('approved');
   const [periodDays, setPeriodDays] = useState<PeriodDaysOption>(30);
@@ -66,18 +94,23 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [bundleVersion, setBundleVersion] = useState<number>(0);
 
-  // Paste / Import & Webhook Setup Drawer + First-Time Onboarding Modal
+  // Native Android permissions, sync & multi-select review state
+  const [nativePerms, setNativePerms] = useState<NativeSmsPermissionsStatus>({
+    smsRead: false,
+    smsReceive: false,
+    notificationListener: false,
+    overlay: false,
+    postNotifications: false,
+  });
+  const [isSyncingDeviceSms, setIsSyncingDeviceSms] = useState<boolean>(false);
+  const [showControlsPanel, setShowControlsPanel] = useState<boolean>(true);
+  const [isSelectingPending, setIsSelectingPending] = useState<boolean>(false);
+  const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
+
+  // Paste / Import & Webhook Setup Drawer (fallback tools)
   const [showAddMessagesSheet, setShowAddMessagesSheet] = useState<boolean>(false);
   const [showWebhookSetup, setShowWebhookSetup] = useState<boolean>(false);
-  const [showSetupWizard, setShowSetupWizard] = useState<boolean>(() => {
-    try {
-      const seen = localStorage.getItem(SMS_ONBOARDING_SEEN_KEY) === '1';
-      const existingCount = loadSmsInboxSync().messages.length;
-      return !seen && existingCount === 0;
-    } catch {
-      return false;
-    }
-  });
+  const [showSetupWizard, setShowSetupWizard] = useState<boolean>(false);
   const [pasteSender, setPasteSender] = useState<string>('');
   const [pasteBody, setPasteBody] = useState<string>('');
   const [newWatchInput, setNewWatchInput] = useState<string>('');
@@ -109,20 +142,22 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    try {
-      if (
-        localStorage.getItem(SMS_ONBOARDING_SEEN_KEY) !== '1' &&
-        loadSmsInboxSync().messages.length === 0
-      ) {
-        setShowSetupWizard(true);
+    const refreshPerms = () => {
+      if (isNativeAndroid) {
+        getNativeSmsPermissions().then(setNativePerms).catch(() => {});
+        reconcileAndSyncNativeSmsSettings(settings.language, currencySymbol).catch(() => {});
       }
-    } catch {}
+    };
+    refreshPerms();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refreshPerms();
+    };
+    window.addEventListener('focus', refreshPerms);
+    document.addEventListener('visibilitychange', onVisible);
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (showSetupWizard) {
-          try {
-            localStorage.setItem(SMS_ONBOARDING_SEEN_KEY, '1');
-          } catch {}
           setShowSetupWizard(false);
         } else if (showAddMessagesSheet) setShowAddMessagesSheet(false);
         else if (showWebhookSetup) setShowWebhookSetup(false);
@@ -130,8 +165,134 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, showSetupWizard, showAddMessagesSheet, showWebhookSetup, onClose]);
+    return () => {
+      window.removeEventListener('focus', refreshPerms);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen, isNativeAndroid, showSetupWizard, showAddMessagesSheet, showWebhookSetup, onClose]);
+
+  const handleToggleSmsReading = async () => {
+    const nextEnabled = !bundle.smsEnabled;
+    if (nextEnabled && (!nativePerms.smsRead || !nativePerms.smsReceive)) {
+      const perms = await requestNativeSmsPermissions();
+      setNativePerms(perms);
+      if (!perms.smsRead) {
+        showToast(
+          isArabic
+            ? 'يرجى منح صلاحية قراءة الرسائل (SMS) لتفعيل رصد رسائل البنوك والمحافظ'
+            : 'Please grant SMS permission to detect bank & wallet messages',
+          'info'
+        );
+        return;
+      }
+    }
+    await updateNativeSmsPreferences({ smsEnabled: nextEnabled }, settings.language, currencySymbol);
+    if (nextEnabled) {
+      setIsSyncingDeviceSms(true);
+      try {
+        const added = await syncRecentDeviceSmsFromAndroid(settings.language, { daysBack: 14, limit: 80 });
+        showToast(
+          isArabic
+            ? `تم تفعيل قراءة الرسائل وجلب ${added.length} رسالة حديثة ✓`
+            : `SMS reading enabled — imported ${added.length} recent message(s) ✓`,
+          'success'
+        );
+      } finally {
+        setIsSyncingDeviceSms(false);
+      }
+    }
+  };
+
+  const handleManualSyncAndroidSms = async () => {
+    if (isSyncingDeviceSms) return;
+    if (!nativePerms.smsRead) {
+      const perms = await requestNativeSmsPermissions();
+      setNativePerms(perms);
+      if (!perms.smsRead) {
+        showToast(
+          isArabic ? 'لم يتم منح صلاحية قراءة رسائل الجهاز' : 'SMS read permission not granted',
+          'error'
+        );
+        return;
+      }
+    }
+    setIsSyncingDeviceSms(true);
+    try {
+      const days = periodDays > 0 ? periodDays : 30;
+      const added = await syncRecentDeviceSmsFromAndroid(settings.language, { daysBack: days, limit: 120 });
+      showToast(
+        isArabic
+          ? added.length > 0
+            ? `تم جلب ${added.length} رسالة جديدة من الجهاز ✓`
+            : 'كل رسائل الجهاز الحديثة محدثة بالفعل'
+          : added.length > 0
+          ? `Fetched ${added.length} new device SMS ✓`
+          : 'Device SMS inbox is already up to date',
+        'success'
+      );
+    } finally {
+      setIsSyncingDeviceSms(false);
+    }
+  };
+
+  const handleToggleNotificationsReading = async () => {
+    const nextEnabled = !bundle.notificationsEnabled;
+    if (nextEnabled && !nativePerms.notificationListener) {
+      await updateNativeSmsPreferences({ notificationsEnabled: true }, settings.language, currencySymbol);
+      showToast(
+        isArabic
+          ? 'فعّل تطبيق solv من قائمة "الوصول للإشعارات" ثم ارجع للتطبيق'
+          : 'Enable solv under Android Notification Access, then return to the app',
+        'info',
+        undefined,
+        7000
+      );
+      await openNotificationListenerSettings();
+      return;
+    }
+    await updateNativeSmsPreferences({ notificationsEnabled: nextEnabled }, settings.language, currencySymbol);
+  };
+
+  const handleToggleOverlayPopup = async () => {
+    const nextEnabled = !bundle.overlayEnabled;
+    if (nextEnabled && !nativePerms.overlay) {
+      await updateNativeSmsPreferences({ overlayEnabled: true }, settings.language, currencySymbol);
+      showToast(
+        isArabic
+          ? 'اسمح لتطبيق solv بـ "الظهور فوق التطبيقات الأخرى" ثم ارجع للتطبيق'
+          : 'Grant "Display over other apps" for solv, then return to the app',
+        'info',
+        undefined,
+        7000
+      );
+      await openOverlayPermissionSettings();
+      return;
+    }
+    await updateNativeSmsPreferences({ overlayEnabled: nextEnabled }, settings.language, currencySymbol);
+  };
+
+  const handleChangeAutoMode = async (mode: NativeAutoProcessMode) => {
+    await updateNativeSmsPreferences({ autoProcessMode: mode }, settings.language, currencySymbol);
+  };
+
+  const handlePreviewOverlay = async () => {
+    if (!nativePerms.overlay) {
+      showToast(
+        isArabic ? 'فعّل صلاحية الظهور فوق التطبيقات أولاً' : 'Grant overlay permission first',
+        'info'
+      );
+      await openOverlayPermissionSettings();
+      return;
+    }
+    const ok = await testNativeOverlay();
+    if (!ok) {
+      showToast(
+        isArabic ? 'تعذر عرض معاينة النافذة العائمة' : 'Could not show floating overlay preview',
+        'error'
+      );
+    }
+  };
 
   const bundle = useMemo(() => {
     void bundleVersion;
@@ -463,8 +624,181 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
         </div>
       )}
 
-      {/* 2-Tab Segmented Control: Tab 1 (Approved) | Tab 2 (Device Messages - Last 30d / Filter) */}
+      {/* 2-Tab Segmented Control + Native Android Controls Panel */}
       <div className="px-4 pt-3 pb-2 bg-[var(--bg-primary)] space-y-2.5 shrink-0">
+        {isNativeAndroid && (
+          <div className="rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowControlsPanel((v) => !v)}
+                className="flex items-center gap-2 text-xs font-extrabold text-[var(--text-primary)] cursor-pointer"
+              >
+                <Smartphone className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+                <span>{isArabic ? 'إعدادات الرصد التلقائي لأندرويد' : 'Android Auto-Detection Controls'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isSyncingDeviceSms}
+                onClick={handleManualSyncAndroidSms}
+                className="min-h-[34px] px-2.5 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-primary)]/35 text-[var(--accent-primary)] text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer active:scale-95 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingDeviceSms ? 'animate-spin' : ''}`} />
+                <span>{isArabic ? 'جلب آخر الرسائل' : 'Sync SMS'}</span>
+              </button>
+            </div>
+
+            {showControlsPanel && (
+              <div className="space-y-2 pt-1 border-t border-[var(--border-subtle)]">
+                {/* 1. SMS Reading Toggle */}
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                      <MessageSquareText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>{isArabic ? 'قراءة رسائل SMS الواردة' : 'Read Incoming SMS'}</span>
+                      {nativePerms.smsRead && (
+                        <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-bold">
+                          {isArabic ? 'مصرح ✓' : 'Allowed ✓'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(bundle.smsEnabled && nativePerms.smsRead)}
+                    onClick={handleToggleSmsReading}
+                    className={`w-11 h-6 rounded-full relative transition-colors shrink-0 cursor-pointer ${
+                      bundle.smsEnabled && nativePerms.smsRead ? 'bg-emerald-500' : 'bg-zinc-700'
+                    }`}
+                  >
+                    <span
+                      className={`block w-4.5 h-4.5 rounded-full bg-white shadow transition-transform absolute top-0.75 ${
+                        bundle.smsEnabled && nativePerms.smsRead
+                          ? isArabic
+                            ? 'right-1'
+                            : 'left-5.5'
+                          : isArabic
+                          ? 'right-5.5'
+                          : 'left-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* 2. App Notifications Listener Toggle */}
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                      <Bell className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                      <span>{isArabic ? 'قراءة إشعارات التطبيقات المالية' : 'Read Financial App Notifications'}</span>
+                      {nativePerms.notificationListener && (
+                        <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-bold">
+                          {isArabic ? 'مصرح ✓' : 'Allowed ✓'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(bundle.notificationsEnabled && nativePerms.notificationListener)}
+                    onClick={handleToggleNotificationsReading}
+                    className={`w-11 h-6 rounded-full relative transition-colors shrink-0 cursor-pointer ${
+                      bundle.notificationsEnabled && nativePerms.notificationListener ? 'bg-emerald-500' : 'bg-zinc-700'
+                    }`}
+                  >
+                    <span
+                      className={`block w-4.5 h-4.5 rounded-full bg-white shadow transition-transform absolute top-0.75 ${
+                        bundle.notificationsEnabled && nativePerms.notificationListener
+                          ? isArabic
+                            ? 'right-1'
+                            : 'left-5.5'
+                          : isArabic
+                          ? 'right-5.5'
+                          : 'left-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* 3. Truecaller-Style Floating Overlay Toggle + Preview */}
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-[var(--text-primary)] flex items-center gap-1.5 flex-wrap">
+                      <Layers className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>{isArabic ? 'النافذة العائمة من خارج التطبيق' : 'Floating Popup Outside App'}</span>
+                      {nativePerms.overlay && (
+                        <button
+                          type="button"
+                          onClick={handlePreviewOverlay}
+                          className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--accent-primary)] font-bold cursor-pointer active:scale-95"
+                        >
+                          {isArabic ? 'معاينة' : 'Preview'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(bundle.overlayEnabled && nativePerms.overlay)}
+                    onClick={handleToggleOverlayPopup}
+                    className={`w-11 h-6 rounded-full relative transition-colors shrink-0 cursor-pointer ${
+                      bundle.overlayEnabled && nativePerms.overlay ? 'bg-emerald-500' : 'bg-zinc-700'
+                    }`}
+                  >
+                    <span
+                      className={`block w-4.5 h-4.5 rounded-full bg-white shadow transition-transform absolute top-0.75 ${
+                        bundle.overlayEnabled && nativePerms.overlay
+                          ? isArabic
+                            ? 'right-1'
+                            : 'left-5.5'
+                          : isArabic
+                          ? 'right-5.5'
+                          : 'left-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* 4. Auto-Process Mode Selector */}
+                <div className="pt-1 space-y-1">
+                  <div className="text-[10.5px] font-bold text-[var(--text-secondary)] flex items-center gap-1">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                    <span>{isArabic ? 'المعالجة التلقائية للرسائل الواردة:' : 'Auto-processing mode:'}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)]">
+                    {(
+                      [
+                        { id: 'all_financial', ar: 'كل المالية تلقائياً', en: 'All Financial' },
+                        { id: 'watched_only', ar: 'المختارين فقط', en: 'Watched Only' },
+                        { id: 'off', ar: 'يدوي فقط', en: 'Manual Only' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (bundle.autoProcessMode || 'all_financial') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleChangeAutoMode(opt.id)}
+                          className={`min-h-[32px] px-1.5 rounded-lg text-[10px] font-extrabold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[var(--accent-primary)] text-white'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {isArabic ? opt.ar : opt.en}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="grid grid-cols-2 p-1 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] gap-1">
           <button
             type="button"
@@ -521,7 +855,7 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
           </div>
 
           {activeTab === 'device' && (
-            <div className="flex items-center gap-1 overflow-x-auto">
+            <HorizontalScrollStrip className="flex items-center gap-1 overflow-x-auto">
               {([7, 30, 90, 0] as PeriodDaysOption[]).map((d) => {
                 const active = !customFromDate && periodDays === d;
                 const label =
@@ -557,7 +891,7 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
                 aria-label={t('customRange')}
                 className="min-h-[38px] px-2.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
               />
-            </div>
+            </HorizontalScrollStrip>
           )}
         </div>
 
@@ -667,6 +1001,100 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
           )}
         </div>
 
+        {/* Batch Actions Strip for Pending Approvals */}
+        {activeTab === 'approved' && pendingCount > 0 && (() => {
+          const pendingList = approvedMessages.filter(
+            (m) => m.status === 'pending_approval' && m.proposal?.isFinancialTransaction
+          );
+          if (pendingList.length === 0) return null;
+          const selectedPending = pendingList.filter((m) => selectedPendingIds.includes(m.id));
+          return (
+            <div className="p-2.5 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-strong)] flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-[var(--accent-primary)]">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>
+                  {isArabic
+                    ? `${pendingList.length} معاملة بانتظار قرارك`
+                    : `${pendingList.length} pending transaction(s)`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {pendingList.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isSelectingPending) {
+                        setIsSelectingPending(false);
+                        setSelectedPendingIds([]);
+                      } else {
+                        setIsSelectingPending(true);
+                      }
+                    }}
+                    className={`min-h-[34px] px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer active:scale-95 ${
+                      isSelectingPending
+                        ? 'bg-[var(--accent-soft)] border-[var(--accent-primary)] text-[var(--accent-primary)]'
+                        : 'bg-[var(--bg-tertiary)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    <span>{isSelectingPending ? (isArabic ? 'إلغاء' : 'Cancel') : (isArabic ? 'تحديد مجموعة' : 'Select')}</span>
+                  </button>
+                )}
+
+                {isSelectingPending ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={selectedPending.length === 0}
+                      onClick={() => {
+                        onQuickApproveItems?.(selectedPending);
+                        setSelectedPendingIds([]);
+                        setIsSelectingPending(false);
+                      }}
+                      className="min-h-[34px] px-2.5 rounded-xl bg-[var(--status-success)] text-black text-[11px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                    >
+                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                      <span>{isArabic ? `قبول المحدد (${selectedPending.length})` : `Accept (${selectedPending.length})`}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selectedPending.length === 0}
+                      onClick={() => {
+                        markSmsMessagesRejected(selectedPendingIds);
+                        setSelectedPendingIds([]);
+                        setIsSelectingPending(false);
+                      }}
+                      className="min-h-[34px] px-2.5 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--status-danger)] text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>{isArabic ? `رفض (${selectedPending.length})` : `Reject (${selectedPending.length})`}</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onQuickApproveItems?.(pendingList)}
+                      className="min-h-[34px] px-3 rounded-xl bg-[var(--status-success)] text-black text-[11px] font-extrabold flex items-center gap-1 cursor-pointer active:scale-95"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" />
+                      <span>{isArabic ? 'قبول الكل' : 'Accept All'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => markAllPendingSmsRejected()}
+                      className="min-h-[34px] px-2.5 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--status-danger)] text-[11px] font-bold flex items-center gap-1 cursor-pointer active:scale-95"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{isArabic ? 'رفض الكل' : 'Reject All'}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Messages List for Active Tab */}
         {(activeTab === 'approved' ? approvedMessages : filteredDeviceMessages).length === 0 ? (
           <div className="p-8 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-subtle)] text-center space-y-3">
@@ -696,6 +1124,26 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
               >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2 min-w-0">
+                    {isSelectingPending && msg.status === 'pending_approval' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedPendingIds((prev) =>
+                            prev.includes(msg.id)
+                              ? prev.filter((id) => id !== msg.id)
+                              : [...prev, msg.id]
+                          )
+                        }
+                        className="text-[var(--accent-primary)] shrink-0 cursor-pointer"
+                        aria-label="Toggle select"
+                      >
+                        {selectedPendingIds.includes(msg.id) ? (
+                          <CheckSquare className="w-4.5 h-4.5" />
+                        ) : (
+                          <Square className="w-4.5 h-4.5 text-[var(--text-tertiary)]" />
+                        )}
+                      </button>
+                    )}
                     <span
                       dir="auto"
                       className="px-2.5 py-0.5 rounded-lg bg-[var(--bg-tertiary)] text-xs font-extrabold text-[var(--text-primary)] truncate max-w-[160px]"
@@ -835,21 +1283,31 @@ export const DeviceMessagesModal: React.FC<DeviceMessagesModalProps> = ({
                   <div className="flex items-center gap-1.5">
                     {msg.status === 'pending_approval' ? (
                       <>
+                        {onQuickApproveItems && p && p.amount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => onQuickApproveItems([msg])}
+                            className="min-h-[36px] px-3 rounded-xl bg-[var(--status-success)] text-black text-xs font-extrabold flex items-center gap-1 cursor-pointer active:scale-[0.97]"
+                          >
+                            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                            <span>{isArabic ? 'قبول سريع' : 'Quick Add'}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
                             onClose();
                             onAcceptProposalToModal(msg);
                           }}
-                          className="min-h-[36px] px-3.5 rounded-xl bg-[var(--status-success)] text-black text-xs font-extrabold flex items-center gap-1 cursor-pointer active:scale-[0.97]"
+                          className="min-h-[36px] px-3 rounded-xl bg-[var(--bg-tertiary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-bold flex items-center gap-1 cursor-pointer active:scale-[0.97]"
                         >
-                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                          <span>{t('billApproveBtn')}</span>
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>{isArabic ? 'تعديل' : 'Edit'}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => markSmsMessageRejected(msg.id)}
-                          className="min-h-[36px] px-3 rounded-xl bg-[var(--bg-tertiary)] text-[var(--text-secondary)] hover:text-[var(--status-danger)] text-xs font-bold cursor-pointer active:scale-[0.97]"
+                          className="min-h-[36px] px-2.5 rounded-xl bg-[var(--bg-tertiary)] text-[var(--text-secondary)] hover:text-[var(--status-danger)] text-xs font-bold cursor-pointer active:scale-[0.97]"
                         >
                           {t('billRejectBtn')}
                         </button>

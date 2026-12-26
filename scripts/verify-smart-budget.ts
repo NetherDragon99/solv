@@ -691,21 +691,31 @@ test('8. resolveDateRange & applyAdvancedTransactionFilter cover all durations, 
 // ============================================================================
 // 9. Channel Release Notes Isolation & Plain-Language Jargon Guard
 // ============================================================================
-test('9. Official release 2.3.0 (AI Update) & 2.2.0 are visible on Stable, rolled-up betas stay hidden on Stable, and all pass jargon rules', () => {
+test('9. Official release 2.4.0, 2.3.0 & 2.2.0 are visible on Stable, rolled-up betas stay hidden on Stable, and all pass jargon rules', () => {
   const stableNotes = getReleaseNotesForChannel(APP_RELEASE_NOTES, false);
   const betaNotes = getReleaseNotesForChannel(APP_RELEASE_NOTES, true);
+
+  const official240 = stableNotes.find((n) => n.version === '2.4.0');
+  assert.ok(official240, 'Stable includes official 2.4.0 release note');
+  assert.equal(official240.isBeta, false, '2.4.0 marked isBeta: false');
+  assert.equal(stableNotes[0]?.version, '2.4.0', '2.4.0 is the top What\'s New note on Stable');
 
   const official230 = stableNotes.find((n) => n.version === '2.3.0');
   assert.ok(official230, 'Stable includes official 2.3.0 AI Update release note');
   assert.equal(official230.isBeta, false, '2.3.0 marked isBeta: false');
-  assert.equal(stableNotes[0]?.version, '2.3.0', '2.3.0 is the top What\'s New note on Stable');
   assert.ok(official230.title.en.includes('AI Update'), '2.3.0 English title includes AI Update');
 
   const official220 = stableNotes.find((n) => n.version === '2.2.0');
   assert.ok(official220, 'Stable includes official 2.2.0 release note');
   assert.equal(official220.isBeta, false, '2.2.0 marked isBeta: false');
 
-  for (const ver of ['2.2.10', '2.2.9', '2.2.8', '2.2.7', '2.2.6', '2.2.5', '2.2.4', '2.2.3', '2.2.2', '2.2.1', '2.0.1', '2.0.2', '2.0.3', '2.0.4', '2.0.5']) {
+  for (const ver of [
+    '2.3.23', '2.3.22', '2.3.21', '2.3.20', '2.3.19', '2.3.18', '2.3.17', '2.3.16',
+    '2.3.15', '2.3.14', '2.3.13', '2.3.12', '2.3.11', '2.3.10', '2.3.9', '2.3.8',
+    '2.3.7', '2.3.6', '2.3.5', '2.3.4', '2.3.3', '2.3.2', '2.3.1',
+    '2.2.10', '2.2.9', '2.2.8', '2.2.7', '2.2.6', '2.2.5', '2.2.4', '2.2.3', '2.2.2', '2.2.1',
+    '2.0.1', '2.0.2', '2.0.3', '2.0.4', '2.0.5',
+  ]) {
     assert.equal(stableNotes.some((n) => n.version === ver), false, `Stable hides rolled-up ${ver} beta note`);
     const note = betaNotes.find((n) => n.version === ver);
     assert.ok(note, `Beta includes ${ver} note`);
@@ -726,7 +736,7 @@ test('9. Official release 2.3.0 (AI Update) & 2.2.0 are visible on Stable, rolle
     [/\b[\w-]+\/[\w-]+\//, 'path'],
   ];
 
-  for (const ver of ['2.3.0', '2.2.10', '2.2.9', '2.2.8', '2.2.0', '2.0.1', '2.0.3', '2.0.4', '2.0.5']) {
+  for (const ver of ['2.4.0', '2.3.23', '2.3.20', '2.3.0', '2.2.10', '2.2.9', '2.2.8', '2.2.0', '2.0.1', '2.0.3', '2.0.4', '2.0.5']) {
     const note = betaNotes.find((n) => n.version === ver)!;
     const textsToCheck = [
       note.title.en,
@@ -1073,6 +1083,254 @@ test('13. Healthy daily spend never shows fake deficit from Outings, forecasts r
   const evalDec6 = evaluateSmartBudget(txs, accs, extendedCfg, new Date(2026, 11, 6, 12, 0, 0));
   assert.equal(evalDec6.cycle.startDate, '2026-12-01', 'Normal Dec cycle resumes cleanly after extension ends');
   assert.equal(evalDec6.cycle.extraCycleDays, 0, 'Next month has zero leftover extension');
+});
+
+// ============================================================================
+// 14. categoryPoolMap fallback routing & explicit budgetPool precedence
+// ============================================================================
+test('14. categoryPoolMap routes linked categories to mapped pool while respecting explicit tx.budgetPool', () => {
+  const map: Record<string, 'daily' | 'fixed' | 'outings' | 'oneoff'> = {
+    cat_coffee: 'outings',
+    cat_rent: 'fixed',
+  };
+
+  // Unpooled tx with mapped category routes via categoryPoolMap
+  const coffeeTx = mkTx({
+    id: 'tx_c1',
+    type: 'expense',
+    amount: 80,
+    date: '2026-11-10',
+    accountId: 'acc_1',
+    categoryId: 'cat_coffee',
+  });
+  assert.equal(getTransactionBudgetPool(coffeeTx, undefined, undefined, map), 'outings');
+
+  // Explicit tx.budgetPool always takes precedence over categoryPoolMap
+  const overrideTx = { ...coffeeTx, budgetPool: 'daily' as const };
+  assert.equal(getTransactionBudgetPool(overrideTx, undefined, undefined, map), 'daily');
+
+  // Full evaluateSmartBudget honors categoryPoolMap seamlessly
+  const accs = [pubAcc('acc_1', 5000)];
+  const rentTx = mkTx({
+    id: 'tx_r1',
+    type: 'expense',
+    amount: 1500,
+    date: '2026-11-05',
+    accountId: 'acc_1',
+    categoryId: 'cat_rent',
+  });
+  const cfg: SmartBudgetConfig = {
+    startDay: 1,
+    calculationMode: 'full_cycle',
+    plannedIncome: 6000,
+    savings: { type: 'fixed', value: 1000 },
+    plannedFixedObligations: 2000,
+    outingsBudget: 500,
+    oneOffBudget: 0,
+    categoryPoolMap: map,
+    baseCurrency: 'EGP',
+  };
+  const ev = evaluateSmartBudget([coffeeTx, rentTx], accs, cfg, new Date(2026, 10, 12, 12, 0, 0));
+  approxEqual(ev.pools.outings.trackedSpent, 80, 0.01, 'Outings receives unpooled coffee tx');
+  approxEqual(ev.pools.fixed.trackedSpent, 1500, 0.01, 'Fixed receives unpooled rent tx');
+  assert.equal(ev.pools.daily.trackedSpent, 0, 'Daily unaffected by linked category expenses');
+});
+
+// ============================================================================
+// 15. Explicit transfer choice precedence & linked Savings-role internal transfer isolation
+// ============================================================================
+test('15. Explicit Savings toggle wins over account roles and internal linked transfers never wipe Savings', () => {
+  const asOf = new Date(2026, 11, 3, 12, 0, 0); // Dec 3, 2026
+  const accCash = pubAcc('acc_cash', 265);
+  const accHome = pubAcc('acc_home', 450);
+  const accTelda = pubAcc('acc_telda', 84.85);
+  const accBankMisrSav: Account = { ...savAcc('acc_misr', 112.83), isPrivate: false };
+  const accThndr: Account = { ...savAcc('acc_thndr', 12000), isPrivate: true };
+  const accounts = [accCash, accHome, accTelda, accBankMisrSav, accThndr]; // Linked Public sum = 912.68 EGP
+
+  const billsPaidTx = mkTx({
+    id: 'tx_bill_paid',
+    type: 'expense',
+    amount: 2342,
+    date: '2026-12-01',
+    accountId: 'acc_cash',
+    budgetPool: 'fixed',
+  });
+  // Explicit savings transfer -> external Thndr
+  const explicitSavTx = mkTx({
+    id: 'tx_sav_thndr',
+    type: 'transfer',
+    amount: 1000,
+    date: '2026-12-02',
+    accountId: 'acc_cash',
+    toAccountId: 'acc_thndr',
+    isSavingsAllocation: true,
+    budgetPool: 'savings',
+  });
+  // Internal transfer FROM linked Savings-role Bank Misr TO linked Cash (just moving money!)
+  const internalMoveTx = mkTx({
+    id: 'tx_internal_misr_cash',
+    type: 'transfer',
+    amount: 1500,
+    date: '2026-12-03',
+    accountId: 'acc_misr',
+    toAccountId: 'acc_cash',
+    savingsWithdrawalChoice: 'just_moving',
+  });
+  // Transfer INTO external Thndr where user explicitly turned Savings toggle OFF
+  const optedOutTransferTx = mkTx({
+    id: 'tx_opt_out',
+    type: 'transfer',
+    amount: 500,
+    date: '2026-12-03',
+    accountId: 'acc_cash',
+    toAccountId: 'acc_thndr',
+    isSavingsAllocation: false,
+  });
+
+  const cfg: SmartBudgetConfig = {
+    startDay: 1,
+    calculationMode: 'full_cycle',
+    plannedIncome: 6434,
+    savings: { type: 'fixed', value: 1000 },
+    plannedFixedObligations: 2400,
+    outingsBudget: 0,
+    oneOffBudget: 0,
+    includedAccountIds: ['acc_cash', 'acc_home', 'acc_telda', 'acc_misr'],
+    baseCurrency: 'EGP',
+  };
+
+  const ev = evaluateSmartBudget(
+    [billsPaidTx, explicitSavTx, internalMoveTx, optedOutTransferTx],
+    accounts,
+    cfg,
+    asOf
+  );
+
+  // Explicit 1,000 Savings stays 100% intact (neither wiped by Bank Misr -> Cash nor inflated by optedOut 500)
+  approxEqual(ev.pools.savings.netSaved, 1000, 0.01, 'Savings netSaved honors explicit choice');
+  assert.equal(ev.pools.savings.progressPercent, 100, 'Savings goal 100% complete');
+  // Live balance 912.68 - 58 unpaid bills = 854.68 net daily remaining (NO -145.32 phantom deficit!)
+  approxEqual(ev.pools.daily.remaining, 854.68, 0.01, 'Net daily remaining is +854.68');
+  assert.equal(ev.rebalanceScenarios.hasDeficit, false, 'Zero phantom deficit');
+});
+
+// ============================================================================
+// 16. 5-Choice Transfer Smart Budget Pools (Normal / Savings / Fixed / One-Off / Outings)
+// ============================================================================
+test('16. Transfers tagged as fixed/oneoff/outings/savings ALWAYS attribute to chosen Smart Budget pool without double-counting', () => {
+  const asOf = new Date(2026, 11, 7, 12, 0, 0); // Dec 7, 2026
+  const accBank = pubAcc('acc_bank', 5000);
+  const accWallet = pubAcc('acc_wallet', 2000);
+  const accPriv = privAcc('acc_priv', 3000);
+  const accounts = [accBank, accWallet, accPriv];
+
+  const txFixedLinked = mkTx({
+    id: 'tr_fixed',
+    type: 'transfer',
+    amount: 1200,
+    date: '2026-12-02',
+    accountId: 'acc_bank',
+    toAccountId: 'acc_wallet',
+    budgetPool: 'fixed',
+    isSavingsAllocation: false,
+  });
+  const txOneOffPriv = mkTx({
+    id: 'tr_oneoff',
+    type: 'transfer',
+    amount: 600,
+    date: '2026-12-03',
+    accountId: 'acc_bank',
+    toAccountId: 'acc_priv',
+    budgetPool: 'oneoff',
+    isSavingsAllocation: false,
+  });
+  const txOutingsLinked = mkTx({
+    id: 'tr_outings',
+    type: 'transfer',
+    amount: 350,
+    date: '2026-12-04',
+    accountId: 'acc_bank',
+    toAccountId: 'acc_wallet',
+    budgetPool: 'outings',
+    isSavingsAllocation: false,
+  });
+  const txSavingsPriv = mkTx({
+    id: 'tr_savings',
+    type: 'transfer',
+    amount: 1000,
+    date: '2026-12-05',
+    accountId: 'acc_bank',
+    toAccountId: 'acc_priv',
+    budgetPool: 'savings',
+    isSavingsAllocation: true,
+  });
+  const txNormalLinked = mkTx({
+    id: 'tr_normal',
+    type: 'transfer',
+    amount: 400,
+    date: '2026-12-06',
+    accountId: 'acc_bank',
+    toAccountId: 'acc_wallet',
+    isSavingsAllocation: false,
+  });
+
+  // getTransactionBudgetPool attribution check
+  assert.equal(getTransactionBudgetPool(txFixedLinked), 'fixed', 'Fixed transfer resolves to fixed pool');
+  assert.equal(getTransactionBudgetPool(txOneOffPriv), 'oneoff', 'One-off transfer resolves to oneoff pool');
+  assert.equal(getTransactionBudgetPool(txOutingsLinked), 'outings', 'Outings transfer resolves to outings pool');
+  assert.equal(getTransactionBudgetPool(txSavingsPriv), 'savings', 'Savings transfer resolves to savings pool');
+  assert.equal(getTransactionBudgetPool(txNormalLinked), null, 'Normal transfer resolves to null (no pool)');
+
+  const cfg: SmartBudgetConfig = {
+    startDay: 1,
+    calculationMode: 'full_cycle',
+    plannedIncome: 10000,
+    savings: { type: 'fixed', value: 1000 },
+    plannedFixedObligations: 2000,
+    outingsBudget: 500,
+    oneOffBudget: 800,
+    oneOffFundingSource: 'daily',
+    includedAccountIds: ['acc_bank', 'acc_wallet'],
+    baseCurrency: 'EGP',
+  };
+
+  const ev = evaluateSmartBudget(
+    [txFixedLinked, txOneOffPriv, txOutingsLinked, txSavingsPriv, txNormalLinked],
+    accounts,
+    cfg,
+    asOf
+  );
+
+  // Explicit pool transfers land in their exact pools with ZERO double-counting as private shift
+  approxEqual(ev.pools.fixed.spent, 1200, 0.01, 'Fixed transfer counts 1200 in Fixed Obligations');
+  approxEqual(ev.pools.oneoff.spent, 600, 0.01, 'One-Off transfer to private account counts 600 in One-Off');
+  approxEqual(ev.pools.outings.spent, 350, 0.01, 'Outings transfer counts 350 in Outings');
+  approxEqual(ev.pools.savings.netSaved, 1000, 0.01, 'Savings transfer counts 1000 in Savings');
+  approxEqual(ev.pools.total.income, 10000, 0.01, 'One-Off transfer to private does NOT double-deduct cycle income');
+
+  // Impact preview on a Fixed transfer reports Fixed pool impact cleanly
+  const impact = analyzeTransactionImpact(
+    {
+      type: 'transfer',
+      amount: 500,
+      date: '2026-12-07',
+      accountId: 'acc_bank',
+      toAccountId: 'acc_wallet',
+      budgetPool: 'fixed',
+      isSavingsAllocation: false,
+    },
+    null,
+    [txFixedLinked, txOneOffPriv, txOutingsLinked, txSavingsPriv, txNormalLinked],
+    accounts,
+    cfg,
+    'ar_eg',
+    asOf
+  );
+  assert.ok(impact, 'Impact report generated for fixed transfer');
+  assert.equal(impact!.metrics.poolKey, 'fixed', 'Impact analyzer routes fixed transfer to fixed pool');
+  approxEqual(impact!.metrics.poolBefore, 800, 0.01, 'Fixed pool had 800 remaining before 500 transfer');
+  approxEqual(impact!.metrics.poolAfter, 300, 0.01, 'Fixed pool has 300 remaining after 500 transfer');
 });
 
 console.log(`\n[solv] ALL ${passed} VERIFICATION SUITES PASSED ✓\n`);

@@ -18,6 +18,7 @@ import {
   copyReceiptImageToClipboard,
   exportBillReceiptPngBlob,
   renderBillReceiptCanvas,
+  saveReceiptImageToDevice,
   shareOrDownloadReceiptImage,
   shareTextExternal,
 } from '../../utils/billSplitShare';
@@ -170,7 +171,7 @@ export const BillShareSheet: React.FC<BillShareSheetProps> = ({
       const safeTitle = (session.title || 'bill').replace(/[^a-z0-9\u0600-\u06FF]+/gi, '_');
       const fileName = `solv_${safeTitle}.png`;
       if (mode === 'copy') {
-        const ok = await copyReceiptImageToClipboard(blob);
+        const ok = await copyReceiptImageToClipboard(blob, fileName);
         if (ok) {
           const cid = feedbackId || 'img_main';
           setCopiedId(cid);
@@ -180,22 +181,41 @@ export const BillShareSheet: React.FC<BillShareSheetProps> = ({
           showToast(t('billImageCopyUnsupportedToast'), 'info');
         }
       } else if (mode === 'download') {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast(isAr ? 'تم تنزيل صورة الفاتورة' : 'Receipt image downloaded', 'success');
+        const res = await saveReceiptImageToDevice(blob, fileName);
+        if (res.ok) {
+          showToast(
+            res.target === 'gallery'
+              ? isAr
+                ? 'تم حفظ صورة الفاتورة في المعرض (Pictures/solv)'
+                : 'Receipt image saved to Gallery (Pictures/solv)'
+              : isAr
+              ? 'تم تنزيل صورة الفاتورة'
+              : 'Receipt image downloaded',
+            'success'
+          );
+        } else {
+          showToast(
+            isAr
+              ? 'تعذر حفظ الصورة — حدّث تطبيق solv لأحدث إصدار أندرويد لتفعيل الحفظ في المعرض'
+              : 'Could not save image — update solv to the latest Android APK to enable Gallery save',
+            'error'
+          );
+        }
       } else {
-        await shareOrDownloadReceiptImage(
+        const shareOutcome = await shareOrDownloadReceiptImage(
           blob,
           fileName,
           session.title || t('billSplitTitle'),
           activeText || undefined
         );
+        if (shareOutcome === 'unsupported') {
+          showToast(
+            isAr
+              ? 'تعذر مشاركة الصورة — حدّث تطبيق solv لأحدث إصدار أندرويد'
+              : 'Could not share image — update solv to the latest Android APK',
+            'error'
+          );
+        }
       }
     } catch {
       showToast(isAr ? 'تعذر إنشاء الصورة' : 'Could not render image', 'error');

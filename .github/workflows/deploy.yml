@@ -30,18 +30,22 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-
-      - name: Install dependencies
-        run: npm install --legacy-peer-deps
+          node-version: 22
 
       - name: Build Stable Channel
         run: |
           echo "Building Stable channel from main branch..."
-          git checkout origin/main || git checkout main
+          git checkout -f origin/main || git checkout -f main
+          npm install --legacy-peer-deps
           npm run build
+          if [ -f "scripts/build-ota-bundle.mjs" ]; then
+            node scripts/build-ota-bundle.mjs stable dist
+          fi
 
       - name: Build Beta Channel (if beta branch exists)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           if git ls-remote --exit-code --heads origin beta > /dev/null 2>&1; then
             echo "Remote 'beta' branch detected. Building Beta channel into dist/beta..."
@@ -51,12 +55,21 @@ jobs:
             cd "$BETA_DIR"
             npm install --legacy-peer-deps
             npx vite build --mode beta --outDir "$GITHUB_WORKSPACE/dist/beta"
+            if [ -f "$BETA_DIR/scripts/build-ota-bundle.mjs" ]; then
+              node "$BETA_DIR/scripts/build-ota-bundle.mjs" beta "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/dist/beta"
+            fi
+            if [ -f "$BETA_DIR/scripts/generate-releases-manifest.mjs" ]; then
+              node "$BETA_DIR/scripts/generate-releases-manifest.mjs" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/dist/beta"
+            fi
             cd "$GITHUB_WORKSPACE"
             git worktree remove "$BETA_DIR" --force
             echo "Beta build completed successfully."
           else
             echo "No remote 'beta' branch exists yet. Skipping beta build."
             rm -rf dist/beta
+            if [ -f "scripts/generate-releases-manifest.mjs" ]; then
+              node scripts/generate-releases-manifest.mjs dist
+            fi
           fi
 
       - name: Setup Pages

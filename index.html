@@ -223,9 +223,15 @@
 
         window.addEventListener('error', function (event) {
           if (window.__appMounted) return;
+          var target = event && event.target;
+          var tag = target && target.tagName ? String(target.tagName).toUpperCase() : '';
+          // Never treat non-fatal image/media load errors as a fatal app boot crash
+          if (tag === 'IMG' || tag === 'AUDIO' || tag === 'VIDEO' || tag === 'SOURCE' || tag === 'IFRAME') {
+            return;
+          }
           var text = '';
-          if (event && event.target && (event.target.tagName === 'SCRIPT' || event.target.tagName === 'LINK')) {
-            var src = event.target.src || event.target.href || 'resource';
+          if (target && (tag === 'SCRIPT' || tag === 'LINK')) {
+            var src = target.src || target.href || 'resource';
             text = 'Failed to load asset: ' + src;
           } else if (event && event.message) {
             text = event.message;
@@ -246,6 +252,6 @@
         });
       })();
     </script>
-    <script type="module" src="./src/main.tsx"></script>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

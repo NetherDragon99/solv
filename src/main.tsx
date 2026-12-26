@@ -4,13 +4,9 @@ import App from './App.tsx';
 import './index.css';
 import { getActiveLanguage, resetAppCacheSafely } from './utils/activeLanguage';
 import {
-  reconcileBetaChannelStartup,
   initPwaAutoUpdate,
   checkAndApplyColdStartUpdate,
 } from './utils/autoUpdateService';
-
-// Reconcile beta channel flag at startup
-reconcileBetaChannelStartup();
 
 // Initialize PWA Service Worker in prompt mode with safe auto-update
 initPwaAutoUpdate();
@@ -85,16 +81,18 @@ interface Props {
 interface State {
   hasError: boolean;
   error: Error | null;
+  confirmingReset: boolean;
 }
 
 class RootErrorBoundary extends Component<Props, State> {
   public state: State = {
     hasError: false,
     error: null,
+    confirmingReset: false,
   };
 
   public static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error };
+    return { hasError: true, error, confirmingReset: false };
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
@@ -115,7 +113,7 @@ class RootErrorBoundary extends Component<Props, State> {
         <div
           dir={isAr ? 'rtl' : 'ltr'}
           style={{
-            minHeight: '100vh',
+            minHeight: '100dvh',
             backgroundColor: '#090d16',
             color: '#ffffff',
             display: 'flex',
@@ -180,23 +178,49 @@ class RootErrorBoundary extends Component<Props, State> {
               >
                 {reloadBtn}
               </button>
-              <button
-                type="button"
-                onClick={() => void resetAppCacheSafely()}
-                style={{
-                  width: '100%',
-                  padding: '12px 20px',
-                  borderRadius: '14px',
-                  backgroundColor: '#1f2937',
-                  color: '#d1d5db',
-                  border: '1px solid #374151',
-                  fontWeight: '600',
-                  fontSize: '13px',
-                  cursor: 'pointer'
-                }}
-              >
-                {resetBtn}
-              </button>
+              {this.state.confirmingReset ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px', borderRadius: '14px', backgroundColor: '#1f2937', border: '1px solid #374151' }}>
+                  <p style={{ fontSize: '12px', color: '#e5e7eb', lineHeight: '1.5' }}>
+                    {isAr
+                      ? 'سيتم مسح ذاكرة التخزين المؤقت فقط دون حذف أي بيانات مالية. متابعة؟'
+                      : 'This clears app cache only without deleting your financial data. Continue?'}
+                  </p>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button
+                      type="button"
+                      onClick={() => this.setState({ confirmingReset: false })}
+                      style={{ flex: 1, padding: '10px', borderRadius: '10px', backgroundColor: '#111827', color: '#d1d5db', border: '1px solid #374151', fontWeight: '600', fontSize: '12px', cursor: 'pointer' }}
+                    >
+                      {isAr ? 'إلغاء' : 'Cancel'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void resetAppCacheSafely()}
+                      style={{ flex: 1, padding: '10px', borderRadius: '10px', backgroundColor: '#dc2626', color: '#ffffff', border: 'none', fontWeight: '700', fontSize: '12px', cursor: 'pointer' }}
+                    >
+                      {isAr ? 'نعم، إعادة التعيين' : 'Yes, Reset Cache'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => this.setState({ confirmingReset: true })}
+                  style={{
+                    width: '100%',
+                    padding: '12px 20px',
+                    borderRadius: '14px',
+                    backgroundColor: '#1f2937',
+                    color: '#d1d5db',
+                    border: '1px solid #374151',
+                    fontWeight: '600',
+                    fontSize: '13px',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {resetBtn}
+                </button>
+              )}
             </div>
           </div>
         </div>

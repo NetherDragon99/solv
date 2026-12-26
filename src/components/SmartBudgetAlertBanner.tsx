@@ -101,8 +101,8 @@ const SmartBudgetAlertBannerBase: React.FC = () => {
                   </div>
                   <div className="text-[10px] text-zinc-400 font-mono mt-0.5">
                     {settings.currencySymbol}
-                    {alert.totalSpent.toLocaleString()} / {settings.currencySymbol}
-                    {alert.budgetLimit.toLocaleString()}
+                    {alert.totalSpent.toLocaleString(settings.language === 'ar' ? 'ar-EG' : 'en-US')} / {settings.currencySymbol}
+                    {alert.budgetLimit.toLocaleString(settings.language === 'ar' ? 'ar-EG' : 'en-US')}
                   </div>
                 </div>
               </div>

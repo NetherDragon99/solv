@@ -6,9 +6,10 @@
  */
 
 import { registerSW } from 'virtual:pwa-register';
+import { isNativeShell } from '../platform/runtime';
 import { getItemFromIndexedDB, saveItemToIndexedDB, saveFullDataToIndexedDB } from './indexedDB';
 import { loadInitialData } from './storage';
-import { loadRecurringTransactions } from './recurring';
+import { loadRecurringTransactions, saveRecurringTransactions } from './recurring';
 import { CURRENT_APP_VERSION, formatVersionLabel, isAutoUpdateEnabled } from './versionChecker';
 import {
   IS_BETA_BUILD,
@@ -50,7 +51,17 @@ let isUpdateReadyState = false;
  * and NEVER redirected offline to an uncached Beta route.
  */
 export function reconcileBetaChannelStartup(): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || isNativeShell()) return;
+  // Local Vite dev server serves a single app root (no separate /beta/ build directory).
+  // Never redirect localhost dev to /beta/, and self-heal if already stuck on /beta/ during dev.
+  if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.DEV) {
+    try {
+      if (!IS_BETA_BUILD && /^\/beta(\/|$)/.test(window.location.pathname)) {
+        window.location.replace('/');
+      }
+    } catch {}
+    return;
+  }
   try {
     if (IS_BETA_BUILD) {
       // Explicitly launched inside Beta: always lock local channel preference to beta
@@ -96,7 +107,7 @@ export function reconcileBetaChannelStartup(): void {
  * Only runs when Cache Storage is available and skips on errors silently.
  */
 export async function purgeOtherChannelCaches(): Promise<void> {
-  if (typeof window === 'undefined' || !('caches' in window)) return;
+  if (typeof window === 'undefined' || isNativeShell() || !('caches' in window)) return;
   // Throttle: only run once per browser session to avoid startup latency
   const SESSION_KEY = `mm_cache_purge_done_${IS_BETA_BUILD ? 'beta' : 'stable'}`;
   try {
@@ -220,7 +231,7 @@ export async function restoreFromPreUpdateSnapshot(snapshotId?: string): Promise
     if (target.transactions) localStorage.setItem('pwa_finance_transactions', JSON.stringify(target.transactions));
     if (target.settings) localStorage.setItem('pwa_finance_settings', JSON.stringify(target.settings));
     if (target.recurringTransactions) {
-      localStorage.setItem('recurring_transactions', JSON.stringify(target.recurringTransactions));
+      saveRecurringTransactions(target.recurringTransactions);
     }
 
     await saveFullDataToIndexedDB({
@@ -375,6 +386,17 @@ export function getIsUpdateReady(): boolean {
 
 export function initPwaAutoUpdate(onRefreshCallback?: () => void): void {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  // Service Workers are NEVER registered inside native shells (Capacitor / Tauri).
+  if (isNativeShell()) return;
+  // In local Vite dev mode, never register a Service Worker and clear any stale localhost SW
+  // that might otherwise hijack /src/main.tsx requests with cached production HTML.
+  if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.DEV) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+    return;
+  }
 
   try {
     updateServiceWorkerFn = registerSW({

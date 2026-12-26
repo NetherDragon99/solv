@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, RefreshCw, Plus, Trash2, CheckCircle2, Clock, Check, Pause, Play, CalendarClock } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { X, RefreshCw, Plus, Trash2, CheckCircle2, Clock, Check, Pause, Play, CalendarClock, SkipForward, Zap } from 'lucide-react';
+import { useAppData, useAppActions } from '../context/AppContext';
 import { RecurringTransaction } from '../types';
 import { formatNumberWithCommas } from '../utils/formatters';
 import { useLongPress } from '../hooks/useLongPress';
 import { getScheduleSummaryText, getNextNOccurrences } from '../utils/recurring';
+import { loadLocalTombstones } from '../utils/autoBackup';
 
 interface RecurringTransactionsModalProps {
   isOpen: boolean;
@@ -21,6 +22,8 @@ interface RecurringItemRowProps {
   onDelete: (id: string) => void;
   onEdit: (item: RecurringTransaction) => void;
   onToggleAutoProcess: (item: RecurringTransaction) => void;
+  onRunNowSingle: (item: RecurringTransaction) => void;
+  onSkipOccurrence: (ruleId: string, dateStr: string, timeStr: string) => void;
   accountName: string;
   toAccountName?: string;
   currencySymbol: string;
@@ -36,6 +39,8 @@ const RecurringItemRow: React.FC<RecurringItemRowProps> = ({
   onDelete,
   onEdit,
   onToggleAutoProcess,
+  onRunNowSingle,
+  onSkipOccurrence,
   accountName,
   toAccountName,
   currencySymbol,
@@ -44,7 +49,8 @@ const RecurringItemRow: React.FC<RecurringItemRowProps> = ({
   const [showNext5, setShowNext5] = useState<boolean>(false);
   const next5 = useMemo(() => {
     if (!showNext5) return [];
-    return getNextNOccurrences(item, 5, Date.now(), isArabic ? 'ar' : 'en');
+    const tombIds = new Set(Object.keys(loadLocalTombstones()));
+    return getNextNOccurrences(item, 5, Date.now(), isArabic ? 'ar' : 'en', tombIds);
   }, [showNext5, item, isArabic]);
 
   const { handlers } = useLongPress({
@@ -172,6 +178,19 @@ const RecurringItemRow: React.FC<RecurringItemRowProps> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
+              onRunNowSingle(item);
+            }}
+            className="px-2 py-1 rounded-lg text-[10px] bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 font-semibold flex items-center gap-1 transition cursor-pointer"
+            title={isArabic ? 'تنفيذ هذه المعاملة الآن' : 'Execute this rule now'}
+          >
+            <Zap className="w-3 h-3" />
+            <span>{isArabic ? 'نفذ الآن' : 'Run Now'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
               onToggleAutoProcess(item);
             }}
             className={`px-2 py-1 rounded-lg text-[10px] font-semibold flex items-center gap-1 border transition cursor-pointer ${
@@ -242,7 +261,7 @@ const RecurringItemRow: React.FC<RecurringItemRowProps> = ({
             next5.map((occ, idx) => (
               <div
                 key={`${occ.date}_${occ.time}_${idx}`}
-                className="flex items-center justify-between px-2 py-1 rounded-lg bg-zinc-950/80 border border-zinc-800/50 text-xs font-mono gap-2"
+                className="flex items-center justify-between px-2 py-1.5 rounded-lg bg-zinc-950/80 border border-zinc-800/50 text-xs font-mono gap-2"
               >
                 <div className="flex items-center gap-1.5 text-zinc-300 min-w-0 flex-wrap">
                   <span className="w-3.5 h-3.5 rounded-full bg-blue-500/20 text-blue-400 text-[8.5px] font-bold flex items-center justify-center shrink-0">
@@ -251,9 +270,23 @@ const RecurringItemRow: React.FC<RecurringItemRowProps> = ({
                   <span className="font-semibold text-zinc-200">{occ.dayName}</span>
                   <span className="text-zinc-500 text-[10.5px]">{occ.formattedDate}</span>
                 </div>
-                <span className="px-1.5 py-0.2 rounded bg-zinc-900 border border-zinc-700/60 text-[10px] font-bold text-blue-300 shrink-0">
-                  {occ.formattedTime}
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700/60 text-[10px] font-bold text-blue-300">
+                    {occ.formattedTime}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSkipOccurrence(item.id, occ.date, occ.time);
+                    }}
+                    className="px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 font-sans text-[10px] font-bold flex items-center gap-1 transition cursor-pointer active:scale-95"
+                    title={isArabic ? 'تخطي هذا اليوم نهائياً والانتقال للموعد التالي' : 'Skip this occurrence and move to next'}
+                  >
+                    <SkipForward className="w-3 h-3" />
+                    <span>{isArabic ? 'تخطي' : 'Skip'}</span>
+                  </button>
+                </div>
               </div>
             ))
           )}
@@ -266,33 +299,36 @@ const RecurringItemRow: React.FC<RecurringItemRowProps> = ({
 export const RecurringTransactionsModal: React.FC<RecurringTransactionsModalProps> = ({
   isOpen,
   onClose,
-  onOpenAddModal,
 }) => {
+  const { recurringTransactions, settings, accounts } = useAppData();
   const {
-    recurringTransactions,
     updateRecurringTransaction,
     deleteRecurringTransaction,
     processDueRecurring,
     executeManualRecurringRules,
+    skipRecurringOccurrence,
     openAddTxModal,
     openEditRecurringModal,
-    settings,
-    accounts,
-  } = useApp();
+    showConfirm,
+  } = useAppActions();
 
   const isArabic = settings.language === 'ar';
   const [isClosing, setIsClosing] = useState(false);
   const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>([]);
+  const [pendingExecuteRuleIds, setPendingExecuteRuleIds] = useState<string[] | null>(null);
   const isMultiSelect = selectedRuleIds.length > 0;
 
   // Auto-check recurring transactions on modal open
   useEffect(() => {
-    processDueRecurring(false);
-  }, []);
+    if (isOpen) {
+      processDueRecurring(false);
+    }
+  }, [isOpen, processDueRecurring]);
 
   const handleAnimatedClose = () => {
     setIsClosing(true);
     setSelectedRuleIds([]);
+    setPendingExecuteRuleIds(null);
     setTimeout(() => {
       setIsClosing(false);
       onClose();
@@ -319,19 +355,27 @@ export const RecurringTransactionsModal: React.FC<RecurringTransactionsModalProp
     }
   };
 
-  const handleProcessNow = () => {
+  const handleConfirmExecuteChoice = (mode: 'early' | 'extra') => {
+    if (!pendingExecuteRuleIds || pendingExecuteRuleIds.length === 0) return;
+    executeManualRecurringRules(pendingExecuteRuleIds, mode);
+    setPendingExecuteRuleIds(null);
+    setSelectedRuleIds([]);
+  };
+
+  const handleProcessNow = async () => {
     if (selectedRuleIds.length > 0) {
-      // Execute ONLY the selected rules without altering their future schedule
-      executeManualRecurringRules(selectedRuleIds);
-      setSelectedRuleIds([]);
-    } else {
-      // Prompt user with confirmation before processing all active rules
-      const message = isArabic
-        ? 'تنفيذ جميع القواعد النشطة الآن؟'
-        : 'Process all active rules now?';
-      if (window.confirm(message)) {
-        processDueRecurring(true);
-      }
+      setPendingExecuteRuleIds([...selectedRuleIds]);
+      return;
+    }
+    const ok = await showConfirm({
+      title: isArabic ? 'ترحيل المعاملات المستحقة' : 'Process Due Recurring Rules',
+      message: isArabic
+        ? 'فحص وترحيل جميع المعاملات المتكررة المستحقة حتى هذه اللحظة؟'
+        : 'Check and process all active recurring rules that are due right now?',
+      confirmText: isArabic ? 'ترحيل الآن' : 'Process Now',
+    });
+    if (ok) {
+      processDueRecurring(true);
     }
   };
 
@@ -427,6 +471,8 @@ export const RecurringTransactionsModal: React.FC<RecurringTransactionsModalProp
                 onDelete={deleteRecurringTransaction}
                 onEdit={handleEditRule}
                 onToggleAutoProcess={handleToggleAutoProcess}
+                onRunNowSingle={(rule) => setPendingExecuteRuleIds([rule.id])}
+                onSkipOccurrence={skipRecurringOccurrence}
                 accountName={getAccountName(item.accountId)}
                 toAccountName={item.toAccountId ? getAccountName(item.toAccountId) : undefined}
                 currencySymbol={settings.currencySymbol || '£'}
@@ -471,6 +517,81 @@ export const RecurringTransactionsModal: React.FC<RecurringTransactionsModalProp
           </button>
         </div>
       </div>
+
+      {/* Execute Now Mode Choice Sheet (Early Current Cycle vs Extra One-Off Run) */}
+      {pendingExecuteRuleIds && pendingExecuteRuleIds.length > 0 && (
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            setPendingExecuteRuleIds(null);
+          }}
+          className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            dir={isArabic ? 'rtl' : 'ltr'}
+            className="w-full max-w-sm rounded-[22px] bg-[var(--bg-secondary)] border border-[var(--border-strong)] shadow-2xl p-4 space-y-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                <Zap className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h4 className="text-sm font-extrabold text-[var(--text-primary)]">
+                  {isArabic ? 'طريقة التنفيذ الآن' : 'How would you like to run this?'}
+                </h4>
+                <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
+                  {isArabic
+                    ? `اختر هل تريد تقديم الدورة الحالية (${pendingExecuteRuleIds.length}) أم تسجيل تنفيذ إضافي.`
+                    : `Choose whether to run the current cycle early (${pendingExecuteRuleIds.length}) or log an extra occurrence.`}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={() => handleConfirmExecuteChoice('early')}
+                className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold text-start cursor-pointer active:scale-[0.98] transition-colors"
+              >
+                <div>
+                  {isArabic ? 'تنفيذ الدورة الحالية بدري (موصى به)' : 'Execute Current Cycle Early (Recommended)'}
+                </div>
+                <div className="text-[10px] font-medium opacity-90 mt-0.5">
+                  {isArabic
+                    ? 'يسجّل المعاملة الآن ويُرحّل الجدول للدورة القادمة حتى لا تتكرر في ميعادها الأساسي'
+                    : 'Logs now and advances to the next cycle so it will not double-run at its scheduled time'}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleConfirmExecuteChoice('extra')}
+                className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl bg-[var(--bg-tertiary)] hover:bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-extrabold text-start cursor-pointer active:scale-[0.98] transition-colors"
+              >
+                <div>
+                  {isArabic ? 'تنفيذ إضافي بدون إلغاء الميعاد الأساسي' : 'Extra Run (Keep Scheduled Time)'}
+                </div>
+                <div className="text-[10px] text-[var(--text-secondary)] font-medium mt-0.5">
+                  {isArabic
+                    ? 'يسجّل معاملة إضافية الآن وتبقى الدورة المجدولة كما هي في ميعادها'
+                    : 'Logs an extra transaction now while keeping the upcoming scheduled time active'}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPendingExecuteRuleIds(null)}
+                className="w-full min-h-[44px] rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] cursor-pointer transition-colors"
+              >
+                {isArabic ? 'إلغاء' : 'Cancel'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

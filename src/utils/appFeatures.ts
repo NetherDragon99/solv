@@ -19,6 +19,525 @@ export function getReleaseNotesForChannel(
 
 export const APP_RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.4.0',
+    isBeta: false,
+    releaseDate: 'December 26, 2026',
+    title: {
+      en: 'Version 2.4.0: Standalone Android App, Debts Tracker & Smarter Everyday Finance',
+      ar: 'إصدار 2.4.0 الرسمي: تطبيق أندرويد المستقل، نظام الدائن والمدين، وتطوير شامل للتجربة',
+    },
+    highlights: {
+      en: [
+        'Standalone Android App & Automatic In-App Updates: Install solv as a full standalone Android app with smooth Google Sign-In, silent background updates, one-tap app upgrades, and a smart Download window that picks the best option for your device.',
+        'Android Bank Messages, Notifications & Optional Floating Popup: On the Android app, read recent SMS and bank or wallet notifications, review multiple detected transactions one by one or in bulk (Select, Accept All, Reject All), and optionally enable a floating popup outside the app to add or edit incoming transactions in one tap.',
+        'Full Debts & Credits Tracker: Record money you lent or borrowed in any transaction or transfer (including splitting across multiple people), repay debts in your chosen priority order, multi-select or swipe to cancel with 5-second Undo, and clear trivial leftover remainders easily.',
+        'Upgraded Smart Camera & Accurate Market Pricing: Control 3-mode camera flash, snap multiple items or use Basket mode with live step-by-step progress and instant cancel, launch the camera right inside Add or Edit Transaction, convert scanned items straight into a Split Bill, and get accurate single-item Egyptian retail prices with faster cloud reading and smooth camera startup.',
+        'Smarter Recurring Transactions: Running a recurring item early now lets you choose between fulfilling the current cycle early (preventing duplicate runs) or logging an extra run, skip any upcoming date right from the Next 5 list, and access all recurring rules when editing any transaction.',
+        'Smarter Budget Control & New Deficit Recovery Sheet: Assign any Transfer to Savings, Fixed Obligations, Outings, One-Off, or Normal Transfer, link category Expected Spend directly to Smart Budget, and fix deficits using a clean new sheet with live daily previews and custom split options.',
+        'Clearer, Redesigned Transfer Cards: Transfer cards now stand out immediately with a full-size transfer icon, distinct blue tone and side accent stripe in Light and Dark modes, and a clean From-to-To route bar showing both account names clearly even on small phones.',
+        'Instant Offline Bills & Real Mobile Sharing: Open Bill Split reliably anytime online or offline, convert any expense into a bill in one tap, sync and permanently delete bills across devices, share real public links from mobile, and save, copy, or share receipt images straight to your phone Gallery and apps.',
+        'Desktop Experience, Complete Backups & Self-Repair: Scroll horizontal bars and switch tabs smoothly with the mouse wheel on desktop, preserve custom account and category order in cloud and local backups, rebuild balances or budgets anytime with the one-tap Repair tool in Settings, and enjoy faster, more reliable startup.',
+      ],
+      ar: [
+        'تطبيق أندرويد المستقل والتحديث التلقائي من الداخل: ثبّت solv كتطبيق أندرويد مستقل بالكامل مع تسجيل دخول سلس بحساب جوجل وتحديثات داخلية صامتة في الخلفية وترقية بضغطة واحدة، ونافذة تحميل ذكية تختار أنسب نسخة لجهازك.',
+        'قراءة رسائل وإشعارات البنوك والمحافظ على أندرويد مع نافذة عائمة اختيارية: اقرأ أحدث رسائل SMS وإشعارات التطبيقات المالية من تطبيق أندرويد، وراجع المعاملات واحدة واحدة أو بالتحديد الجماعي (قبول أو رفض الكل)، ومع خيار تفعيل نافذة عائمة من خارج التطبيق لإضافة المعاملة فوراً أول ما توصل.',
+        'نظام الدائن والمدين الكامل: سجّل الفلوس اللي ليك أو عليك داخل أي معاملة أو تحويل (حتى لأكثر من شخص في نفس المعاملة)، وسدّد الديون بالترتيب اللي تحدده، مع التحديد المتعدد أو السحب للإلغاء وتراجع خلال 5 ثواني وتصفير البواقي البسيطة بسهولة.',
+        'تطوير شامل للكاميرا الذكية ودقة أسعار السوق: فلاش بـ 3 أوضاع، وتصوير أكثر من منتج أو وضع السلة مع متابعة حية للخطوات وزر إلغاء فوري، وفتح الكاميرا من داخل شاشة المعاملة وتحويل المنتجات الممسوحة لفاتورة، مع جلب أدق لأسعار القطعة الواحدة في السوق المصري وفتح أسرع وأنعم للكاميرا.',
+        'تحكم أذكى في المعاملات المتكررة: لما تدوس "نفذ الآن" قبل الميعاد تقدر تختار تنفيذ الدورة الحالية بدري (عشان ما تتكررش تاني في وقتها) أو تنفيذ إضافي، مع زر "تخطي" مباشر جنب كل موعد في قائمة الـ 5 القادمة، وإتاحة كل إعدادات التكرار عند تعديل أي معاملة.',
+        'تحكم أدق في الميزانية الذكية وشاشة علاج العجز الجديدة: اختار بوضوح نوع أي تحويل (عادي، تحويش، التزامات ثابتة، مرة واحدة، أو خروجات)، واربط الإنفاق المتوقع للفئات مباشرة بالميزانية، وعالج أي عجز من شاشة جديدة فيها معاينة فورية لليومية وتوزيع مخصص.',
+        'تصميم جديد وأوضح لكروت التحويلات: كارت التحويل بقى واضح فوراً وسط المعاملات بأيقونة كبيرة ودرجة لون أزرق مميزة وخط جانبي في الوضع الليلي والنهاري، مع شريط مسار أنيق يعرض الحساب المحوّل منه وإليه بوضوح حتى على الشاشات الصغيرة.',
+        'فواتير فورية أوفلاين ومشاركة حقيقية على الموبايل: فتح صفحة تقسيم الفواتير فوراً مع نت أو أوفلاين، وتحويل أي مصروف لفاتورة بضغطة واحدة، ومزامنة وحذف نهائي للفواتير، مع روابط مشاركة حقيقية من تطبيق الموبايل وحفظ صور الفواتير في معرض الصور ومشاركتها ونسخها مباشرة.',
+        'تحسينات الكمبيوتر والباكاب الشامل وأداة الإصلاح: تمرير القوائم الأفقية والتنقل بين الصفحات ببكرة الماوس على الكمبيوتر، وحفظ ترتيب الحسابات والفئات بالكامل في النسخ الاحتياطي، وزر إصلاح سريع في الإعدادات لإعادة ضبط الأرصدة والديون والميزانية، مع تشغيل أسرع وأكثر استقراراً.',
+      ],
+    },
+  },
+  {
+    version: '2.3.23',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 25, 2026',
+    title: {
+      en: 'Beta v2.3.23: Cleaner, More Compact Transfer Cards',
+      ar: 'بيتا v2.3.23: كروت تحويلات أنضف وأخف بدون تفاصيل رصيد زائدة',
+    },
+    highlights: {
+      en: [
+        'Cleaner Transfer Cards in the List: Removed the extra before-and-after balance strip from the outside of transfer cards so each card stays compact with its bold transfer icon and clear From-to-To route (full balance details remain one tap away inside transaction details).',
+      ],
+      ar: [
+        'كروت تحويلات أنضف وأبسط في القائمة: شيلنا سطر الرصيد قبل وبعد من برة كارت التحويل عشان الكارت يبقى خفيف ومرتّب بالأيقونة الكبيرة وتحتها الحساب المحوّل منه وإليه بس (وتقدر دايماً تشوف تفاصيل الرصيد قبل وبعد لما تضغط على المعاملة).',
+      ],
+    },
+  },
+  {
+    version: '2.3.22',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 25, 2026',
+    title: {
+      en: 'Beta v2.3.22: Faster, More Reliable App Startup',
+      ar: 'بيتا v2.3.22: تشغيل أسرع وأكثر استقراراً للتطبيق',
+    },
+    highlights: {
+      en: [
+        'Smoother Startup Without False Error Screens: Fixed a startup redirect and asset loading hiccup that could show a false startup error screen when opening the app, so solv opens reliably right away.',
+      ],
+      ar: [
+        'تشغيل أسرع بدون رسائل خطأ وهمية: صلحنا مشكلة كانت ممكن تظهر رسالة تعذر بدء التشغيل أو تسبب إعادة توجيه غلط وقت فتح التطبيق، عشان solv يفتح معاك فوراً بثبات.',
+      ],
+    },
+  },
+  {
+    version: '2.3.21',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 25, 2026',
+    title: {
+      en: 'Beta v2.3.21: Clearer, Redesigned Transfer Cards',
+      ar: 'بيتا v2.3.21: تصميم جديد وأوضح لكروت التحويلات بين الحسابات',
+    },
+    highlights: {
+      en: [
+        'Redesigned Transfer Cards That Stand Out Immediately: Transfer cards now feature a full-size transfer icon matching your expense and income cards, a distinct cool blue card tone and side accent stripe in both Dark and Light modes, and a dedicated From-to-To route bar so both account names stay clearly visible even on small screens.',
+      ],
+      ar: [
+        'تصميم جديد وأوضح لكروت التحويلات: كارت التحويل بقى ليه أيقونة كبيرة بنفس حجم أيقونات المصروفات والدخل عشان يبان فوراً وسط المعاملات، مع درجة لون أزرق مميزة وخط جانبي واضح في الوضع الليلي والنهاري، وشريط مسار واضح بيعرض اسم الحساب المحوّل منه وإليه بالكامل حتى على شاشات الموبايل الصغيرة.',
+      ],
+    },
+  },
+  {
+    version: '2.3.20',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 24, 2026',
+    title: {
+      en: 'Beta v2.3.20: Smarter Recurring Controls, Native Android Invoice Sharing & Smooth Camera Startup',
+      ar: 'بيتا v2.3.20: تحكم أذكى في المعاملات المتكررة + حفظ ومشاركة الفواتير على أندرويد وكاميرا أنعم',
+    },
+    highlights: {
+      en: [
+        'Smarter Recurring Transactions: Running a recurring item early now lets you choose between running the current cycle early (so it will not double-run at its scheduled time) or logging an extra run, and you can skip any single upcoming date right from the Next 5 list.',
+        'Real Shareable Links & Native Receipt Saving on Android: Bill Split and shared account links sent from the mobile app now always open as real public links, and you can save invoice images straight to your Gallery, copy them, share them directly to WhatsApp and other apps, and export backups to Downloads.',
+        'Android Device Messages, Bank Notifications & Optional Floating Popup: Read recent SMS and bank/wallet notifications right on Android, choose automatic or watched-sender processing, review multiple transactions one by one or with Select / Accept All / Reject All, and optionally turn on a floating popup outside the app to add or edit incoming transactions in one tap (hidden on Web where browsers cannot read device messages).',
+        'Clean Camera Startup & Smoother In-App Updates: Removed the brief white camera screen while the camera opens, added live progress when upgrading the Android app with a clear update badge in the side menu, and cleaned up unused files across the app for snappier performance.',
+      ],
+      ar: [
+        'تحكم أدق في المعاملات المتكررة: دلوقتي لما تدوس "نفذ الآن" قبل الميعاد تقدر تختار تنفيذ الدورة الحالية بدري (عشان ما تتكررش تاني في ميعادها الأساسي) أو تنفيذ إضافي، وكمان بقى فيه زر "تخطي" مباشر جنب كل موعد في قائمة الـ 5 القادمة عشان تلغي يوم معين بضغطة واحدة.',
+        'روابط مشاركة شغالة 100% وحفظ صور الفواتير في معرض الصور على أندرويد: أي لينك فاتورة أو حساب مشترك بتبعته من تطبيق الموبايل بقى رابط حقيقي شغال للكل، وكمان تحميل صورة الفاتورة بيحفظها مباشرة في معرض الصور، والمشاركة والنسخ وتصدير النسخة الاحتياطية بقوا شغالين بسلاسة من داخل التطبيق.',
+        'قراءة رسائل وإشعارات البنوك والمحافظ على أندرويد + نافذة عائمة اختيارية: بقى تقدر على تطبيق أندرويد تقرأ أحدث رسائل SMS وإشعارات التطبيقات المالية وتتحكم في المعالجة التلقائية، وتراجع المعاملات واحدة واحدة أو بالتحديد أو قبول/رفض الكل، وكمان تقدر تفعّل نافذة عائمة من خارج التطبيق تسألك تضيف المعاملة فوراً أول ما توصل (وتم إخفاؤها من نسخة الويب لعدم دعم المتصفحات لها).',
+        'فتح أنعم للكاميرا وتحديث أوضح للتطبيق: شيلنا شاشة الكاميرا البيضاء اللي كانت بتظهر ثواني قبل ما الكاميرا تفتح وخليناها تفتح بسلاسة، وضيفنا شريط تقدم مباشر لتحديث التطبيق مع تنبيه واضح في القائمة الجانبية، وتنضيف شامل للتطبيق عشان يبقى أسرع وأخف.',
+      ],
+    },
+  },
+  {
+    version: '2.3.19',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 7, 2026',
+    title: {
+      en: 'Beta v2.3.19: 5 Smart Budget Transfer Choices & Silent Internal Android Updates',
+      ar: 'بيتا v2.3.19: اختيار نوع التحويل وربطه بالسمارت بادجت + تحديث داخلي صامت لأندرويد',
+    },
+    highlights: {
+      en: [
+        'Choose Any Smart Budget Pool for Transfers: When creating or editing a Transfer, pick between Normal Transfer, Savings, Fixed Obligations, One-Off, or Outings—directly linked to Smart Budget progress, live impact previews, and filters.',
+        'Silent Background Android Updates with Update Now Button: Regular updates now download quietly in the background without rebuilding or downloading a whole new Android file—simply tap Update Now when ready (or let it apply automatically next time you open solv), and Check & Refresh in the sidebar checks internal updates directly.',
+      ],
+      ar: [
+        'تحديد نوع التحويل وربطه بالسمارت بادجت: دلوقتي وإنت بتعمل أو تعدّل أي تحويل تقدر تختار بوضوح بين (تحويل عادي • تحويش/ادخار • التزامات ثابتة • مرة واحدة • خروجات)، وكل اختيار بيسمّع فوراً في السمارت بادجت وتحليل الأثر والفلاتر.',
+        'تحديث داخلي صامت لأندرويد بدون ملف جديد كل مرة: التحديثات العادية بقت تتحمّل في الخلفية بهدوء ويظهرلك إشعار فيه زرار "تحديث الآن" (ولو تجاهلته بيتطبق تلقائياً أول ما تفتح التطبيق تاني)، وكمان زرار "فحص وتحديث" في القائمة الجانبية بقى يفحص ويطبّق التحديث الداخلي مباشرة.',
+      ],
+    },
+  },
+  {
+    version: '2.3.18',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 5, 2026',
+    title: {
+      en: 'Beta v2.3.18: Always Serve the Highest Latest Android Release Version',
+      ar: 'بيتا v2.3.18: ضمان تحميل أحدث وأعلى إصدار دائماً على أندرويد',
+    },
+    highlights: {
+      en: [
+        'Latest Version Selection Fix: The Download window and in-app updater now always pick the highest version number available so you never get offered an older Android file.',
+      ],
+      ar: [
+        'إصلاح اختيار أحدث إصدار: نافذة التحميل ونظام التحديث التلقائي بقوا دايماً يختاروا أعلى رقم إصدار متاح عشان عمره ما يعرضلك نسخة أندرويد قديمة تاني.',
+      ],
+    },
+  },
+  {
+    version: '2.3.17',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 5, 2026',
+    title: {
+      en: 'Beta v2.3.17: Automatic In-App Updates for Android & Instant Release Publishing',
+      ar: 'بيتا v2.3.17: التحديث التلقائي المباشر من داخل تطبيق أندرويد ونشر فوري للإصدارات',
+    },
+    highlights: {
+      en: [
+        'Automatic In-App Updates on Android: When Auto-Update is turned on inside the standalone Android app, everyday improvements now download and apply silently inside the app with built-in rollback protection—no manual re-downloading needed.',
+        'One-Tap Direct App Upgrades: Whenever a bigger Android upgrade is published, the app downloads and verifies it directly inside solv and opens the one-tap Update prompt for you automatically.',
+      ],
+      ar: [
+        'التحديث التلقائي المباشر جوه تطبيق أندرويد: لما خيار التحديث التلقائي يكون شغّال في تطبيق أندرويد المستقل، التحديثات اليومية دلوقتي بتنزل وتتطبق تلقائياً من جوه التطبيق مع حماية تلقائية ضد أي تعطل بدون ما تحتاج تحمّل الملف بنفسك كل مرة.',
+        'ترقية فورية بضغطة واحدة للإصدارات الكبيرة: لو فيه تحديث كبير لتطبيق أندرويد، التطبيق بيحمّله ويتحقق من سلامته من جوه solv ويفتحلك شاشة التحديث بضغطة واحدة تلقائياً.',
+      ],
+    },
+  },
+  {
+    version: '2.3.16',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 5, 2026',
+    title: {
+      en: 'Beta v2.3.16: Smooth Google Sign-In on Android App & Focused Android + Web App Downloads',
+      ar: 'بيتا v2.3.16: تسجيل دخول سلس بحساب جوجل على تطبيق أندرويد + تبسيط التحميل لأندرويد والويب',
+    },
+    highlights: {
+      en: [
+        'Seamless Google Sign-In on Android: Signing into your account inside the standalone Android app now opens your phone’s native Google account picker directly—no browser errors or dead-end tabs.',
+        'Focused Android App & Light Web App Downloads: Android phones offer both the full standalone app and the lightweight web app, while computers and iPhones go straight to instant lightweight app installation for faster, lighter updates.',
+      ],
+      ar: [
+        'تسجيل دخول جوجل بسلاسة على تطبيق أندرويد: دلوقتي لما تسجل دخولك بحسابك من جوه تطبيق أندرويد المستقل بيفتحلك اختيار حساب جوجل الأصلي بتاع الموبايل مباشرة بدون أي رسائل خطأ أو فتح للمتصفح.',
+        'تبسيط التحميل والتركيز على أندرويد والنسخة الخفيفة: على موبايلات أندرويد بتختار بين التطبيق المستقل الكامل أو النسخة الخفيفة، وعلى الكمبيوتر والآيفون التثبيت بقى مباشر وسريع بالنسخة الخفيفة بدون ملفات تقيلة.',
+      ],
+    },
+  },
+  {
+    version: '2.3.15',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 5, 2026',
+    title: {
+      en: 'Beta v2.3.15: Android Startup Fix + Standalone Apps for Windows, macOS & Linux',
+      ar: 'بيتا v2.3.15: إصلاح فتح تطبيق أندرويد + دعم التطبيق المستقل لويندوز وماك ولينكس',
+    },
+    highlights: {
+      en: [
+        'Fixed Android App Launch Crash: Resolved the startup error on Android phones so the standalone app opens smoothly and handles your phone back button reliably.',
+        'Standalone Desktop Apps for Windows, macOS & Linux: You can now download dedicated installers for Windows, macOS, and Linux right from the Download window—completely independent from any browser, with tray support and offline access.',
+      ],
+      ar: [
+        'إصلاح خطأ فتح تطبيق أندرويد: تم حل المشكلة التي كانت تظهر عند تشغيل تطبيق أندرويد المستقل ليفتح بسلاسة تامة مع عمل زرار الرجوع بشكل سليم.',
+        'تطبيق مستقل لويندوز وماك ولينكس: دلوقتي تقدر تحمّل ملف التطبيق الكامل لأنظمة Windows و macOS و Linux مباشرة من نافذة التحميل، شغّال لوحده تماماً بدون أي متصفح مع أيقونة في شريط المهام وعمل كامل أوفلاين.',
+      ],
+    },
+  },
+  {
+    version: '2.3.14',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 4, 2026',
+    title: {
+      en: 'Beta v2.3.14: Smart Download Picker (Full App vs Light Web App) & Standalone Android Foundation',
+      ar: 'بيتا v2.3.14: نافذة اختيار التحميل الذكية (ملف تطبيق كامل أو نسخة ويب خفيفة) وتأسيس تطبيق أندرويد المستقل',
+    },
+    highlights: {
+      en: [
+        'Choose How You Install: Tapping Download now opens a clean picker letting you choose between the full standalone app file for your device or the lightweight web app, with exact file sizes and quick install steps.',
+        'Browser & Device Smart Detection: Automatically detects your device, protects you when opening links inside chat apps like WhatsApp or Facebook, and lets you browse installers for other devices anytime.',
+        'Standalone Android App Ready: Built the dedicated offline Android app foundation so you can install Beta right alongside the official release with native back-button handling and zero browser dependency.',
+      ],
+      ar: [
+        'اختيار طريقة التحميل بحرية: زرار التحميل دلوقتي بيفتحلك شاشة واضحة تختار منها بين تحميل ملف التطبيق المستقل الكامل لجهازك أو تثبيت نسخة الويب الخفيفة، مع حجم الملف وخطوات التثبيت.',
+        'اكتشاف ذكي لجهازك والمتصفح: التطبيق بيعرف نوع جهازك تلقائياً، وبينبّهك لو فاتح الرابط من جوه واتساب أو فيسبوك مع زرار نسخ سريع، وكمان تقدر تختار نسخة أي جهاز تاني من نفس الشاشة.',
+        'تأسيس تطبيق أندرويد المستقل بالكامل: تم تجهيز النسخة المستقلة لأندرويد بحيث تشتغل بدون أي متصفح وتشتغل أوفلاين وتقدر تثبت نسخة البيتا جنب النسخة الرسمية بسهولة مع دعم كامل لزر الرجوع.',
+      ],
+    },
+  },
+  {
+    version: '2.3.13',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 4, 2026',
+    title: {
+      en: 'Beta v2.3.13: Instant Bill Sync, Convert Any Expense to a Bill & Cancelable Camera Scans',
+      ar: 'بيتا v2.3.13: مزامنة فورية للفواتير + تحويل أي مصروف لفاتورة + زر إلغاء أثناء تصوير المنتجات',
+    },
+    highlights: {
+      en: [
+        'Reliable Cloud Sync & Permanent Bill Deletion: Saved bills, friends, and groups now stay synced across your devices automatically, and once you delete a bill it stays gone permanently and never returns when you reopen the app.',
+        'Convert Any Expense to a Bill: Every expense now includes a Convert to Bill switch that reveals a quick button to jump straight into the Bill Split page with the item pre-filled for adding people and sharing.',
+        'Cancel & Retake Anytime While Scanning: While the camera is analyzing a photo, tap Cancel & Retake to stop the scan and shoot again immediately—and pressing your phone Back button cancels the active scan first before closing the camera.',
+      ],
+      ar: [
+        'مزامنة فورية ومسح نهائي للفواتير: صفحة الفواتير والأصدقاء والمجموعات بقت تتزامن تلقائياً أول بأول على حسابك، وأي فاتورة تمسحها بتتمسح نهائياً ومستحيل ترجع تاني لما تقفل التطبيق وتفتحه.',
+        'تحويل أي مصروف لفاتورة بضغطة واحدة: في خيارات أي معاملة مصروف دلوقتي تقدر تفعّل اختيار "تحويل المعاملة لفاتورة" وهيظهرلك زرار يفتحلك صفحة الفاتورة فوراً عشان تقسّمها وتتحكم فيها براحتك.',
+        'إلغاء المسح وإعادة التصوير بالكاميرا: أثناء ما الصورة بتتحلل، تقدر تدوس على زرار "إلغاء وإعادة التصوير" عشان توقف البحث وتصور تاني فوراً، ولو دوست زرار الرجوع في الموبايل بيلغي التحليل الأول قبل ما يخرج من الكاميرا.',
+      ],
+    },
+  },
+  {
+    version: '2.3.12',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 4, 2026',
+    title: {
+      en: 'Beta v2.3.12: Accurate Savings Transfers, New Deficit Recovery Sheet, Live Camera Steps & Kiosk Pricing',
+      ar: 'بيتا v2.3.12: دقة تحويلات الادخار + شاشة علاج العجز الجديدة + متابعة حية لتصوير المنتجات وأسعار الكشك',
+    },
+    highlights: {
+      en: [
+        'Your Choice Always Wins in Smart Budget: Budget tracking now strictly follows the bucket or savings toggle you choose inside each transaction—so moving money between your linked accounts never wipes out your Savings progress or causes a phantom deficit, and the reserved obligations card now breaks down each pool clearly.',
+        'Redesigned Theme-Native Deficit Recovery Sheet: Tapping Fix Deficit now opens a dedicated clean sheet matching Light and Dark modes, with clear cause details, live Before vs After daily previews, and a Custom Mix option to balance Savings, Outings, and Bills your way.',
+        'Live Step-by-Step Camera Progress: Scanning a photo or barcode now shows live progress stages and lists recognized items and prices as they arrive.',
+        'Realistic Prices for Small Kiosk Items: Pocket and mini pull tissue packs and everyday kiosk items now reject inflated online multi-pack bundles and large boxes to show everyday prices (~3–10 EGP instead of 44 EGP).',
+      ],
+      ar: [
+        'اختيارك في المعاملة هو الأساس في الميزانية الذكية: الميزانية بقت تعتمد أولاً على الاختيار اللي حدّدته في المعاملة نفسها، والتحويل العادي بين حساباتك المربوطة مش هيصفّر هدف الادخار أو يعمل عجز وهمي، مع تفصيل واضح للمبلغ المحجوز (ادخار / فواتير).',
+        'تصميم جديد كلياً لعلاج العجز متوافق مع الثيم: زرار "عالج العجز" بقى يفتح صفحة فرعية أنيقة بتوضحلك سبب الفارق ومعاينة فورية لليومية قبل وبعد، مع خيار "توزيع مخصص" تقسّم بيه الفارق براحتك بين الادخار والخروجات والفواتير.',
+        'متابعة حية أثناء تصوير المنتجات: بدل الانتظار على شريط ثابت، الكاميرا بقت تعرضلك نسبة التقدم وكل خطوة والمنتجات والأسعار اللي اتعرفت عليها أول بأول لحد ما تخلص 100%.',
+        'أسعار واقعية للمنتجات الصغيرة والأكشاك: باكو المناديل الصغير وسلع الكشك اليومية بقت تستبعد عروض العبوات المتعددة والكراتين الأونلاين عشان يظهرلك السعر الطبيعي الحقيقي.',
+      ],
+    },
+  },
+  {
+    version: '2.3.11',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 4, 2026',
+    title: {
+      en: 'Beta v2.3.11: Faster Cloud Photo & Receipt Reading Across All 4 Verified Engines',
+      ar: 'بيتا v2.3.11: تصوير وقراءة فواتير أسرع عبر كل المحركات السحابية الموثّقة',
+    },
+    highlights: {
+      en: [
+        'Instant Cloud Response with Zero Retired Engines: Removed older retired photo engines and prioritized the fastest live-verified cloud readers so product and receipt scans return results much quicker.',
+        'All 4 Cloud Backup Layers Active: Primary and backup cloud photo engines are tuned and ordered by real-world speed so scanning keeps working smoothly even during heavy traffic.',
+      ],
+      ar: [
+        'استجابة أسرع بدون انتظار محركات قديمة: تم إزالة المحركات القديمة المتوقفة وترتيب أسرع المحركات السحابية النشطة أولاً عشان تصوير المنتجات والفواتير يرجّعلك النتيجة أسرع بكتير.',
+        'تفعيل كل طبقات التحليل الاحتياطية: الأربعة محركات السحابية بقوا مرتّبين حسب السرعة الفعلية عشان التصوير يفضل شغال بسلاسة حتى في أوقات الضغط.',
+      ],
+    },
+  },
+  {
+    version: '2.3.10',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 4, 2026',
+    title: {
+      en: 'Beta v2.3.10: Sharper Single-Item Price Filtering & Refreshed Cloud Photo Engines',
+      ar: 'بيتا v2.3.10: فلترة أدق لأسعار القطعة الواحدة وتحديث محركات التصوير السحابية',
+    },
+    highlights: {
+      en: [
+        'Stricter Arabic Multi-Pack Filtering: Scanning a single grocery item (such as a 1L milk carton) now cleanly skips Arabic multi-pack and wholesale listings so you always see the true everyday single-item price.',
+        'Upgraded Cloud Photo Backup Engines: Refreshed the cloud backup photo-reading models with automatic live model discovery so scanning stays fast and reliable even during peak hours.',
+      ],
+      ar: [
+        'فلترة أدق للعبوات المتعددة بالعربي: لما تصوّر قطعة واحدة (زي لتر لبن)، التطبيق بقى يستبعد عروض "عبوة متعددة" والكراتين بالعربي بدقة أعلى عشان يجيبلك سعر القطعة الواحدة الحقيقي.',
+        'تحديث محركات التحليل الاحتياطية: تم تحديث محركات قراءة الصور والفواتير على السحابة مع اكتشاف تلقائي لأحدث النماذج المجانية المتاحة عشان التصوير يفضل شغال بسلاسة بدون توقف.',
+      ],
+    },
+  },
+  {
+    version: '2.3.9',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 3, 2026',
+    title: {
+      en: 'Beta v2.3.9: Debt Multi-Cancel & Undo + Tiny Remainder Cleanup + Transfer Menus & Fast Cloud Camera',
+      ar: 'بيتا v2.3.9: تحديد ومسح الديون مع التراجع + تصفير البواقي البسيطة + تحسين منيو التحويلات + كاميرا سحابية أسرع',
+    },
+    highlights: {
+      en: [
+        'Debts Multi-Select, Swipe & 5s Undo: Long-press or tap Select in Debts & Credits to cancel one or multiple debts without altering your account balance—or swipe sideways on any debt card—complete with a 5-second Undo bar.',
+        'Settlement Cap & Tiny Remainder Cleanup: Selecting people to settle stops once your entered amount is covered, and any trivial leftover debt balance pops up asking if you want to clear and close it.',
+        'Spacious Transfer Account Menus: Opening From/To accounts during a Transfer now opens wide, clear rows with icons and live balances matching Income and Expense.',
+        'Faster Cloud Photo & Price Scanning: Product and receipt scanning now runs through a faster cloud service with multiple backup engines and zero battery or processor load on your phone.',
+      ],
+      ar: [
+        'تحديد ومسح الديون مع شريط تراجع 5 ثواني: تقدر تضغط مطوّلاً أو تختار "تحديد متعدد" في صفحة الديون وتلغي دين أو أكتر (أو تسحب الكارت بالجنب) مع بقاء رصيد حسابك كما هو وإتاحة التراجع لمدة 5 ثواني.',
+        'حد ذكي لتسديد الديون وتصفير البواقي البسيطة: تحديد الأشخاص بيقف تلقائياً أول ما المبلغ يتغطى مع تنبيه بسيط، ولو اتبقى مبلغ عبيط التطبيق هيسألك لو حابب تشيله وتقفل الدين.',
+        'توسيع منيو الحسابات في التحويلات: قوائم اختيار "من حساب" و"إلى حساب" بقت عريضة ومريحة وتعرض الأيقونات والأرصدة بوضوح.',
+        'تصوير وتحليل سحابي أسرع بدون حمل على الموبايل: مسح المنتجات والفواتير بقى يشتغل بالكامل على السحابة بالتبديل بين أكتر من محرك مجاني بدون ما يقف على رصيد واحد أو يستهلك بطارية موبايلك.',
+      ],
+    },
+  },
+  {
+    version: '2.3.8',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 1, 2026',
+    title: {
+      en: 'Beta v2.3.8: Instant In-Transaction Camera + Single-Item vs Offer Pricing + Working Bill Conversion',
+      ar: 'بيتا v2.3.8: تشغيل الكاميرا من داخل المعاملة + دقة سعر القطعة الواحدة والبرفانات + تفعيل التحويل لفاتورة',
+    },
+    highlights: {
+      en: [
+        'Camera Inside Transactions Fixed: Capturing a photo or picking one from your gallery inside Add/Edit Transaction now processes cleanly and fills the transaction without ever closing the window.',
+        'True Normal Single-Item Pricing: Scanning one single item now ignores wholesale boxes, multi-item cartons, temporary promo offers, and cheap knockoff/body-mist perfume listings—while still pricing packs or offers accurately when you actually scan a full pack or bundle. Added a one-tap "Re-check price" button and automatically cleared old unconfirmed price guesses.',
+        'Convert Scans to Bill Fixed: Tapping "Convert to Bill" with multiple scanned items now pops up cleanly every time, even when you already have an open bill draft.',
+      ],
+      ar: [
+        'إصلاح فتح الكاميرا من داخل صفحة المعاملة: التقاط صورة أو اختيار صورة من المعرض من جوا المعاملة بقى يشتغل بسلاسة ويرجع بالسعر والبيانات للمعاملة بدون ما يقفل الصفحة.',
+        'تسعير أدق للقطعة الواحدة والعطور الأصلية: لو صورت منتج واحد، التطبيق بيتجاهل أسعار الكراتين المجمعة والعروض المؤقتة ونسخ الكوبي والبادي ميست، ويجيب السعر الطبيعي للقطعة الواحدة (أو سعر الباكدج/العرض لو فعلاً صورت علبة كاملة أو عرض). مع زر "إعادة بحث السعر" وتصفير التخمينات القديمة غير المؤكدة.',
+        'إصلاح زر التحويل لفاتورة (Convert to Bill): عند تصوير أكتر من منتج والضغط على تحويل لفاتورة، الاختيار بقى يظهر ويفتح شاشة الفاتورة مباشرة حتى لو عندك فاتورة تانية مفتوحة.',
+      ],
+    },
+  },
+  {
+    version: '2.3.7',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 1, 2026',
+    title: {
+      en: 'Beta v2.3.7: Consistent Perfume & Barcode Pricing + Camera in Transactions + Convert Scans to Bills',
+      ar: 'بيتا v2.3.7: توحيد أسعار الكاميرا والباركود + كاميرا جوا صفحة المعاملات + تحويل المسح لفاتورة',
+    },
+    highlights: {
+      en: [
+        'Accurate Barcode & Perfume Pricing: Scanning a product photo or barcode now identifies the exact full-size original product first and compares real Egyptian store listings while excluding tiny decants, samples, and cheap clones.',
+        'Camera Shortcut Inside Transactions: A new Camera icon inside the Add/Edit Transaction window lets you snap a product anytime—if fields already have data, it asks whether to replace the details or update just the amount.',
+        'Regular Transaction or Split Bill: When scanning multiple products with the camera, you can now choose directly between saving a Regular Transaction or converting the items into a Split Bill (starting a new bill or adding to an open bill).',
+      ],
+      ar: [
+        'تطابق ودقة أسعار التصوير والباركود (خصوصاً البرفانات والمنتجات الأصلية): عند تصوير المنتج أو مسح الباركود، التطبيق بيتعرف على المنتج الأصلي وحجمه الحقيقي الأول وبيقارن الأسعار الحقيقية في المتاجر المصرية مع استبعاد عينات التقسيم والتستر والكوبي.',
+        'أيقونة الكاميرا جوا صفحة المعاملة: تقدر دلوقتي تفتح الكاميرا من داخل شاشة إضافة أو تعديل المعاملة مباشرة، ولو الشاشة فيها بيانات مكتوبة التطبيق هيسألك لو حابب تستبدل كل البيانات ولا تحدث المبلغ فقط.',
+        'تحويل المسح لفاتورة أو معاملة عادية: لما تصور أكتر من منتج بالكاميرا، هتلاقي اختيار واضح بين حفظها كـ (معاملة عادية) أو (تحويل لفاتورة) مع إمكانية فتح فاتورة جديدة أو إضافتها لفاتورة مفتوحة.',
+      ],
+    },
+  },
+  {
+    version: '2.3.6',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 1, 2026',
+    title: {
+      en: 'Beta v2.3.6: Debts & Settlement in Transfers + Instant Live Debt Sync',
+      ar: 'بيتا v2.3.6: ربط التحويلات بنظام الدائن والمدين وتحديث فوري لصفحة الديون',
+    },
+    highlights: {
+      en: [
+        'Debts & Settlements Inside Transfers: When recording any transfer between accounts, you can now link it as money lent, money borrowed, or a debt settlement—filtering between what you owe and what is owed to you, with only the principal transfer amount applied toward settling the debt.',
+        'Instant Debts Screen Updates: Settling, editing, or deleting a debt transaction now refreshes your Debts & Credits screen immediately and syncs across devices without needing to run Repair, plus quick one-tap Settle buttons right on each open debt card.',
+        'Smooth Window Layering Inside Debts: Opening a debt’s details or adding a new loan from inside the Debts screen now pops cleanly on top and responds smoothly to Back.',
+      ],
+      ar: [
+        'نظام الدائن والمدين داخل صفحة التحويلات: تقدر دلوقتي تربط أي تحويل بين الحسابات كـ (سلّفت / اقترضت / تسديد دين) وتختار ما بين ديون "عليّ" أو "ليا"، مع خصم مبلغ التحويل الأساسي فقط من الدين بدون خصم رسوم التحويل.',
+        'تحديث فوري لصفحة الديون بدون تعليق: عند تسديد أو تعديل أو حذف أي معاملة دين، صفحة الديون بتتحدث فوراً في نفس اللحظة وبتتزامن تلقائياً بدون الحاجة لتشغيل "الإصلاح"، مع أزرار "تسديد" سريعة بضغطة واحدة على كل دين مفتوح.',
+        'فتح نوافذ الديون بسلاسة: فتح تفاصيل أي دين أو إضافة دين جديد من داخل صفحة الديون بقى يظهر فوق الصفحة مباشرة ويستجيب لزر الرجوع بشكل طبيعي.',
+      ],
+    },
+  },
+  {
+    version: '2.3.5',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'December 1, 2026',
+    title: {
+      en: 'Beta v2.3.5: Instant Offline Bills & Consensus Multi-Store Pricing',
+      ar: 'بيتا v2.3.5: فتح الفواتير أوفلاين وأونلاين فوراً وتسعير الإجماع متعدد المصادر',
+    },
+    highlights: {
+      en: [
+        'Instant Offline & Online Bills: Bill Split now loads directly from the core app with zero external chunk dependencies and automatic draft protection, so splitting bills opens reliably anytime with or without internet.',
+        'Multi-Source Consensus Pricing: Smart Camera now compares prices across multiple Egyptian hypermarkets, everyday stores, pharmacies, and authorized brand retailers, filters out promo savings and mismatched sizes, and picks the most repeated consumer price with a source count and range badge.',
+        'Consistent Repeat Scans: Scanning the same product again from a different angle matches your product cleanly by brand, name, and package size and locks the verified price consistently for 24 hours.',
+      ],
+      ar: [
+        'فتح صفحة تقسيم الفواتير (Bills) فوراً أوفلاين وأونلاين: تم دمج الصفحة في قلب التطبيق وحماية المسودات تلقائياً بحيث تفتح معاك دايماً في أي وقت بدون نت أو مع وجود نت بدون أي تعطل.',
+        'مقارنة الأسعار من أكتر من مصدر واختيار السعر الأكثر تكراراً: الكاميرا بقت بتدور في الهايبر ماركت والسوبرماركت والمحلات والصيدليات والبراندات، وتستبعد أرقام الخصومات أو الأحجام المختلفة، وتجيبلك السعر المتكرر بين المصادر مع إظهار عدد المصادر ونطاق السعر.',
+        'ثبات السعر عند إعادة التصوير: تصوير نفس المنتج أكتر من مرة أو من زاوية تانية بيتعرف عليه بالعلامة والحجم ويثبّتلك نفس السعر الدقيق لمدة 24 ساعة.',
+      ],
+    },
+  },
+  {
+    version: '2.3.4',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'November 30, 2026',
+    title: {
+      en: 'Beta v2.3.4: Live Official Store Prices & Smart Price Protection',
+      ar: 'بيتا v2.3.4: جلب الأسعار الرسمية الحية وحماية أسعار السيرفر',
+    },
+    highlights: {
+      en: [
+        'Live Official Consumer Pricing: Camera scans now check live Egyptian retail store prices (supermarkets, official pharmacies, and authorized dealers) without delivery markups or inflated third-party sellers.',
+        'Clear Price Source & Size Badges: Every scanned item shows where its price came from (Live Official Market, Printed Label, Your Saved Price, or Smart Estimate) along with package size and a one-tap update button when market prices change.',
+        'Personal vs. Community Price Protection: If you buy an item for a higher or lower price at a special venue, your own saved price updates privately while the shared catalog stays accurate for everyone else, plus a quick button in Settings to refresh old unconfirmed estimates.',
+      ],
+      ar: [
+        'الأسعار الرسمية الحية من السوق المصري: عند تصوير أي منتج، يبحث التطبيق عن السعر الرسمي المتداول للمستهلك في السوبرماركت الكبيرة والصيدليات والمتاجر المعتمدة بدون عمولات التوصيل أو مغالاة البائعين.',
+        'توضيح مصدر السعر وحجم العبوة: كل منتج ممسوح بيظهر لك جنبه مصدر السعر (بحث حي رسمي، مطبوع، سعرك المحفوظ، أو تقدير ذكي) مع الحجم وزر سريع لتحديث السعر لو اتغير في السوق.',
+        'حماية أسعارك الشخصية وأسعار الجميع: لو اشتريت حاجة بسعر أغلى أو مختلف من مكان معين، السعر بيتحفظ عندك أنت فقط بدون ما يغيّر السعر الرسمي عند باقي المستخدمين، مع زر في الإعدادات لتحديث التخمينات القديمة بضغطة واحدة.',
+      ],
+    },
+  },
+  {
+    version: '2.3.3',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'November 30, 2026',
+    title: {
+      en: 'Beta v2.3.3: Debts Tracker, Smart Camera Pricing, Desktop Experience & Full Backups',
+      ar: 'بيتا v2.3.3: نظام الدائن والمدين، تسعير الكاميرا الدقيق، تجربة الكمبيوتر والباكاب الشامل',
+    },
+    highlights: {
+      en: [
+        'Debts & Credits Tracker: Track money you lent or borrowed right inside any transaction (including splitting one loan across multiple people), repay multiple debts in your chosen priority order, and view everything in the dedicated Debts screen from the sidebar.',
+        'Smarter Camera Pricing & Grouping: Now estimates current Egyptian retail prices, distinguishes full boxes and packs from single items, shows authenticity notes when counterfeits exist, and automatically combines repeated identical items into a single quantity.',
+        'Desktop & Laptop Polish: Mouse wheel and click-drag now scroll horizontal category and filter bars, mouse wheel over the bottom bar switches tabs, wide-screen layouts fit cleanly across desktop windows, and collapsed keypad spacing is neat and compact.',
+        'Expected Spend & Instant Smart Budget Linking: Manage Expected Spend per category with an inline Smart Budget link toggle that automatically keeps pool allocations in sync when edited or turned off.',
+        'Smart Budget Fixes & Account Self-Repair: Resets now ask for confirmation first, editing Bills recalculates remaining obligations accurately with live preview, and a one-tap Repair tool in Settings rebuilds balances, budgets, debts, and custom order.',
+        'Complete Cloud & Local Backups: Backups and cloud sync now preserve your custom Account and Category order along with Smart Budget, Camera Catalog, Device Messages, and Bill Splits.',
+      ],
+      ar: [
+        'ميزة الدائن والمدين الكاملة: سجّل السلف أو الديون داخل أي معاملة (حتى لو لأكثر من شخص في نفس المعاملة)، وسدّد أكثر من دين بالترتيب والأولوية اللي تحددها، مع صفحة كاملة في القائمة الجانبية بتوريك إجمالي اللي ليك واللي عليك.',
+        'تطوير تسعير الكاميرا الذكية وتجميع المكرر: الكاميرا أصبحت تعتمد أسعار التجزئة المصرية الحالية، وتفرق بين القطعة الواحدة والعلبة الكاملة، وتنبه للأصلي عند الحاجة، وكمان بتجمع المنتجات المتكررة في نفس الصورة بعددها بدل تكرارها.',
+        'دعم الكمبيوتر والشاشات الكبيرة: الشرائط الأفقية زي التصنيفات والفلاتر تقدر تحركها الآن ببكرة الماوس أو السحب، وبكرة الماوس على الشريط السفلي بتتنقل بين الصفحات، مع تخطيط متناسق للشاشات العريضة وتقليل المسافة الفارغة لما الكيبورد تنزل.',
+        'المبلغ المتوقع للفئة وربط الميزانية الذكية: تم تحويل حد الفئة إلى "الإنفاق المتوقع" مع زر ربط مباشر بالميزانية الذكية داخل نافذة الفئة يحدّث الحسبة تلقائياً مع أي تعديل أو إلغاء.',
+        'إصلاحات الميزانية الذكية وأداة الإصلاح التلقائي: زر إعادة الضبط بيأكد معاك الأول، وتعديل مخصص الفواتير بيحسب المتبقي صح مع معاينة فورية، وكمان أضفنا زر إصلاح في الإعدادات بيعيد بناء الأرصدة والديون والميزانية بضغطة واحدة.',
+        'حفظ كامل للترتيب والمميزات في الباكاب: النسخ الاحتياطي السحابي والمحلي أصبح يحفظ ترتيب الحسابات والفئات وكتالوج الكاميرا ورسائل الجهاز وتقسيم الفواتير وإعدادات الميزانية الذكية.',
+      ],
+    },
+  },
+  {
+    version: '2.3.2',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'November 29, 2026',
+    title: {
+      en: 'Beta v2.3.2: Multi-Product Camera Totals & Full Settings in Transaction Edit',
+      ar: 'بيتا v2.3.2: حساب عدة منتجات بالكاميرا + كافة الإعدادات في تعديل المعاملة',
+    },
+    highlights: {
+      en: [
+        'Multi-Product Camera & Basket Totals: Snap a group of products in one photo or scan barcodes and items one by one in Basket mode — AI detects every item price, lets you review quantities and prices, totals them automatically, writes the itemized list in the description, and saves each product individually.',
+        'All Settings Unlocked When Editing Transactions: Editing any transaction now shows every setting available when creating a new one, including Recurring Transaction rules and advanced schedules — turn any existing transaction into a recurring one or choose whether edits affect just this entry or future/past occurrences.',
+      ],
+      ar: [
+        'تصوير أكثر من منتج بالكاميرا وتجميعهم تلقائياً: صوّر مجموعة منتجات في لقطة واحدة أو استخدم وضع السلة لمسح الأصناف تباعاً — يتعرف الذكاء الاصطناعي على سعر كل منتج ويتيح لك مراجعة الكميات والأسعار قبل جمع الإجمالي وكتابة التفصيل في الوصف وحفظ كل منتج بشكل مستقل.',
+        'إتاحة كل الإعدادات عند تعديل أي معاملة: عند تعديل أي معاملة أصبحت كافة الخيارات متاحة تماماً مثل الإنشاء، بما فيها إعدادات المعاملات المتكررة وجداولها المتقدمة — يمكنك تحويل أي معاملة عادية إلى متكررة أو تعديل نطاق التكرار بمرونة كاملة.',
+      ],
+    },
+  },
+  {
+    version: '2.3.1',
+    isBeta: true,
+    rolledUpInto: '2.4.0',
+    releaseDate: 'November 29, 2026',
+    title: {
+      en: 'Beta v2.3.1: 3-Mode Smart Camera Flash',
+      ar: 'بيتا v2.3.1: فلاش الكاميرا الذكية بـ 3 أوضاع',
+    },
+    highlights: {
+      en: [
+        '3-Mode Camera Flash Control: Added a sleek floating flash button inside the live camera to switch between Flash Off, Continuous Torch while scanning items or barcodes in low light, and Flash on Capture when taking photos.',
+        'Smart Preference & Automatic Shutoff: Remembers your preferred capture flash setting (while safely resetting Continuous Torch back to Off when reopening), turns off automatically right after snapping or closing, and shows a clear notice if the browser or front camera does not support flash control.',
+      ],
+      ar: [
+        'التحكم في فلاش الكاميرا بـ 3 أوضاع: تمت إضافة زر عائم أنيق داخل شاشة الكاميرا للتبديل بين إيقاف الفلاش، وتشغيل الكشاف باستمرار لقراءة الباركود والمنتجات في الإضاءة الضعيفة، وتشغيل الفلاش لحظياً عند التصوير فقط.',
+        'حفظ التفضيل وإطفاء تلقائي: يحفظ آخر وضع فلاش اخترته (مع البدء بوضع مغلق تلقائياً لو كان على الكشاف المستمر)، ويُطفئ الفلاش فوراً بعد التقاط الصورة أو إغلاق الكاميرا، مع تنبيه واضح لو المتصفح أو الكاميرا الأمامية لا تدعم الفلاش.',
+      ],
+    },
+  },
+  {
     version: '2.3.0',
     isBeta: false,
     releaseDate: 'November 28, 2026',
@@ -1254,13 +1773,17 @@ export const APP_CORE_FEATURES: FeatureItem[] = [
     howToUse: {
       en: [
         'Tap the + button on Home and select Add by Camera.',
-        'Point at a QR or barcode and tap Use Code, or tap the shutter button to photograph any item.',
+        'Use the floating Flash pill in low light to switch between Flash Off, Continuous Torch, and On Capture.',
+        'Point at a QR or barcode and tap Use Code, or tap the shutter button to photograph one or multiple products together.',
+        'Enable Multi-Item Basket mode to scan or snap multiple products one after another, review every price and quantity, then confirm to sum them into the amount and itemized description.',
         'Review the prefilled name, category, and price in the transaction window and tap Save.',
         'If the price changed from last time, choose whether to update the saved price or keep it one-time.',
       ],
       ar: [
         'اضغط على زر (+) في الشاشة الرئيسية واختر «إضافة بالكاميرا».',
-        'وجّه الكاميرا نحو باركود أو QR واضغط «استخدام الكود»، أو اضغط زر التصوير لالتقاط صورة أي منتج.',
+        'استخدم زر الفلاش العائم في الإضاءة الضعيفة للتبديل بين مغلق، كشاف مستمر، وعند التصوير.',
+        'وجّه الكاميرا نحو باركود أو QR واضغط «استخدام الكود»، أو اضغط زر التصوير لالتقاط صورة منتج واحد أو عدة منتجات معاً.',
+        'فعّل وضع «سلة متعددة المنتجات» لمسح أو تصوير أكثر من منتج تباعاً، ثم راجع سعر وكمية كل صنف واضغط اعتماد لجمعهم تلقائياً في المبلغ وكتابة التفصيل في الوصف.',
         'راجع الاسم والتصنيف والسعر الجاهز في شاشة المعاملة ثم اضغط حفظ.',
         'عند اختلاف السعر عن المحفوظ سابقاً، اختر تحديث السعر المحفوظ أو اعتباره سعراً خاصاً لهذه المرة فقط.',
       ],
